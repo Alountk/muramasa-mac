@@ -164,6 +164,28 @@ non-white vertex colour.
 
 Method as in the seventh round (frame capture and replay of the running game as a black-box oracle).
 
+## Ninth round: axis B follows the blend mode (V0 and V1 checked, V2 not)
+
+Same method (frame capture and replay of the running game as the oracle), now over draws whose vertex colour is not
+white. The fragment program output is the same for V0 and V1: `source = texture x vertex colour`, with
+`source.a = texture.a x colour.a` (V1 with colour (0, 0, 0, 1) gives black, so the colour is really multiplied in).
+What differs is how the target takes it:
+
+| Variant | Draws checked | Target = | Mean error (of 255) | Other model |
+|---|---|---|---|---|
+| V0 (`814263f0`) | draws 5, 6, 7 of frame 2200 | `dst + source.rgb x source.a` (additive) | 0.37 (draw 6, alpha 0.5) | alpha blend: 28.98 |
+| V1 (`81426648`) | draw 167 (colour black, 33,855 px) | `source.rgb x a + dst x (1 - a)` | 0.55 | additive: 42.38 |
+
+Pinned by `v1_draw_alpha_blends_and_v0_draw_adds_weighted_by_alpha`, which fails if the shader ignores the colour.
+
+- **Reading:** instruction 5 (the last one) varies with the blend the game pairs with the program: V0 additive,
+  V1 ordinary alpha blending. The replay dump prints the same blend fields for both, so the blend is either
+  baked into the program variant or held somewhere the dump does not print; the data cannot tell which.
+  Either way a translator needs the variant to pick the target's blend, while the fragment shader body is shared.
+- **V2** (`814269c4`): its only draws in the recorded frames (8, in frame 1000) have vertex alpha 0 and change
+  nothing, so they do not discriminate; V3, V4 and V5 were never drawn. Untested.
+- Draws 71, 205 and 209 use another vertex program (rotated quads, per-vertex colour sets) and were left out.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
