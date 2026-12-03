@@ -40,6 +40,23 @@ and inside a size group the members differ in very few bytes (4 to 15), except t
 differ in 140 and are therefore two different shaders. So the game really has on the order of **20 shader
 templates** plus small variations.
 
+## Fourth round: how the 21 programs of 297 bytes vary
+
+All 21 share the flags word `0x000838c1`. Against the first one, the differences fall into **four independent
+groups**, which appear alone and in combination (11 distinct combinations seen):
+
+| Group | Bytes | Change |
+|---|---|---|
+| A | `+0xD6, +0xD8, +0xE1` | `99,bc,47` -> `81,9c,f7` (always the three together) |
+| B | `+0xEE` | `00` -> `05` |
+| C | `+0xF0..+0xF2` | `21,0c,a0` -> `19,0a,90` or `d9,0a,90` |
+| D | `+0xF1` | `0c` -> `0d` |
+
+Independence of the groups suggests each one is a separate field inside one instruction (or a separate instruction)
+that the game's variants toggle, such as a modulation or blend-related option. **Hypothesis, not verified:** no
+instruction meaning has been established; confirming it needs a variant pair that differs in one group only
+and a way to observe the rendered result.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
