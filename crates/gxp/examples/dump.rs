@@ -7,6 +7,21 @@ fn main() {
     let programs = gxp::find_programs(&data);
     let total: u64 = programs.iter().map(|p| p.header.size as u64).sum();
     println!("{} programs, {} bytes in total", programs.len(), total);
+    let decoded = programs
+        .iter()
+        .filter_map(|p| p.instructions())
+        .collect::<Vec<_>>();
+    let mut distinct = std::collections::BTreeSet::new();
+    decoded.iter().flatten().for_each(|i| {
+        distinct.insert(*i);
+    });
+    println!(
+        "{} of {} programs have a consistent code range: {} instructions, {} distinct",
+        decoded.len(),
+        programs.len(),
+        decoded.iter().map(Vec::len).sum::<usize>(),
+        distinct.len()
+    );
     let mut by_size: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (i, p) in programs.iter().enumerate() {
         by_size.entry(p.header.size).or_default().push(i);

@@ -42,6 +42,27 @@ pub struct Program<'a> {
     pub bytes: &'a [u8],
 }
 
+impl Program<'_> {
+    /// The program's instructions as pairs of little-endian 32-bit words, or `None` if the header's code range
+    /// (word `+0x40` = start relative to itself, word `+0x68` = end relative to itself, word `+0x3C` = count) does
+    /// not describe `count` 8-byte instructions inside the program. Verified on all 64 programs of the sample game.
+    pub fn instructions(&self) -> Option<Vec<[u32; 2]>> {
+        let w = &self.header.words;
+        let start = 0x40usize.checked_add(w[16] as usize)?;
+        let end = 0x68usize.checked_add(w[26] as usize)?;
+        let count = w[15] as usize;
+        if end > self.bytes.len() || start > end || end - start != count.checked_mul(8)? {
+            return None;
+        }
+        let word = |at: usize| u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap());
+        Some(
+            (0..count)
+                .map(|i| [word(start + i * 8), word(start + i * 8 + 4)])
+                .collect(),
+        )
+    }
+}
+
 impl Header {
     pub fn parse(bytes: &[u8]) -> Result<Header, Error> {
         let header_len = HEADER_WORDS * 4;

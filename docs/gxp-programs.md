@@ -57,6 +57,47 @@ that the game's variants toggle, such as a modulation or blend-related option. *
 instruction meaning has been established; confirming it needs a variant pair that differs in one group only
 and a way to observe the rendered result.
 
+## Fifth round: where the code is (verified on all 64)
+
+Header words (little-endian, offsets from the program start), found by looking at which fields move with the
+program size and checking the result on every program:
+
+- `+0x3C`: **instruction count**. It grows by exactly 1 when a program is 8 bytes longer (212 -> 220, 289 -> 297 -> 305
+  -> 313).
+- `+0x40`: offset of the first instruction **relative to this field** (`0x84` in the samples, giving `0xC4`).
+- `+0x68`: offset of the end of the code **relative to this field** (the parameter-name data follows it).
+- Verified: `end - start == 8 * count` and `end <= size` for **64 of 64** programs. So an instruction is 8 bytes (two
+  32-bit words) and every program's code starts at `+0xC4`. `Program::instructions()` implements this.
+
+Resulting statistics (`cargo run -p gxp --example dump`): 427 instructions in total, only **82 distinct**.
+All 64 programs start with the same instruction `(0x00000000, 0xfa440700)`. The 21 variants of the 297-byte shader
+differ only in instructions 2 and 3 (group A) and the last one (groups B, C, D): the first, second and fifth are the
+same in all of them. The final instruction of the 212-byte program, `(a01d8002, 40800c3d)`, resembles the fifth
+instruction of the 297-byte ones, `(201dbc00, 40810c3e)`: same shape (`..1d.. / 40 8x 0c 3x`), different register-like
+bytes. That is an observation, not an explanation.
+
+Not yet known: what any bit field of an instruction means (opcode, registers, immediates).
+
+## Sixth round: bit statistics of the 82 distinct instructions
+
+Treating each instruction as a 64-bit value (second word in the high half):
+
+- No bit is constant at 1; only bits 51 and 58 are constant at 0 (a weak sign of reserved bits).
+- The **top byte** (bits 63..56) takes only 10 values: `fa f8 40 08 18 81 38 00 fb 10`, and it follows a strict
+  pattern in the 64 programs (usage count in parentheses):
+  - first instruction: always `fa` (64 of 64);
+  - last instruction: `81` (48), `fb` (10), `40` (5), `10` (1);
+  - second instruction: `f8` in 42 programs, otherwise the program goes straight to a `40`;
+  - body: `40` (119), `18` (60), `08` (58), `38` (10), `00` (10).
+- Whole programs reduce to **19 distinct top-byte sequences**, for example `fa f8 40 08 40 81` (21 programs),
+  `fa 40 81` (9) and `fa f8 40 40 18 08 40 81` (6).
+
+**Hypothesis (not verified):** the top byte (or its top five bits) selects the kind of instruction; `fa` is a
+fixed prologue, `81`/`fb` closes the program (the `fb` group would be a different shader type, since its programs
+carry other flag values), and `40`/`18`/`08` are the working instructions. To confirm it we need the same
+operation seen in two programs with only the operands changed, which the 297-byte variants already provide for
+the `40` and `81` classes.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
