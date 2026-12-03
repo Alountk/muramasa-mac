@@ -98,6 +98,33 @@ carry other flag values), and `40`/`18`/`08` are the working instructions. To co
 operation seen in two programs with only the operands changed, which the 297-byte variants already provide for
 the `40` and `81` classes.
 
+## Seventh round: first behaviour checked against a reference
+
+Method (runtime observation only; no decoder code was read): the running game was recorded for four frames
+(Project Nativ's frame capture) and replayed through Nativ's software renderer and shader interpreter, stopping after
+draw *k*, as an oracle for what each draw writes. The sceGxm call trace and the guest memory identified the
+programs: the first word of the object passed to `sceGxmSetFragmentProgram` is the address of its GXP program.
+
+Menu "Select Play Style" (frame 2200):
+
+- **Draw 4** (the sunset background): vertex program `81428734`, fragment program `81426648` (297 bytes, 6
+  instructions, parameter `_Tex`), texture 1024x512 BC3, bilinear. Vertices are 20 bytes: position in pixels
+  (float2), colour (4 x u8, here white), texture coordinate in texels (float2); the vertex uniforms normalise by
+  1/1024 and 1/512 and scale positions by 1/406 and -1/230.
+  **Checked:** the output equals the bilinear sample of the texture at the interpolated coordinate. Over the quad
+  (130,560 sampled pixels, x < 960) the median error against the oracle is 0.35/255 and 99%+ of pixels are within
+  3/255 (`crates/bench/tests/menu_background.rs`, data-driven, skipped without the game's data).
+  **Not distinguished:** the vertex colour is (1,1,1,1), so "texture" and "texture x colour" give the same result.
+- **Draw 3** (a triangle that covers the screen): fragment program `81425728` (227 bytes, 2 instructions); the
+  target is black afterwards and the fragment uniforms hold (0,0,0,1). Consistent with "output the uniform
+  colour"; draws 1, 2, 155, 170 and 185 use it with zero uniforms and change nothing visible.
+- Draws 1-3 only fill; the picture itself is drawn by draw 4.
+
+Instruction words involved (hi_lo): `81426648`: `fa440700_00000000 f8000940_00000000 40c00dbc_af998206
+08a44784_8f04003c 40810c3e_201dbc00 81a00d21_60000000`; `81425728`: `fa440700_00000000 40800d7e_f0198002`.
+The 297-byte program used by another draw (`81427ef8`) differs from `81426648` only in three instructions' operand
+bits.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
