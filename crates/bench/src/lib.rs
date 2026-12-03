@@ -11,11 +11,18 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
+/// Bytes in a `width` x `height` RGBA8 image, or `None` if the size does not fit in memory arithmetic.
+fn byte_len(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+}
+
 impl Image {
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Image {
         assert_eq!(
-            rgba.len(),
-            (width * height * 4) as usize,
+            Some(rgba.len()),
+            byte_len(width, height),
             "pixel buffer does not match the size"
         );
         Image {
@@ -27,11 +34,8 @@ impl Image {
 
     /// Largest per-channel absolute difference to `other`; `None` if the sizes differ.
     pub fn max_diff(&self, other: &Image) -> Option<u8> {
-        let expected = |i: &Image| (i.width as usize) * (i.height as usize) * 4;
-        if (self.width, self.height) != (other.width, other.height)
-            || self.rgba.len() != expected(self)
-            || other.rgba.len() != expected(other)
-        {
+        let fits = |i: &Image| byte_len(i.width, i.height) == Some(i.rgba.len());
+        if (self.width, self.height) != (other.width, other.height) || !fits(self) || !fits(other) {
             return None;
         }
         self.rgba

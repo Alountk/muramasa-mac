@@ -80,3 +80,25 @@ fn a_shader_needing_an_extra_binding_is_an_error_not_a_panic() {
     let r = b.render(src, &gradient(2, 2));
     assert!(matches!(r, Err(Error::Gpu(_))), "{r:?}");
 }
+
+#[test]
+fn max_diff_does_not_overflow_on_huge_dimensions() {
+    let huge = Image {
+        width: u32::MAX,
+        height: u32::MAX,
+        rgba: Vec::new(),
+    };
+    assert_eq!(huge.max_diff(&huge), None);
+}
+
+#[test]
+#[should_panic(expected = "pixel buffer does not match the size")]
+fn new_rejects_huge_dimensions_with_the_same_message_instead_of_overflowing() {
+    Image::new(u32::MAX, u32::MAX, Vec::new());
+}
+
+#[test]
+fn zero_sized_images_still_compare_equal() {
+    let a = Image::new(0, 5, Vec::new());
+    assert_eq!(a.max_diff(&a.clone()), Some(0));
+}
