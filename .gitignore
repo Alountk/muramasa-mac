@@ -1,0 +1,15 @@
+# Rust
+/target/
+# Nothing of the game, its firmware or anything derived from them is ever committed
+/dump/
+/firmware/
+/game/
+*.cpk
+*.pkg
+*.suprx
+*.self
+*.elf
+*.gxp
+# scratch
+/scratch/
+.DS_Store
