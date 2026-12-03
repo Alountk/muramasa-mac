@@ -114,7 +114,15 @@ Menu "Select Play Style" (frame 2200):
   **Checked:** the output equals the bilinear sample of the texture at the interpolated coordinate. Over the quad
   (130,560 sampled pixels, x < 960) the median error against the oracle is 0.35/255 and 99%+ of pixels are within
   3/255 (`crates/bench/tests/menu_background.rs`, data-driven, skipped without the game's data).
-  **Not distinguished:** the vertex colour is (1,1,1,1), so "texture" and "texture x colour" give the same result.
+  The vertex colour of this draw is (1,1,1,1), so it cannot tell "texture" from "texture x colour"; draw 5 does.
+- **Draw 5** (a 20x20 glow sprite): fragment program `814263f0`, the same 6-instruction class (it differs from
+  `81426648` only in a few operand bits of instructions 2, 3 and 5); texture 512x512, vertex colour
+  (0.792157, 1, 1, 1); the target blends **additively** (`result = background + source`, clamped).
+  **Checked:** `source = texture x vertex colour` fits the reference with mean error 1.34/255 and 88% of pixels
+  within 2/255; the plain texture gives 2.55 and 72%. The red channel is the discriminator (a texel of 39 adds
+  31 = 39 x 0.792, green and blue unchanged). The worst pixels (about 29/255) are at the sprite's edge, where the
+  sprite is minified (28 texels onto 20 pixels) and plain bilinear is only an approximation of the sampler.
+  Pinned by `draw_5_modulates_its_texture_by_the_vertex_colour`, which fails if the shader ignores the colour.
 - **Draw 3** (a triangle that covers the screen): fragment program `81425728` (227 bytes, 2 instructions); the
   target is black afterwards and the fragment uniforms hold (0,0,0,1). Consistent with "output the uniform
   colour"; draws 1, 2, 155, 170 and 185 use it with zero uniforms and change nothing visible.
