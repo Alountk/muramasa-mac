@@ -1,0 +1,9 @@
+[package]
+name = "gxp"
+version = "0.0.1"
+description = "Reader for GXP shader programs, derived by measuring the samples (see docs/gxp-programs.md)"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
