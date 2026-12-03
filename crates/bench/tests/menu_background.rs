@@ -6,7 +6,9 @@
 //! - `draw4.ppm`: the render target after that draw, as the reference interpreter produced it
 //!   (1024 wide with the 960x544 viewport at the left, black padding to the right);
 //! - `1f3772c0_512x512.rgba` and `draw5.ppm`: the texture and the target after draw 5 (a glow sprite added over
-//!   the background, with vertex colour (0.792157, 1, 1, 1)).
+//!   the background, with vertex colour (0.792157, 1, 1, 1));
+//! - `draw6.ppm` (target after draw 6, same texture) and `1f3b7300_1024x1024.rgba` with `draw166.ppm` and
+//!   `draw167.ppm` (targets before and after draw 167): see the blend tests at the end.
 //!
 //! Without the folder, or without a GPU adapter, the test reports that and passes.
 //!
@@ -201,5 +203,163 @@ fn draw_5_modulates_its_texture_by_the_vertex_colour() {
     assert!(
         with_colour < without * 0.75,
         "the colour must matter: {with_colour} vs {without} without it"
+    );
+}
+
+/// A textured rectangle as the decoded vertices give it: v1 and v3 are opposite corners; positions are in the
+/// draw's pixel space (scaled by 1/406 and -1/230, viewport 480 + 480x, 272 - 272y), uv in texels.
+struct Quad {
+    p1: (f32, f32),
+    p3: (f32, f32),
+    uv1: (f32, f32),
+    uv3: (f32, f32),
+}
+
+fn bilinear4(img: &Image, u: f32, v: f32) -> [f32; 4] {
+    let (x, y) = (u - 0.5, v - 0.5);
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let at = |dx: i64, dy: i64| {
+        let px = (x0 as i64 + dx).clamp(0, img.width as i64 - 1) as usize;
+        let py = (y0 as i64 + dy).clamp(0, img.height as i64 - 1) as usize;
+        let o = (py * img.width as usize + px) * 4;
+        [
+            img.rgba[o] as f32,
+            img.rgba[o + 1] as f32,
+            img.rgba[o + 2] as f32,
+            img.rgba[o + 3] as f32,
+        ]
+    };
+    let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+    let mut out = [0.0; 4];
+    for i in 0..4 {
+        out[i] =
+            (a[i] * (1.0 - fx) + b[i] * fx) * (1.0 - fy) + (c[i] * (1.0 - fx) + d[i] * fx) * fy;
+    }
+    out
+}
+
+/// Mean over the quad's pixels of the worst channel error between `blend(previous, sprite)` and the reference.
+fn blend_error(
+    sprite: &Image,
+    q: &Quad,
+    prev: &[u8],
+    cur: &[u8],
+    w: usize,
+    blend: fn([f32; 3], [f32; 4]) -> [f32; 3],
+) -> f32 {
+    let (x0, x1) = (q.p1.0.min(q.p3.0), q.p1.0.max(q.p3.0));
+    let (y0, y1) = (q.p1.1.min(q.p3.1), q.p1.1.max(q.p3.1));
+    let (mut total, mut n) = (0.0f32, 0usize);
+    for py in 0..544usize {
+        for pxl in 0..VIEW_W {
+            let ndc_x = (pxl as f32 + 0.5 - 480.0) / 480.0;
+            let ndc_y = (272.0 - (py as f32 + 0.5)) / 272.0;
+            let (x, y) = (ndc_x / 0.00246305, ndc_y / -0.00434783);
+            if !(x0..=x1).contains(&x) || !(y0..=y1).contains(&y) {
+                continue;
+            }
+            let u = q.uv1.0 + (x - q.p1.0) * (q.uv3.0 - q.uv1.0) / (q.p3.0 - q.p1.0);
+            let v = q.uv1.1 + (y - q.p1.1) * (q.uv3.1 - q.uv1.1) / (q.p3.1 - q.p1.1);
+            let o = (py * w + pxl) * 3;
+            let p = [prev[o] as f32, prev[o + 1] as f32, prev[o + 2] as f32];
+            let e = blend(p, bilinear4(sprite, u, v));
+            total += (0..3)
+                .map(|i| (e[i] - cur[o + i] as f32).abs())
+                .fold(0.0, f32::max);
+            n += 1;
+        }
+    }
+    assert!(n > 200, "the quad should cover some pixels, covered {n}");
+    total / n as f32
+}
+
+fn over(p: [f32; 3], s: [f32; 4]) -> [f32; 3] {
+    let a = s[3] / 255.0;
+    [
+        s[0] * a + p[0] * (1.0 - a),
+        s[1] * a + p[1] * (1.0 - a),
+        s[2] * a + p[2] * (1.0 - a),
+    ]
+}
+fn add_weighted(p: [f32; 3], s: [f32; 4]) -> [f32; 3] {
+    let a = s[3] / 255.0;
+    [
+        (p[0] + s[0] * a).min(255.0),
+        (p[1] + s[1] * a).min(255.0),
+        (p[2] + s[2] * a).min(255.0),
+    ]
+}
+
+/// Draw 167 uses fragment program `81426648` (variant V1 of instruction 5) with vertex colour (0, 0, 0, 1) over a
+/// 1024x1024 BC3 texture: the shader output is black with the texture's alpha, and the target takes it with
+/// ordinary alpha blending (`src x a + dst x (1 - a)`); adding would leave the background unchanged or brighter.
+/// Draw 6 uses `814263f0` (V0) with vertex colour (1, 1, 1, 0.501961): the target adds `src x a` instead.
+#[test]
+fn v1_draw_alpha_blends_and_v0_draw_adds_weighted_by_alpha() {
+    let dir = ref_dir();
+    let read = |n: &str| std::fs::read(dir.join(n));
+    let (Ok(tex_a), Ok(prev_a), Ok(cur_a), Ok(tex_b), Ok(prev_b), Ok(cur_b)) = (
+        read("1f3b7300_1024x1024.rgba"),
+        read("draw166.ppm"),
+        read("draw167.ppm"),
+        read("1f3772c0_512x512.rgba"),
+        read("draw5.ppm"),
+        read("draw6.ppm"),
+    ) else {
+        eprintln!("no reference data in {}: skipping", dir.display());
+        return;
+    };
+    let Some(bench) = bench() else { return };
+    let shade = |wgsl: &str, tex: Vec<u8>, size: u32| {
+        bench.render(wgsl, &Image::new(size, size, tex)).unwrap()
+    };
+
+    let black = shade(
+        "fn shade(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color * vec4<f32>(0.0, 0.0, 0.0, 1.0); }",
+        tex_a,
+        1024,
+    );
+    let (w, _, prev) = read_ppm(&prev_a);
+    let (_, _, cur) = read_ppm(&cur_a);
+    let q167 = Quad {
+        p1: (20.5, -131.5),
+        p3: (175.25, 24.25),
+        uv1: (253.0, 0.0),
+        uv3: (492.0, 239.0),
+    };
+    let v1_over = blend_error(&black, &q167, prev, cur, w, over);
+    let v1_add = blend_error(&black, &q167, prev, cur, w, add_weighted);
+    assert!(
+        v1_over < 1.0,
+        "V1 draw should alpha-blend, mean error {v1_over}"
+    );
+    assert!(
+        v1_add > 20.0 * v1_over.max(0.05),
+        "blend mode must matter for V1: over {v1_over}, add {v1_add}"
+    );
+
+    let half = shade(
+        "fn shade(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color * vec4<f32>(1.0, 1.0, 1.0, 0.501961); }",
+        tex_b,
+        512,
+    );
+    let (w, _, prev) = read_ppm(&prev_b);
+    let (_, _, cur) = read_ppm(&cur_b);
+    let q6 = Quad {
+        p1: (396.25, -195.75),
+        p3: (415.5, -177.0),
+        uv1: (429.0, 345.0),
+        uv3: (457.0, 372.0),
+    };
+    let v0_add = blend_error(&half, &q6, prev, cur, w, add_weighted);
+    let v0_over = blend_error(&half, &q6, prev, cur, w, over);
+    assert!(
+        v0_add < 1.0,
+        "V0 draw should add src x alpha, mean error {v0_add}"
+    );
+    assert!(
+        v0_over > 20.0 * v0_add.max(0.05),
+        "blend mode must matter for V0: add {v0_add}, over {v0_over}"
     );
 }
