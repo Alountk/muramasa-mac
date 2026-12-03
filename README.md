@@ -16,6 +16,13 @@ Total freedom from other projects' licences and designs, control over quality an
 whole stack works. The approach is to implement, in Rust, the system API the game itself imports (295 functions
 across 33 libraries, 67 of them `sceGxm`) rather than recompiling Sony's own libraries.
 
+## Layout
+
+- `crates/gxp`: reader for the game's GXP shader programs (see `docs/gxp-programs.md`).
+- `crates/bench`: headless graphics bench (`wgpu`, Metal on macOS) that renders a texture through a candidate WGSL
+  shader and returns the pixels, to compare shader translations with reference images. Its tests need GPU access;
+  without an adapter they skip.
+
 ## Licence
 
 Licensed under either of Apache License 2.0 (`LICENSE-APACHE`) or MIT (`LICENSE-MIT`) at your option.
