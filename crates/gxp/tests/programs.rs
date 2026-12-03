@@ -90,3 +90,12 @@ fn different_sizes_cannot_be_compared() {
     let b = &find_programs(&b_bytes)[0];
     assert!(differing_ranges(a, b).is_none());
 }
+
+#[test]
+fn skips_a_signature_declaring_the_maximum_size() {
+    let mut data = vec![0xAAu8; 1];
+    let mut p = program(300, [1, 2], 0, 0);
+    p[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    data.extend_from_slice(&p);
+    assert!(find_programs(&data).is_empty());
+}

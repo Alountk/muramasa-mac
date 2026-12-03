@@ -76,7 +76,7 @@ pub fn find_programs(data: &[u8]) -> Vec<Program<'_>> {
             continue;
         };
         let size = header.size as usize;
-        if size < HEADER_WORDS * 4 || offset + size > data.len() {
+        if size < HEADER_WORDS * 4 || size > data.len() - offset {
             continue;
         }
         found.push(Program {
