@@ -152,8 +152,11 @@ samples a texture of format `0x87000000` (BC3), and every draw of an A1 program 
 `0x0c000000` (U8U8U8U8; names from the MIT vita-headers). No exception was seen. A1 appears in only 9 draws, so
 the sample for that side is small. This is a correlation, not a decoded field.
 
-**Axis B is unexplained.** V0, V1 and V2 draws share the same draw state in everything the replay dump prints
-(blend, depth, stencil, viewport, vertex layout), and the 19 fragment-program objects found in guest memory carry
+**Axis B is unexplained.** Comparing the replay dump's fields over the same 1,103 draws, the value sets of
+`blend`, `cull`, `depth`, stencil, stencil reference, `clip`, `fpoff`, `pm`, `pw` and the sampler `v` field are
+identical for every variant that was drawn; what differs is geometry (primitive type and vertex count, viewport
+offset 0 or 0.5) and, only for the A1 draws, the texture parameters (no mip levels, `u` field `0x2` instead of
+`0x12`), which fits axis A following the texture. The 19 fragment-program objects found in guest memory carry
 identical state words (`0x2000000`, `0x10018000`) whatever the variant. V3, V4 and V5 were not drawn in the
 recorded frames. Checked behaviour so far: V0 (draw 5) is texture x vertex colour; V1 (draw 4) matches the plain
 texture, but its colour was white, so V1 x colour is not verified. Next test: a V1 and a V2 draw with a
