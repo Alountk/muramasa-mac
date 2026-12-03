@@ -61,3 +61,22 @@ fn max_diff_measures_the_largest_channel_difference() {
     assert_eq!(a.max_diff(&a), Some(0));
     assert_eq!(a.max_diff(&Image::new(2, 1, vec![0; 8])), None);
 }
+
+#[test]
+fn max_diff_rejects_a_buffer_that_does_not_match_its_size() {
+    let a = Image::new(1, 1, vec![1, 2, 3, 4]);
+    let mut broken = a.clone();
+    broken.rgba.clear();
+    assert_eq!(a.max_diff(&broken), None);
+    assert_eq!(broken.max_diff(&a), None);
+    assert_eq!(broken.max_diff(&broken), None);
+}
+
+#[test]
+fn a_shader_needing_an_extra_binding_is_an_error_not_a_panic() {
+    let Some(b) = bench() else { return };
+    let src = "@group(0) @binding(1) var<uniform> factor: vec4<f32>;\n\
+               fn shade(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color * factor; }";
+    let r = b.render(src, &gradient(2, 2));
+    assert!(matches!(r, Err(Error::Gpu(_))), "{r:?}");
+}

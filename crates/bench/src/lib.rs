@@ -27,7 +27,11 @@ impl Image {
 
     /// Largest per-channel absolute difference to `other`; `None` if the sizes differ.
     pub fn max_diff(&self, other: &Image) -> Option<u8> {
-        if (self.width, self.height) != (other.width, other.height) {
+        let expected = |i: &Image| (i.width as usize) * (i.height as usize) * 4;
+        if (self.width, self.height) != (other.width, other.height)
+            || self.rgba.len() != expected(self)
+            || other.rgba.len() != expected(other)
+        {
             return None;
         }
         self.rgba
@@ -154,6 +158,9 @@ impl Bench {
             },
             extent,
         );
+        // A second scope covers bind group creation, encoding and submission: a candidate whose layout needs
+        // more than the one texture we bind must come back as an error, not a panic.
+        let run_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
@@ -206,6 +213,9 @@ impl Bench {
             extent,
         );
         self.queue.submit([enc.finish()]);
+        if let Some(err) = pollster::block_on(run_scope.pop()) {
+            return Err(Error::Gpu(err.to_string()));
+        }
 
         let (tx, rx) = std::sync::mpsc::channel();
         readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
