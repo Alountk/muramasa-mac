@@ -133,6 +133,37 @@ Instruction words involved (hi_lo): `81426648`: `fa440700_00000000 f8000940_0000
 The 297-byte program used by another draw (`81427ef8`) differs from `81426648` only in three instructions' operand
 bits.
 
+## Eighth round: the 297-byte class is a two-axis grid
+
+All 21 programs of 297 bytes (6 instructions, parameter `_Tex`, header flags `000838c1`) share instructions 0, 1
+and 4. They differ along two independent axes (instruction words as hi_lo):
+
+- **Axis A, instructions 2 and 3** (two variants):
+  - A0 (15 programs): `40c00dbc_af998206`, `08a44784_8f04003c`.
+  - A1 (6 programs): `40c00d9c_af818206`, `08a4f784_8f04003c`.
+- **Axis B, instruction 5** (six variants; each is the base with a few bit fields changed):
+  - V0 `81a00c21_60000000` (base), V1 `81a00d21_60000000` (bit 40 set), V2 `81a00c21_60050000` (bits 16 and 18),
+  - V3 `81900a19_60000000`, V4 `81900ad9_60000000`, V5 `81900a19_60050000`.
+  Counts: A1 has each of the six variants exactly once; A0 has V0, V1 and V2 four times each and V3, V4 and V5
+  once each (15 programs). No other instruction differs between any two of the 21 programs.
+
+**Axis A follows the texture format.** Over 5 recorded frames (about 1,100 draws): every draw of an A0 program
+samples a texture of format `0x87000000` (BC3), and every draw of an A1 program a texture of format
+`0x0c000000` (U8U8U8U8; names from the MIT vita-headers). No exception was seen. A1 appears in only 9 draws, so
+the sample for that side is small. This is a correlation, not a decoded field.
+
+**Axis B is unexplained.** Comparing the replay dump's fields over the same 1,103 draws, the value sets of
+`blend`, `cull`, `depth`, stencil, stencil reference, `clip`, `fpoff`, `pm`, `pw` and the sampler `v` field are
+identical for every variant that was drawn; what differs is geometry (primitive type and vertex count, viewport
+offset 0 or 0.5) and, only for the A1 draws, the texture parameters (no mip levels, `u` field `0x2` instead of
+`0x12`), which fits axis A following the texture. The 19 fragment-program objects found in guest memory carry
+identical state words (`0x2000000`, `0x10018000`) whatever the variant. V3, V4 and V5 were not drawn in the
+recorded frames. Checked behaviour so far: V0 (draw 5) is texture x vertex colour; V1 (draw 4) matches the plain
+texture, but its colour was white, so V1 x colour is not verified. Next test: a V1 and a V2 draw with a
+non-white vertex colour.
+
+Method as in the seventh round (frame capture and replay of the running game as a black-box oracle).
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
