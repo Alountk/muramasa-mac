@@ -99,3 +99,45 @@ fn skips_a_signature_declaring_the_maximum_size() {
     data.extend_from_slice(&p);
     assert!(find_programs(&data).is_empty());
 }
+
+/// A program shaped like the measured 212-byte sample: 2 instructions at 0xC4, code ending at the program end.
+fn program_with_code(instrs: &[[u32; 2]], tail: usize) -> Vec<u8> {
+    let start = 0xC4usize;
+    let end = start + instrs.len() * 8;
+    let size = end + tail;
+    let mut b = program(size as u32, [1, 2], 0, 0);
+    let set =
+        |b: &mut Vec<u8>, off: usize, v: u32| b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    set(&mut b, 0x3c, instrs.len() as u32); // instruction count
+    set(&mut b, 0x40, (start - 0x40) as u32); // code start, relative to this field
+    set(&mut b, 0x68, (end - 0x68) as u32); // code end, relative to this field
+    for (i, ins) in instrs.iter().enumerate() {
+        set(&mut b, start + i * 8, ins[0]);
+        set(&mut b, start + i * 8 + 4, ins[1]);
+    }
+    b
+}
+
+#[test]
+fn reads_the_instruction_words_of_a_program() {
+    let code = [[0, 0xfa44_0700], [0xa01d_8002, 0x4080_0c3d]];
+    let bytes = program_with_code(&code, 9);
+    let p = &find_programs(&bytes)[0];
+    assert_eq!(p.instructions(), Some(code.to_vec()));
+}
+
+#[test]
+fn no_instructions_when_the_code_range_disagrees_with_the_count() {
+    let mut bytes = program_with_code(&[[1, 2], [3, 4]], 0);
+    bytes[0x3c..0x40].copy_from_slice(&3u32.to_le_bytes()); // count says 3, range holds 2
+    let p = &find_programs(&bytes)[0];
+    assert_eq!(p.instructions(), None);
+}
+
+#[test]
+fn no_instructions_when_the_code_range_leaves_the_program() {
+    let mut bytes = program_with_code(&[[1, 2]], 0);
+    bytes[0x40..0x44].copy_from_slice(&0x7fff_ffffu32.to_le_bytes());
+    let p = &find_programs(&bytes)[0];
+    assert_eq!(p.instructions(), None);
+}

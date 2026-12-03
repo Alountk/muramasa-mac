@@ -57,6 +57,27 @@ that the game's variants toggle, such as a modulation or blend-related option. *
 instruction meaning has been established; confirming it needs a variant pair that differs in one group only
 and a way to observe the rendered result.
 
+## Fifth round: where the code is (verified on all 64)
+
+Header words (little-endian, offsets from the program start), found by looking at which fields move with the
+program size and checking the result on every program:
+
+- `+0x3C`: **instruction count**. It grows by exactly 1 when a program is 8 bytes longer (212 -> 220, 289 -> 297 -> 305
+  -> 313).
+- `+0x40`: offset of the first instruction **relative to this field** (`0x84` in the samples, giving `0xC4`).
+- `+0x68`: offset of the end of the code **relative to this field** (the parameter-name data follows it).
+- Verified: `end - start == 8 * count` and `end <= size` for **64 of 64** programs. So an instruction is 8 bytes (two
+  32-bit words) and every program's code starts at `+0xC4`. `Program::instructions()` implements this.
+
+Resulting statistics (`cargo run -p gxp --example dump`): 427 instructions in total, only **82 distinct**.
+All 64 programs start with the same instruction `(0x00000000, 0xfa440700)`. The 21 variants of the 297-byte shader
+differ only in instructions 2 and 3 (group A) and the last one (groups B, C, D): the first, second and fifth are the
+same in all of them. The final instruction of the 212-byte program, `(a01d8002, 40800c3d)`, resembles the fifth
+instruction of the 297-byte ones, `(201dbc00, 40810c3e)`: same shape (`..1d.. / 40 8x 0c 3x`), different register-like
+bytes. That is an observation, not an explanation.
+
+Not yet known: what any bit field of an instruction means (opcode, registers, immediates).
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
