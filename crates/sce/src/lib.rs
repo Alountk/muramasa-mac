@@ -64,15 +64,21 @@ pub struct ModuleInfo {
     pub words: [u32; INFO_WORDS],
 }
 
-/// One entry of the export table (`0x20` bytes): the module exports a few symbols, each a NID and an address.
-/// In the measured executable there is one entry with two symbols: the module's start routine (an odd address, so
-/// Thumb state) and the module information block itself.
+/// One entry of the export table (`0x20` bytes): symbols the module exports, each a NID and an address. Word 1 holds
+/// an attribute in its low half (`0x8000` in the executable) and the number of functions in its high half; word 2 is
+/// the number of variables and word 3 the number of TLS variables; words 6 and 7 point at the NID table and the
+/// address table, which list the functions first, then the variables, then the TLS variables. In the measured
+/// executable there is one entry with 1 function (the start routine, an odd address: Thumb state) and 2 variables
+/// (the module information block itself, and one at `0x81424938` that is not identified); the count was checked
+/// against the distance between the two tables (12 bytes, 3 words).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Export {
-    /// The entry's eight words, little-endian. Word 2 is the number of symbols (it matches the tables in every
-    /// sample); word 1 (`0x00018000` in the executable) is not decoded.
+    /// The entry's eight words, little-endian.
     pub words: [u32; 8],
-    /// NIDs and addresses of the symbols, same order. An odd address means Thumb state.
+    pub functions: u16,
+    pub variables: u32,
+    pub tls_variables: u32,
+    /// NIDs and addresses of all the symbols, functions first. An odd function address means Thumb state.
     pub symbols: Vec<(u32, u32)>,
 }
 
@@ -241,7 +247,13 @@ impl<'a> Module<'a> {
                 return Err(Error::BadExportTable);
             }
             let (nids, entries) = (words[6], words[7]);
-            let symbols = (0..words[2])
+            let functions = (words[1] >> 16) as u16;
+            let (variables, tls_variables) = (words[2], words[3]);
+            let total = u32::from(functions)
+                .checked_add(variables)
+                .and_then(|n| n.checked_add(tls_variables))
+                .ok_or(Error::BadExportTable)?;
+            let symbols = (0..total)
                 .map(|i| {
                     Ok((
                         self.word(nids.wrapping_add(4 * i))?,
@@ -249,7 +261,13 @@ impl<'a> Module<'a> {
                     ))
                 })
                 .collect::<Result<Vec<_>, Error>>()?;
-            out.push(Export { words, symbols });
+            out.push(Export {
+                words,
+                functions,
+                variables,
+                tls_variables,
+                symbols,
+            });
             at += EXPORT_ENTRY_SIZE;
         }
         Ok(out)

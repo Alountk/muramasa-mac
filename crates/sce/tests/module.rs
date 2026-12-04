@@ -65,9 +65,12 @@ fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8>
         assert_eq!(e.len() as u32, IMPORT_ENTRY_SIZE);
         entries.push(e);
     }
-    // One export entry with two symbols, then the import entries.
-    let enids = push(&mut seg0, &words(&[0x935c_d196, 0x6c22_24ba])) + BASE0;
-    let eents = push(&mut seg0, &words(&[0x8100_2001, BASE0 + info_at])) + BASE0;
+    // One export entry with one function and two variables, then the unwind index and the import entries.
+    let enids = push(&mut seg0, &words(&[0x935c_d196, 0x6c22_24ba, 0x70fb_a1e7])) + BASE0;
+    let eents = push(
+        &mut seg0,
+        &words(&[0x8100_2001, BASE0 + info_at, 0x8100_4000]),
+    ) + BASE0;
     let ent_top = push(
         &mut seg0,
         &words(&[EXPORT_ENTRY_SIZE, 0x1_8000, 2, 0, 0, 0, enids, eents]),
@@ -166,10 +169,18 @@ fn parses_the_module_information_and_the_libraries() {
     assert_eq!(m.info.exidx, 0x300..0x340);
     assert_eq!(m.info.extab, 0x340..0x380);
     assert_eq!(m.exports.len(), 1);
-    assert_eq!(m.exports[0].words[2], 2);
+    let export = &m.exports[0];
     assert_eq!(
-        m.exports[0].symbols,
-        vec![(0x935c_d196, 0x8100_2001), (0x6c22_24ba, BASE0 + 0x40)]
+        (export.functions, export.variables, export.tls_variables),
+        (1, 2, 0)
+    );
+    assert_eq!(
+        export.symbols,
+        vec![
+            (0x935c_d196, 0x8100_2001),
+            (0x6c22_24ba, BASE0 + 0x40),
+            (0x70fb_a1e7, 0x8100_4000)
+        ]
     );
     assert_eq!(m.segments.len(), 2);
     assert_eq!(m.segments[0].vaddr, BASE0);
@@ -331,6 +342,13 @@ fn rejects_a_malformed_export_table() {
     let bytes = elf(&libs(), 0, |seg| {
         let top = u32::from_le_bytes(seg[0x40 + 0x24..0x40 + 0x28].try_into().unwrap()) as usize;
         seg[top..top + 2].copy_from_slice(&0x1cu16.to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadExportTable);
+    // The counts add up past what fits in a word.
+    let bytes = elf(&libs(), 0, |seg| {
+        let top = u32::from_le_bytes(seg[0x40 + 0x24..0x40 + 0x28].try_into().unwrap()) as usize;
+        seg[top + 4..top + 8].copy_from_slice(&0x0001_8000u32.to_le_bytes());
+        seg[top + 8..top + 12].copy_from_slice(&u32::MAX.to_le_bytes());
     });
     assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadExportTable);
     // The symbol count runs past the tables.

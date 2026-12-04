@@ -36,11 +36,21 @@ fn the_games_import_table_matches_the_measured_surface() {
     let gxm = m.libraries.iter().find(|l| l.name == "SceGxm").unwrap();
     assert_eq!(gxm.functions.len(), 67);
     assert_eq!(gxm.nid, 0xf76b_66bd);
-    // One export entry: the start routine (odd address: Thumb state) and the module information block itself.
+    // One export entry: a function (the start routine, odd address: Thumb state) and two variables (the module
+    // information block itself, and one at 0x81424938 that is not identified).
     assert_eq!(m.exports.len(), 1);
+    let export = &m.exports[0];
     assert_eq!(
-        m.exports[0].symbols,
-        vec![(0x935c_d196, 0x8121_2dd1), (0x6c22_24ba, 0x812d_fb60)]
+        (export.functions, export.variables, export.tls_variables),
+        (1, 2, 0)
+    );
+    assert_eq!(
+        export.symbols,
+        vec![
+            (0x935c_d196, 0x8121_2dd1),
+            (0x6c22_24ba, 0x812d_fb60),
+            (0x70fb_a1e7, 0x8142_4938)
+        ]
     );
     assert_eq!(m.info.start + 0x8100_0000 + 1, m.exports[0].symbols[0].1);
     assert_eq!(m.segments.len(), 2);

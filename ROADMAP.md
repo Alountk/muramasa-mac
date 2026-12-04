@@ -103,8 +103,9 @@ reason, and a spike that runs one real function of the game and checks its resul
   four bytes (`02 00 00 81`), the names being stub-library names (`libSceGxm_stub` 69 times, `libSceKernel_stub` 54,
   `libc_stub_01` 38, and so on, 27 distinct names). It looks like linker bookkeeping for the import stubs; the loader
   does not need it *(assumption: nothing in the measured behaviour reads it)*.
-- **Entry point.** The export table has one entry with two symbols: the module start routine at `0x81212dd1` (an odd
-  address: **the program starts in Thumb state**) and the module information block itself at `0x812dfb60`. The
+- **Entry point.** The export table has one entry with three symbols: one function, the module start routine at
+  `0x81212dd1` (an odd address: **the program starts in Thumb state**), and two variables, the module information
+  block itself at `0x812dfb60` and one at `0x81424938` that is not identified. The
   module's start field (`+0x44`) holds `0x212dd0`, the same address without the Thumb bit.
 - Function boundaries: the ARM unwind index is 135,080 bytes (16,885 entries of 8 bytes) with 9,280 bytes of unwind
   data, which gives a list of function starts without disassembling. Not read yet.
