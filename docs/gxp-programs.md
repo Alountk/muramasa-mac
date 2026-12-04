@@ -478,8 +478,8 @@ The two sets of numbers differ because the test goes through the bench renderer 
 **Two more programs.** `814268a0` (289 bytes, 5 instructions, parameter `_Tex`; 70 to 105 draws per capture) is
 `81426af0` without its final word, the same pattern as `81427a98` against `814277a8` (round thirteen); instruction 4
 is `40810c3d_201dbc00` against `40810c3e_201dbc00`. `81426164` (212 bytes, 2 instructions, no parameters, 8 to 21 draws)
-is `81425fac` without its final word (`40800c3d_a01d8002` against `40800c3e_a01d8002`). Neither was fitted; the
-relation is read from the instruction words, and what the game does with the target after them is unobserved.
+is `81425fac` without its final word (`40800c3d_a01d8002` against `40800c3e_a01d8002`). Neither was fitted here; the
+relation is read from the instruction words (both were fitted in round twenty-three).
 
 **Program families.** Scanning the 64 dumped programs for a last word of the V3, V4 or V5 class finds exactly three
 programs for each of the sizes 220, 297 (twice), 313 and 374 bytes: one per word (`81900a19_60000000`,
@@ -577,6 +577,36 @@ pixels are the first suspect and were not checked); draw 3394 changes no visible
   0.2: mean errors 3.6 and 2.3).
 - **Limits.** Instructions 2 to 7 are still not decoded. Whether the fog factor follows anything (it is 0.376471 in all six
   draws, w constant) is untested.
+
+## Twenty-third round: the two programs without a final word write what they compute
+
+`814268a0` (`81426af0` without its final word) and `81426164` (`81425fac` without its final word) are both drawn a lot:
+`814268a0` 180 to 257 times per capture (110 to 112 with `81428734` and 70 with `814288e4` in three of the captures,
+all 257 with `81428734` in the fourth), `81426164` 34 to 129 times (10 to 101 with `81428734`). Only the draws with
+`81428734` were looked at; the `814288e4` ones were not.
+
+**`814268a0`** (draws 4, 5, 66, 67 and 353 of the capture of frame 23468): output is `texture.rgb x colour.rgb` written
+to the target. Draw 353 has a vertex colour that fades from (0.471, 0.588, 0.714) to black and fits to 1.5 of 255 (texture
+alone: 10.5); draws 66 and 67 (white vertices) fit to 0.38 and 0.41. Draws 4 and 5 are sprites magnified about 14 times:
+97% of their pixels are within 3/255 and the other 2.7% are exactly the pixels the draw left at the previous colour (not
+written; the stencil and depth state was not examined). Every texture used with this program and `81428734` in the
+three captures (15 of them) is opaque, so a fractional texture alpha is untested, and so is the difference between a
+replacing write and alpha-over; the sprites with a fractional-alpha texture seen in this capture use `814288e4`.
+
+**`81426164`** (draw 350 of the capture of frame 16553 and 25 others): a band of opaque black vertices, written as
+black (0.00 of 255); adding or subtracting black would leave the target unchanged and misses by 11.8. Every draw of
+this program looked at (about 25, four captures) has black vertices with alpha 1, so neither colour nor alpha is tested
+beyond black.
+
+**Reading.** Both fit the same output as the programs they relate to (`81426af0` texture x colour, `81425fac` colour
+alone), with the target taking the result as a plain write (or alpha-over of an opaque source) instead of V5's
+subtraction or V1's blend. That matches the missing last word being the instruction that sets how the target takes the
+result, but it is a reading of the words and the fits, not a decoded instruction.
+
+- **Pinned by** `texture_program_without_a_final_word_writes_texture_times_vertex_colour` and
+  `colour_program_without_a_final_word_writes_the_vertex_colour` (both fail when the colour is dropped or the result is
+  added: mean errors 10.5 and 11.8). The test helper for non-rectangular draws now interpolates vertex colour.
+- **Limits.** Alpha is untested for both programs. The 70 and 28 to 30 draws with `814288e4` were not looked at.
 
 ## Not yet known
 
