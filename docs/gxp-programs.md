@@ -516,6 +516,33 @@ does with it is unobserved.
   takes, which makes the fan reading more likely but is not shown. The 10 x 17 draws with zero colour were not explained.
   Scratch evaluator, no bench test.
 
+## Twenty-first round: the Load Game band (`81428600`) and eleven more captures
+
+Eleven captures (frames 1410 to 25094, 139 to 531 MB each; the Load Game screen and play) hold no draw with a V3 or V4
+program (binds were not checked). Two programs not seen in a draw before appear.
+
+**`81428600`** (305 bytes, vertex program) with fragment program `814283a8` (297 bytes, last word `81a00c21_60050000`, which is
+V2 in the table above: the V2 member of the second 297-byte family, after `81428024` V3, `8142827c` V4 and before
+`814284d4` V5). Fifteen draws, all in the Load Game capture; draw 526 is the first draw of a scene that composes onto
+the main target. Positions arrive as clip coordinates and are used as given (x from -1 to 1, y from 0.474 to 0.827),
+the texture coordinates are normalised (0 to 0.9375 by 0.0459 to 0.1396 of a 1024 x 1024 texture), the colour is white
+and opaque, and the vertex uniforms still hold the usual scale (0.00246, -0.00434783), which this program does not
+apply (the fit with positions as given is exact).
+The texture is the previous scene's target (`0x22c00000`), sampled one texel per pixel over a 960 x 96 band at rows
+47 to 143: the dark brush-stroke behind the save slot.
+
+The target loses exactly `texture.rgb x colour.rgb`: mean error 0.00007 over the 960 x 96 band for the unweighted
+subtraction, against 17.6 weighted by the texture alpha, 19.4 for adding and 44.9 for alpha blending
+(`v2_draw_of_the_load_game_band_subtracts_without_weighting_by_texture_alpha`). The alpha stored in that texture is 0.035
+in the middle of the band, so here it does not weigh the subtraction. This is not what draw 515 (program `814269c4`,
+a BC3 texture) showed: there the texture alpha does weigh (weighting by texture alpha x colour alpha misses by 1.1,
+colour alpha alone by 35, checked in a scratch test). Two readings fit both: `814283a8` ignores the texture alpha
+where `814269c4` does not, or the alpha stored in this render target is not what the sampler returned. One draw cannot
+tell which. The colour alpha is 1 here, so whether it weighs a V2 subtraction is not tested by this draw.
+
+**`814274b8`** (374 bytes, `_Tex` and `_Fog`, last word `81a00c21_60000000`, the V0 word of the 374-byte family): six
+draws in frame 6738 with `81428734` over a 512 x 512 texture, blend state 0. First drawn, not fitted.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
