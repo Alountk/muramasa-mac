@@ -488,6 +488,34 @@ fifteen: 220 colour only (`81425fac` class), 297 texture only, 313 fog without t
 with texture (`814277a8` class). The V3, V4 and V5 programs of the 220 family are `81425ed0`, `81426088` and
 `81426314`. This is a reading of sizes, last words and parameter names, not a decoding.
 
+## Twentieth round: vertex program `81429c78`, and what two more F12 captures add
+
+Two more captures (frames 30833 and 35703; 1,629 and 1,715 draws) hold no V3 or V4 draw and no V5. They draw the same
+fragment programs as before, with `814268a0` (100 and 98 draws) and `81426164` (68 and 69) now common, and one vertex
+program not seen in the earlier captures: `81429c78`.
+
+**`81429c78`** (434 bytes, 11 instructions) has attributes `_aPosition` (3 components), `_aColor`, `_aUV` and
+`_aFogColor`, and parameters `_wvp` and `_TexScale`. It is drawn 65 to 69 times per capture, always with the V1 texture
+program `81429174`, as four-vertex draws of two kinds:
+
+- 64 x 32 BC3 texture quads at large positions (for example x 2,176 to 2,368, y 1,972 to 2,004), with vertex colour
+  (1, 1, 1, 1), fog colour (0, 0, 0, 1), `w = 10.05`, scale 0.0198 and -0.035 and shift (-42.4476, 61.37);
+- 10 x 17 quads over a 128 x 128 texture with vertex colour (0, 0, 0, 0): the ones checked (draws 735, 780, 798, 806
+  and 1563) change no pixel.
+
+**Behaviour.** For the first kind, the clip position is `(x x scale.x + shift.x) / w`, `(y x scale.y + shift.y) / w`
+as for `81428734`, the texel coordinates are attribute 2 as given (the quad's u runs from -29.7 to 12.8 over a 64-wide
+texture, so out-of-range coordinates occur), and the result is `texture x colour` alpha-blended (V1): mean error 0.19
+(draw 492, 1,120 pixels) and 0.02 (draw 1279, 1,134 pixels), 100% within 3, with the texture addressed by clamping
+(wrapping fails on draw 1279: 5.9). The fog colour attribute is (0, 0, 0, 1) in every draw looked at, so what the program
+does with it is unobserved.
+
+- **Limits.** Two draws fitted. The primitive type of these draws is `0xc000000` (31 draws) or `0x10000000` with four
+  vertices (34 draws); the fit does not separate a triangle strip from a fan here, because the part of the quad that
+  differs has texture alpha 0. The vertex order in the strips is a perimeter order, not the zig-zag a strip normally
+  takes, which makes the fan reading more likely but is not shown. The 10 x 17 draws with zero colour were not explained.
+  Scratch evaluator, no bench test.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
