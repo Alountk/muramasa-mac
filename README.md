@@ -3,7 +3,7 @@
 An independent, from-scratch runtime for running *Muramasa Rebirth* (PS Vita, PCSE00240) natively on Apple
 Silicon. It is not a fork of, and takes no code from, Project Nativ or any other emulator or recompiler.
 
-Status: **investigation**. Nothing runs yet. See `docs/` for what has been measured.
+Status: **investigation**. Nothing runs yet. See `docs/` for what has been measured. See `ROADMAP.md` for the proposed path to a running game.
 
 ## Nothing of the game ships
 

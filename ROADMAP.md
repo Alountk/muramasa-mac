@@ -1,0 +1,190 @@
+# Roadmap
+
+Status: **proposal**, written 2026-12-04. Nothing here has been agreed as a commitment; it is the maintainer's and the
+assistant's current reading of what separates the repository from a game that boots. Items marked *(assumption)* are
+not verified yet and each phase says how it would be verified.
+
+The goal is stated in `README.md`: run *Muramasa Rebirth* (PS Vita, PCSE00240) natively on Apple Silicon with an
+independent runtime that implements the system API the game imports, under `MIT OR Apache-2.0`. Read `CLEANROOM.md`
+before any phase: every design decision records its source in `docs/SOURCES.md`, and nothing of the game, its
+firmware or anyone's GPL code enters the repository.
+
+## Where we are
+
+| Area | State |
+|---|---|
+| GXP shader behaviour | Round 23 of `docs/gxp-programs.md`. The game has 64 small fragment/vertex programs. The common vertex programs and fragment variants V0, V1, V2 and V5 are fitted against per-draw reference output, each pinned by a test in `crates/bench/tests/`. V3 and V4 have never appeared in a draw. Instruction encoding is **not** decoded. |
+| `sceGxm` surface | Inventoried (67 functions, `docs/game-gxm-imports.md`). Nothing implemented. |
+| Other system libraries | Measured on 2026-12-03: 33 libraries, 295 functions, 4 variables (`docs/SOURCES.md`). Only `SceGxm` (67) is listed by name in `docs/`. The `sce` crate (separate PR) now reads the whole table with our own code: the libraries are SceGxm 67, SceLibc 33 (+3 variables), SceNgs 32, SceLibKernel 24, SceCommonDialog 19, SceNetCtl 12, SceLibm 11 (the rest have 10 or fewer). |
+| CPU, loader, kernel layer | Not started. The executable's header has been read: ARM 32-bit, mostly Thumb-2, two loadable segments (see Phases 2 and 3). |
+| The game running | No. The running game is used only as a black-box oracle (Project Nativ, GPL-2.0, never read or copied). |
+
+Crates: `gxp` (program reader, 129 lines) and `bench` (headless wgpu shader bench, 244 lines). The repository holds
+measurements and a test bench; it holds no runtime yet.
+
+## Principles
+
+1. **Measure, then write.** A behaviour enters the code only with a reference observation and a test that fails when
+   the behaviour is wrong (a mutation check, as in the bench tests).
+2. **Say what was not tested.** Docs list limits next to every finding (for example: alpha untested for `814268a0`).
+3. **Smallest vertical slice first.** Each phase ends with something that runs and can be checked, not with a pile of
+   unconnected functions.
+4. **The oracle is for checking, not copying.** Reference captures may guide and verify; they never supply code or
+   structure. Anything from a forbidden source is rewritten from allowed ones and noted in `docs/SOURCES.md`.
+5. **Nothing of the game ships.** Tests that need game data skip when it is absent (`game/` is ignored by git).
+
+## Phases
+
+Each phase has an exit criterion. They overlap in practice; the order is the dependency order.
+
+### Phase 0: close the shader catalogue (current, time-boxed)
+
+The shader work has reached diminishing returns: each round explains one more program but does not bring the game
+closer to running. Finish what is cheap and stop.
+
+- Fit or classify the remaining programs: `814288e4` draws of `814268a0` and `81426164`, the unfitted programs
+  listed under "Not yet known" in `docs/gxp-programs.md`, and the 10 x 17 zero-colour `81429c78` quads.
+- Look for V3 and V4 in new captures (pad button R1 in the patched Nativ build, played at moments not yet captured).
+  If they never appear, record them as unobserved and do not block on them.
+- Settle the open alpha questions (whether the V2 subtraction weighs the texture alpha, and whether alpha-over or a
+  plain write applies for the two "no final word" programs) only if a capture hands them over for free.
+
+**Exit:** every program the game draws in the captures taken is either fitted with a test or listed as unobserved
+with the reason. No further rounds unless a later phase needs one.
+
+### Phase 1: inventory the system surface
+
+Produce, for the 295 imports, what the game needs from each, so that later phases can be sized and ordered. The
+table itself is already read (the `sce` crate); what is left is naming and measuring.
+
+- Name the functions of the other 32 libraries (the NIDs are read; `SceGxm` is already named) from permissively
+  licensed public headers, recording every licence in `docs/SOURCES.md`.
+- Mark each function as *used at boot*, *used in menus*, *used in play* or *never reached*, using traces of the
+  running game as the oracle. Keep the traces local.
+- Record the argument conventions and the structures each function takes (from headers and from observation).
+
+**Exit:** `docs/imports.md` with one table per library and a usage column; a short list of the functions that decide
+the plan (threads, memory, file access, display, audio).
+
+### Phase 2: decide how to execute the game's CPU code
+
+The game's executable is a 32-bit little-endian ELF for ARM (machine 40, EABI version 5; measured 2026-12-04 from
+`eboot.bin.elf` with a throwaway header reader). A survey of its code segment (about 4.1 MB) reads mostly as Thumb-2
+(about 32% of halfwords look like 32-bit Thumb prefixes, 12,000 `push {..,lr}` and 22,400 `pop {..,pc}` halfword
+patterns) with a minority of ARM-state code (about 1,000 `stmdb sp!` words, some of which may be data). That is a
+heuristic count, not a disassembly; the exact architecture revision is not stated by the header (it has no section
+headers). Apple Silicon cores do not execute 32-bit ARM *(assumption, from Apple's documentation: confirm on the
+target machine)*, so something has to run it. This is the largest open decision and it shapes everything after it.
+The runtime must therefore handle both instruction sets and interworking between them.
+
+| Option | For | Against |
+|---|---|---|
+| Interpreter | Simplest, easiest to make correct | Slow; may not hold frame rate |
+| Dynamic binary translation (JIT) | Fast enough, no offline step | Large, needs W^X handling on macOS |
+| Ahead-of-time translation of the game's code | Fast, can be inspected | Offline step; self-modifying code and indirect jumps need a fallback |
+
+**Exit:** a short decision record (`docs/decisions/0001-cpu-execution.md`) with the chosen option and the measured
+reason, and a spike that runs one real function of the game and checks its result against the oracle.
+
+### Phase 3: loader and address space
+
+- Read the game's executable and its modules in our own code (the user supplies a decrypted dump; decryption is out
+  of scope).
+- Reproduce the 32-bit guest address space layout the game expects, relocations, and the import stubs that trap
+  into our system layer.
+- What the header shows: two loadable segments, code at guest address `0x81000000` (0x3f19b8 bytes, read and
+  execute) and data at `0x813f2000` (0x389cc bytes in the file, 0x5cc68 in memory, so about 148 KB of zeroed data),
+  plus a third segment of a type outside the standard range (`0x6fffff01`, 0x203d bytes) that is probably where the
+  module's import and relocation tables live *(assumption: not decoded yet)*. The header's entry field, read as an
+  offset into the code segment, points at a module-information block that starts with the module name
+  (`NinPri_PSV_Patch4`), not at code; the real start address has to come from that block.
+- Provide the entry point call and the thread-local storage the C runtime expects *(assumption)*.
+
+**Exit:** the executable loads, jumps to its entry, and stops at the first unimplemented import with that import's
+name printed.
+
+### Phase 4: kernel and system layer (without graphics)
+
+Implement the libraries Phase 1 marked as needed to reach the main loop: memory blocks, threads, mutexes,
+semaphores, event flags, timing, file access over the user's dump, the display and system parameters, the C
+library surface the game links against. Unneeded functions are stubs that log and return a documented value.
+
+**Exit:** the game reaches its main loop and calls `sceGxmInitialize` with no unexplained crash. A log of every
+stubbed function and how often it was hit.
+
+### Phase 5: `sceGxm` over Metal
+
+The 67 functions fall into lifecycle, scenes and surfaces, memory mapping, shaders, draw state and sync
+(`docs/game-gxm-imports.md`).
+
+- Pick the API: keep `wgpu` (portable, already used by the bench) or go to Metal directly *(decision, measure the
+  cost of `wgpu` for this workload)*.
+- Implement the object model first (contexts, render targets, surfaces, sync objects, display queue), then draw
+  state, then draws.
+- **Shaders.** There are only 64 programs. Two routes: (a) a table keyed by program hash of hand-written shaders
+  validated by the bench tests from Phase 0, which needs no instruction decoder; (b) decode the instruction
+  encoding and translate generally, which only pays off if a table turns out too brittle. Start with (a) and
+  keep (b) as a research item.
+- Blending travels inside the fragment programs (the game has no blend setter), so the target's blend must be
+  chosen per program variant, as the bench tests already pin for V0, V1, V2 and V5.
+
+**Exit:** the first frame the game presents matches the oracle's frame for that point within the same tolerance the
+bench tests use (mean error of a few units of 255 over covered pixels).
+
+### Phase 6: input, audio, saves and the rest
+
+- Controller and touch (the game's menus take touch-cursor input), on macOS game controllers and keyboard.
+- Audio: the game uses the console's audio library; measure which interface (NGS or the plain output) it calls
+  before choosing.
+- Save data, system dialogs, trophies and similar: stubs first, real behaviour only where the game depends on it.
+
+**Exit:** a menu can be navigated with a controller and a save written and read back.
+
+### Phase 7: the game, in order
+
+Boot to the title screen, then the Load Game screen, then a new game, then a fight with abilities, then the full
+first area. Each step is checked against a reference capture of the same moment and ends with a short report of
+what differs.
+
+**Exit:** a play-through of the first area without crashes, with differences from the reference listed and
+triaged.
+
+### Phase 8: performance and the player's experience
+
+Frame pacing, resolution scale, shader cache, memory use on the Mac Mini, a launcher, packaging, and a compatibility
+note for the next person. Only after Phase 7 works.
+
+## Cross-cutting work
+
+- **Tests.** Keep the bench style: reference observation, model, mutation check. Add an integration harness that runs
+  the runtime against captured frames once Phase 5 starts.
+- **Docs.** One finding per section, limits stated, sources logged. A phase is not done until its decisions are in
+  `docs/SOURCES.md`.
+- **CI.** `cargo fmt`, `clippy -D warnings` and the tests that need no GPU or game data. The rest skip.
+- **Reviews.** Every change goes through a pull request with CodeRabbit before merging.
+
+## Decisions needed from the maintainer
+
+1. **CPU strategy** (Phase 2). Which of the three options to prototype first.
+2. **Scope.** This game only, or a general Vita runtime. A general runtime multiplies Phases 4 to 6.
+3. **Graphics API** (Phase 5). `wgpu` or direct Metal.
+4. **When to stop Phase 0.** The proposal is one more short round, then stop.
+
+## Risks
+
+- The CPU phase may show the chosen approach cannot hold frame rate on the target machine; the spike is there to
+  find that early.
+- The 295-function surface may hide behaviours (timing, thread scheduling) that only show up when the game runs.
+- Shader fits are tested on captured frames; a program that only appears in a part of the game not yet captured can
+  differ. The V3 and V4 variants are the known example.
+- Reference captures are heavy (140 to 530 MB each) and the capture process stalls the game; the oracle is
+  expensive to use.
+
+## Next three steps
+
+1. Done in a separate PR: the `sce` crate reads the module-information block and the import table with our own code
+   (33 libraries, 295 functions, 4 variables, matching the earlier measurement). Next: the export table, the third
+   segment (probably relocations; not decoded) and the unwind tables, which are Phase 3's loader input.
+2. Disassemble enough of the code to settle the instruction-set mix and the architecture revision, then write the
+   Phase 2 decision record.
+3. Phase 2 spike: choose and run one real game function.
