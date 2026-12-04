@@ -255,3 +255,35 @@ fn rejects_tables_that_point_outside_the_image() {
     });
     assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
 }
+
+#[test]
+fn read_finds_the_segment_that_holds_the_whole_slice_when_segments_are_adjacent() {
+    let mut bytes = elf(&libs(), 0, |_| {});
+    let len0 = Module::parse(&bytes).unwrap().segments[0].data.len() as u32;
+    // Move segment 1 so that it starts exactly where segment 0's file data ends. The second program header's
+    // address field is at 52 + 32 + 8.
+    bytes[92..96].copy_from_slice(&(BASE0 + len0).to_le_bytes());
+    let m = Module::parse(&bytes).unwrap();
+    assert!(
+        m.read(BASE0 + len0, 4).is_some(),
+        "the read starts in segment 1, not at the end of segment 0"
+    );
+    assert!(
+        m.read(BASE0 + len0 - 4, 4).is_some(),
+        "the last bytes of segment 0 still read"
+    );
+    assert!(
+        m.read(BASE0 + len0 - 4, 8).is_none(),
+        "a slice spanning two segments is not one read"
+    );
+}
+
+#[test]
+fn a_truncated_import_entry_is_an_error_not_a_panic() {
+    // The segment ends two bytes into the first entry: its size field is readable, the rest is not.
+    let bytes = elf(&libs(), 0, |seg| {
+        let top = u32::from_le_bytes(seg[0x40 + 0x2c..0x40 + 0x30].try_into().unwrap()) as usize;
+        seg.truncate(top + 2);
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
+}

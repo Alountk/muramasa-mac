@@ -148,12 +148,12 @@ impl<'a> Module<'a> {
 
     /// The bytes at guest address `va`, if all of them are file-backed in one segment.
     pub fn read(&self, va: u32, len: usize) -> Option<&'a [u8]> {
-        let s = self
-            .segments
-            .iter()
-            .find(|s| va >= s.vaddr && (va - s.vaddr) as usize <= s.data.len())?;
-        let at = (va - s.vaddr) as usize;
-        s.data.get(at..at.checked_add(len)?)
+        // The first segment that holds the whole slice; adjacent segments share an address (one's end is the next's
+        // start), so a segment that only reaches `va` is not enough.
+        self.segments.iter().find_map(|s| {
+            let at = usize::try_from(va.checked_sub(s.vaddr)?).ok()?;
+            s.data.get(at..at.checked_add(len)?)
+        })
     }
 
     fn word(&self, va: u32) -> Result<u32, Error> {
@@ -215,8 +215,9 @@ impl<'a> Module<'a> {
             if u32::from(size) != IMPORT_ENTRY_SIZE {
                 return Err(Error::BadImportTable);
             }
-            let (version, attributes) = (h(2).unwrap(), h(4).unwrap());
-            let (nfunc, nvar) = (h(6).unwrap(), h(8).unwrap());
+            let field = |o: u32| h(o).ok_or(Error::OutOfImage);
+            let (version, attributes) = (field(2)?, field(4)?);
+            let (nfunc, nvar) = (field(6)?, field(8)?);
             let table = |nids: u32, entries: u32, n: u16| -> Result<Vec<(u32, u32)>, Error> {
                 (0..u32::from(n))
                     .map(|i| {

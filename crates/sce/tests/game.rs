@@ -14,9 +14,13 @@ fn path() -> PathBuf {
 /// functions, 4 variables, 67 of the functions in SceGxm.
 #[test]
 fn the_games_import_table_matches_the_measured_surface() {
-    let Ok(bytes) = std::fs::read(path()) else {
-        eprintln!("no executable at {}: skipping", path().display());
-        return;
+    let bytes = match std::fs::read(path()) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("no executable at {}: skipping", path().display());
+            return;
+        }
+        Err(e) => panic!("cannot read {}: {e}", path().display()),
     };
     let m = Module::parse(&bytes).unwrap();
     assert_eq!(m.info.name, "NinPri_PSV_Patch4");
