@@ -92,16 +92,28 @@ reason, and a spike that runs one real function of the game and checks its resul
   of scope).
 - Reproduce the 32-bit guest address space layout the game expects, relocations, and the import stubs that trap
   into our system layer.
-- What the header shows: two loadable segments, code at guest address `0x81000000` (0x3f19b8 bytes, read and
-  execute) and data at `0x813f2000` (0x389cc bytes in the file, 0x5cc68 in memory, so about 148 KB of zeroed data),
-  plus a third segment of a type outside the standard range (`0x6fffff01`, 0x203d bytes) that is probably where the
-  module's import and relocation tables live *(assumption: not decoded yet)*. The header's entry field, read as an
-  offset into the code segment, points at a module-information block that starts with the module name
-  (`NinPri_PSV_Patch4`), not at code; the real start address has to come from that block.
+- What the header shows (measured 2026-12-05): two loadable segments, code at guest address `0x81000000`
+  (0x3f19b8 bytes, read and execute) and data at `0x813f2000` (0x389cc bytes in the file, 0x5cc68 in memory, so about
+  148 KB of zeroed data), and a third segment of an SCE-specific type (`0x6fffff01`, 0x203d bytes).
+- **No relocations.** The ELF has no relocation segment and no section headers, and it is loaded at a fixed address:
+  the import entries and 856 words of the data segment are absolute addresses into the two segments, and the running
+  game passes shader-program addresses such as `0x81428734` (inside the code segment) to the graphics API unchanged.
+  The loader maps the segments where they say and does not patch addresses.
+- The third segment is not relocation data either: it is 366 length-prefixed records `<name>:` followed by the same
+  four bytes (`02 00 00 81`), the names being stub-library names (`libSceGxm_stub` 69 times, `libSceKernel_stub` 54,
+  `libc_stub_01` 38, and so on, 27 distinct names). It looks like linker bookkeeping for the import stubs; the loader
+  does not need it *(assumption: nothing in the measured behaviour reads it)*.
+- **Entry point.** The export table has one entry with three symbols: one function, the module start routine at
+  `0x81212dd1` (an odd address: **the program starts in Thumb state**), and two variables, the module information
+  block itself at `0x812dfb60` and one at `0x81424938` that is not identified. The
+  module's start field (`+0x44`) holds `0x212dd0`, the same address without the Thumb bit.
+- Function boundaries: the ARM unwind index is 135,080 bytes (16,885 entries of 8 bytes) with 9,280 bytes of unwind
+  data, which gives a list of function starts without disassembling. Not read yet.
 - Provide the entry point call and the thread-local storage the C runtime expects *(assumption)*.
 
-**Exit:** the executable loads, jumps to its entry, and stops at the first unimplemented import with that import's
-name printed.
+**Exit:** the executable's two segments are mapped at their fixed addresses, the import stubs are bound to our
+system layer, and execution starts at the Thumb entry and stops at the first unimplemented import with that
+import's name printed.
 
 ### Phase 4: kernel and system layer (without graphics)
 
@@ -183,8 +195,9 @@ note for the next person. Only after Phase 7 works.
 ## Next three steps
 
 1. Done in a separate PR: the `sce` crate reads the module-information block and the import table with our own code
-   (33 libraries, 295 functions, 4 variables, matching the earlier measurement). Next: the export table, the third
-   segment (probably relocations; not decoded) and the unwind tables, which are Phase 3's loader input.
+   (33 libraries, 295 functions, 4 variables, matching the earlier measurement) and, in a second PR, the export
+   table (the Thumb entry point). The third segment is not relocations (see Phase 3) and nothing needs relocating.
+   Next: read the unwind tables for the list of function starts, then bind the import stubs.
 2. Disassemble enough of the code to settle the instruction-set mix and the architecture revision, then write the
    Phase 2 decision record.
 3. Phase 2 spike: choose and run one real game function.
