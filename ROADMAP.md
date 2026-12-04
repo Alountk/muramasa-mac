@@ -16,7 +16,7 @@ firmware or anyone's GPL code enters the repository.
 | GXP shader behaviour | Round 23 of `docs/gxp-programs.md`. The game has 64 small fragment/vertex programs. The common vertex programs and fragment variants V0, V1, V2 and V5 are fitted against per-draw reference output, each pinned by a test in `crates/bench/tests/`. V3 and V4 have never appeared in a draw. Instruction encoding is **not** decoded. |
 | `sceGxm` surface | Inventoried (67 functions, `docs/game-gxm-imports.md`). Nothing implemented. |
 | Other system libraries | The game imports 295 functions across 33 libraries; only `SceGxm` is listed. |
-| CPU, loader, kernel layer | Not started. |
+| CPU, loader, kernel layer | Not started. The executable's header has been read: ARM 32-bit, mostly Thumb-2, two loadable segments (see Phases 2 and 3). |
 | The game running | No. The running game is used only as a black-box oracle (Project Nativ, GPL-2.0, never read or copied). |
 
 Crates: `gxp` (program reader, 129 lines) and `bench` (headless wgpu shader bench, 244 lines). The repository holds
@@ -67,9 +67,14 @@ the plan (threads, memory, file access, display, audio).
 
 ### Phase 2: decide how to execute the game's CPU code
 
-The game's code is 32-bit ARM *(assumption: the Vita's Cortex-A9 runs ARMv7, Thumb-2 included; to confirm by
-reading the executable)* and Apple Silicon cores do not execute 32-bit ARM, so something has to run it. This is the
-largest open decision and it shapes everything after it.
+The game's executable is a 32-bit little-endian ELF for ARM (machine 40, EABI version 5; measured 2026-12-04 from
+`eboot.bin.elf` with a throwaway header reader). A survey of its code segment (about 4.1 MB) reads mostly as Thumb-2
+(about 32% of halfwords look like 32-bit Thumb prefixes, 12,000 `push {..,lr}` and 22,400 `pop {..,pc}` halfword
+patterns) with a minority of ARM-state code (about 1,000 `stmdb sp!` words, some of which may be data). That is a
+heuristic count, not a disassembly; the exact architecture revision is not stated by the header (it has no section
+headers). Apple Silicon cores do not execute 32-bit ARM *(assumption, from Apple's documentation: confirm on the
+target machine)*, so something has to run it. This is the largest open decision and it shapes everything after it.
+The runtime must therefore handle both instruction sets and interworking between them.
 
 | Option | For | Against |
 |---|---|---|
@@ -86,6 +91,12 @@ reason, and a spike that runs one real function of the game and checks its resul
   of scope).
 - Reproduce the 32-bit guest address space layout the game expects, relocations, and the import stubs that trap
   into our system layer.
+- What the header shows: two loadable segments, code at guest address `0x81000000` (0x3f19b8 bytes, read and
+  execute) and data at `0x813f2000` (0x389cc bytes in the file, 0x5cc68 in memory, so about 148 KB of zeroed data),
+  plus a third segment of a type outside the standard range (`0x6fffff01`, 0x203d bytes) that is probably where the
+  module's import and relocation tables live *(assumption: not decoded yet)*. The header's entry field, read as an
+  offset into the code segment, points at a module-information block that starts with the module name
+  (`NinPri_PSV_Patch4`), not at code; the real start address has to come from that block.
 - Provide the entry point call and the thread-local storage the C runtime expects *(assumption)*.
 
 **Exit:** the executable loads, jumps to its entry, and stops at the first unimplemented import with that import's
@@ -170,6 +181,8 @@ note for the next person. Only after Phase 7 works.
 
 ## Next three steps
 
-1. Phase 1 inventory of the 295 imports (needs only the executable and public headers).
-2. Read the executable's header to confirm the CPU and the module layout *(removes the main assumption)*.
+1. Decode the module-information block and the third segment (imports, exports, relocations) with our own reader in
+   the `gxp`-style crate layout: that is both Phase 1's inventory and Phase 3's loader input.
+2. Disassemble enough of the code to settle the instruction-set mix and the architecture revision, then write the
+   Phase 2 decision record.
 3. Phase 2 spike: choose and run one real game function.
