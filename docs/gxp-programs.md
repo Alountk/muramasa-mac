@@ -290,6 +290,111 @@ against 55.8 without fog). It fails with a fog factor of 0.2 (27.7) and with the
   `814288e4` and `81428b94` are other programs. Whether f really follows `w` or the game just sets both per layer is not
   separable from these draws.
 
+## Thirteenth round: `81427a98` is the fog program without the blend instruction
+
+`81427a98` (366 bytes, 8 instructions, parameters `_Fog` and `_Tex`) is the second most drawn program of the fight
+capture (205 of 2,858 draws, all with vertex program `81428734` except 6 with `81428b94`). Compared word by word with
+`814277a8` (round twelve), instructions 0 to 6 are identical, instruction 7 differs in its first word (`40810c3d_201dbd00`
+against `40810c3e_201dbd00`: `3d` against `3e`, which differ in two bits) and the V1 word (`81a00d21_60000000`) that
+ends `814277a8` is missing. The `3d`/`3e` field may be an index or length that grows with the extra instruction; what it
+encodes was not determined.
+
+**Behaviour.** The same colour computation, `mix(texture x colour x tint, fog.rgb, fog.a)`, fits the replayed output:
+
+| Draw | f | Colour | Mean error with fog | Without | Within 3/255 |
+|---|---|---|---|---|---|
+| 103 | 0.396 | uniform | 0.39 | 61.85 | 100% |
+| 133 | 0.298 | uniform | 0.40 | not measured | 100% |
+| 6, 10, 11 | 0.498 | vertical gradient (fan, black at the top corners) | 0.37 | 72.5 | 100% |
+
+The gradient draws are the full-height backdrops (`w = 50.05`, fog alpha 0.498, the highest seen). The vertex colour is
+interpolated barycentrically over the four triangles of the fan (`v0` is the centre).
+
+- **Limits.** Every draw that fitted has an opaque texture (alpha 1 at every covered pixel), so whether the target is
+  replaced or alpha-blended after this program is not observable here: replace and alpha-over give the same error. The
+  scratch evaluator that produced the gradient numbers is not in the repository and there is no bench test for it (the
+  bench shader has no per-vertex colour yet); the uniform-colour behaviour is the one pinned by round twelve's test.
+  Draws 5, 47, 73, 93 and 147 changed no pixel inside the quad (hidden behind later work or fully off-screen) and
+  say nothing.
+
+## Fourteenth round: two programs with no texture at all
+
+`8142710c` (305 bytes, 7 instructions, parameter `_Fog` only; 112 draws) and `81426e94` (313 bytes, 8 instructions,
+`_Fog` only; 68 draws) are the same pair as in round thirteen: the second is the first plus the V1 word, and the
+instruction before it differs by `3d` against `3e` again. Both are drawn with `81428734` and with a bound BC3 texture,
+but neither program has a `_Tex` parameter.
+
+**Behaviour.** `rgb = mix(vertex colour x tint, fog.rgb, fog.a)`, with the vertex colour interpolated over the fan as in
+round thirteen. The texture is not used: its alpha runs from 0 to 1 over the covered pixels of draws 113, 114, 115 and
+19 and does not matter, and in draw 550 (fog colour (1, 1, 1), f = 0.4, `w = 1`) a model that uses the texture colour
+misses by 19.4 while the one that does not fits at 0.40.
+
+| Program | Draws | Fog f | Mean error | Within 3/255 | Target after the program |
+|---|---|---|---|---|---|
+| `8142710c` | 8, 13, 18, 19, 20, 25, 113, 114, 115, 212 | 0.298 to 0.498 | 0.22 to 0.44 | 100% | not observable (vertex alpha 1 in all) |
+| `81426e94` | 7, 12, 122, 550, 604 | 0.298 to 0.498 | 0.31 to 0.42 | 100% | alpha-over by the **vertex colour's** alpha |
+
+For `81426e94` draws 7, 12 and 604 have a vertex alpha below 1: alpha-over with it gives 0.31 to 0.38, replacement
+gives 16 to 19. Here the alpha is the vertex alpha with no texture factor.
+
+- **Limits.** For `8142710c` the 112 draws seen all have vertex alpha 1, so replace and alpha-over are the same; the
+  V1 word is absent, as for `81427a98`. Whether its output carries an alpha-blend instruction is not established,
+  because the instruction words are not decoded. "The texture is unused" rests on the missing `_Tex` parameter and on draw 550, not on a decoding of the instructions. Draws 4, 9, 14 and 306 changed no
+  pixel inside the quad and say nothing. Scratch evaluator only, no bench test.
+
+## Fifteenth round: the colour-only program `81425fac`
+
+`81425fac` (220 bytes, 3 instructions, no parameters; 24 draws in the fight capture) is `fa440700_00000000`, one
+instruction (`40800c3e_a01d8002`) and the V1 word (`81a00d21_60000000`). `81425df4` (220 bytes, 13 draws) is identical
+except that its last word is the V0 word (`81a00c21_60000000`).
+
+**Behaviour of `81425fac`** (vertex program `81428734`, a bound texture that is not used):
+`rgba = vertex colour x tint`, taken by alpha-over. The tint is vertex-uniform words 18 to 21 as in round twelve.
+
+| Draw | Pixels | Mean error | Within 3/255 | Texture-based model |
+|---|---|---|---|---|
+| 497 | 150 | 0.44 | 100% | 44.5 |
+| 971 | 134 | 0.43 | 100% | 51.3 |
+| 514 | 478,474 | 0.39 | 100% | 35.1 |
+
+Draw 514 is a full-screen quad with a vertical alpha gradient (vertex alpha 1 at the top corners, 0 at the bottom, 0.498
+at the centre) and the tint (0.5176, 0.3373, 0.6471, 0.6275): alpha-over of the colour with its alpha, tint included,
+fits at 0.39; leaving the tint's alpha out gives 16.0.
+
+- **Limits.** Alpha-over versus add or subtract is separated here (add 32 to 65, subtract 63 to 72). `81425df4` is
+  assumed to add by its last word, from round nine's blend table, but none of its draws was fitted: they are strips with
+  coincident first vertices and a different vertex layout that the fan evaluator does not model (errors of 9 to 14 at
+  best). `81425728` (227 bytes, parameter `_Color`, vertex program `8142580c`) was not looked at. Texture non-use rests on
+  the program having no parameters and on the colour-only model fitting at 0.4 where the texture-based one misses by 35
+  or more. Scratch evaluator, no bench test.
+
+## Sixteenth round: vertex program `81428b94` morphs between two vertex sets
+
+`81428b94` (544 bytes, 15 instructions) has two sets of attributes (`_aPosition1`, `_aColor1`, `_aUV1` and `_aPosition2`,
+`_aColor2`) and a parameter `_Rate`, next to the `_wvp`, `_TexScale` and `_aMatColor` of `81428734`. It is drawn 71 times
+with the fog program `814277a8`, 36 with `814263f0` and a few with others (170 of the capture's 2,858 draws in all).
+
+**Behaviour.** `position = mix(position1, position2, rate)` and `colour = mix(colour1, colour2, rate)`; everything else
+is round twelve's `81428734` (clip x, y, w, texel scale and the tint, with `rate` in the next uniform word after the
+tint, vertex uniform word 22). In the replay dump the second set is attributes 3 (position) and 4 (colour).
+
+| Draw | Fragment program | Rate | Mean error, lerp | Using only set 1 | Using only set 2 |
+|---|---|---|---|---|---|
+| 200 | `814263f0` | 0.4 | 0.37 (100% within 3) | 26.49 | 27.63 |
+| 201 | `814263f0` | 0.4 | 0.33 | 8.83 | 10.94 |
+| 202 | `814263f0` | 0.4 | 0.26 | 3.69 | 0.85 |
+| 203 | `814263f0` | 0.4 | 0.36 | 20.08 | 16.91 |
+
+Draw 200's two colour alphas differ (0.549 and 0.643), so the colour blend is exercised as well. The fragment model
+used for the check, `texture x colour x tint` added to the target, also fits `814263f0` here (that program is therefore
+a V0-class one; its own instructions were not read).
+
+- **Limits.** Only rate 0.4 was tested with differing sets: in draws 357, 552, 558 and 566 the two sets are equal or the
+  word read as the rate is not a rate (it was 100 in draw 558), so those cannot tell lerp from either set. Why that word
+  holds 100 there is unknown, and whether the word is really `_Rate` rests on its fitting the lerp at 0.4, not on
+  decoding the program. `814288e4` (four sets, 20 instructions, 16 draws) and `8142580c` are not looked at. Scratch
+  evaluator, no bench test.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
