@@ -652,11 +652,14 @@ fn v2_draw_of_the_load_game_band_subtracts_without_weighting_by_texture_alpha() 
     );
 }
 
-/// One triangle of a draw: positions (vertex-program input) and texel coordinates, for draws whose geometry is not a
-/// parallelogram (the fan of five vertices drawn as two triangles, indices 0 1 2 3 4 1).
+/// One triangle of a draw: positions (vertex-program input), texel coordinates and vertex colours, for draws whose
+/// geometry is not a parallelogram (the fan of five vertices drawn as two triangles, indices 0 1 2 3 4 1). The helper
+/// multiplies the sampled texel by the interpolated colour (tint included); a shader that applies the colour itself
+/// takes white corners.
 struct Tri {
     p: [(f32, f32); 3],
     uv: [(f32, f32); 3],
+    col: [[f32; 4]; 3],
 }
 
 /// `blend_error_rhombus` for a list of triangles. Pixels within 0.02 of an edge are skipped (the rasteriser's edge
@@ -685,16 +688,21 @@ fn blend_error_tris(
                 let (l1, l2) = ((dx * by - dy * bx) / det, (ax * dy - ay * dx) / det);
                 let l0 = 1.0 - l1 - l2;
                 (l0 >= 0.02 && l1 >= 0.02 && l2 >= 0.02).then(|| {
+                    let col: [f32; 4] = std::array::from_fn(|c| {
+                        l0 * t.col[0][c] + l1 * t.col[1][c] + l2 * t.col[2][c]
+                    });
                     (
                         l0 * t.uv[0].0 + l1 * t.uv[1].0 + l2 * t.uv[2].0,
                         l0 * t.uv[0].1 + l1 * t.uv[1].1 + l2 * t.uv[2].1,
+                        col,
                     )
                 })
             });
-            let Some((u, v)) = hit else { continue };
+            let Some((u, v, col)) = hit else { continue };
             let o = (py * width + pxl) * 3;
             let p = [prev[o] as f32, prev[o + 1] as f32, prev[o + 2] as f32];
-            let e = blend(p, bilinear4(sprite, u, v));
+            let texel = bilinear4(sprite, u, v);
+            let e = blend(p, std::array::from_fn(|i| texel[i] * col[i]));
             total += (0..3)
                 .map(|i| (e[i] - cur[o + i] as f32).abs())
                 .fold(0.0, f32::max);
@@ -754,20 +762,24 @@ fn v0_fog_program_adds_the_darkened_texture_weighted_by_alpha() {
         Tri {
             p: [(0.75, 0.0), (-64.5, -65.5), (-64.5, 65.25)],
             uv: [(392.5, 452.5), (369.0, 429.0), (369.0, 476.0)],
+            col: [[1.0; 4]; 3],
         },
         Tri {
             p: [(66.0, 65.25), (66.0, -65.5), (-64.5, -65.5)],
             uv: [(416.0, 476.0), (416.0, 429.0), (369.0, 429.0)],
+            col: [[1.0; 4]; 3],
         },
     ];
     let b = [
         Tri {
             p: [(-28.5, -0.5), (-103.0, -9.25), (-49.0, 33.0)],
             uv: [(263.0, 400.5), (229.0, 368.0), (229.0, 433.0)],
+            col: [[1.0; 4]; 3],
         },
         Tri {
             p: [(45.75, 8.0), (-8.0, -34.25), (-103.0, -9.25)],
             uv: [(297.0, 433.0), (297.0, 368.0), (229.0, 368.0)],
+            col: [[1.0; 4]; 3],
         },
     ];
     let col_a = [1.0, 0.0, 0.0, 0.501961];
@@ -788,5 +800,112 @@ fn v0_fog_program_adds_the_darkened_texture_weighted_by_alpha() {
     assert!(
         na > 5.0 * ea && nb > 5.0 * eb && oa > 5.0 * ea && ob > 5.0 * eb,
         "no fog ({na}, {nb}) and alpha blending ({oa}, {ob}) must fit far worse than {ea}, {eb}"
+    );
+}
+
+fn replace(_p: [f32; 3], s: [f32; 4]) -> [f32; 3] {
+    [s[0], s[1], s[2]]
+}
+
+/// Draw 353 of the F12 capture of frame 23468 uses fragment program `814268a0` (`81426af0` without its final word,
+/// parameter `_Tex`) with vertex program `81428734`, over an opaque 512 x 256 texture. The vertex colour fades from
+/// (0.471, 0.588, 0.714) at the top corners to black at the bottom ones: the output is `texture x colour`, written to
+/// the target (an alpha of 1 cannot tell a replacing write from alpha-over; no draw seen has a fractional texture
+/// alpha). Leaving the colour out misses by 10.5 of 255, against 1.5 with it (measured on this draw).
+#[test]
+fn texture_program_without_a_final_word_writes_texture_times_vertex_colour() {
+    let dir = ref_dir();
+    let read = |n: &str| std::fs::read(dir.join(n));
+    let (Ok(tex), Ok(d352), Ok(d353)) = (
+        read("1f79cf80_512x256.rgba"),
+        read("draw352_play.ppm"),
+        read("draw353_play.ppm"),
+    ) else {
+        eprintln!("no reference data in {}: skipping", dir.display());
+        return;
+    };
+    let Some(bench) = bench() else { return };
+    let sprite = bench.render(IDENTITY, &Image::new(512, 256, tex)).unwrap();
+    let view = (
+        (-30.1104f32, -6.99181f32),
+        (0.0592118f32, -0.104522f32),
+        30.05f32,
+    );
+    let (w, _, prev) = read_ppm(&d352);
+    let (_, _, cur) = read_ppm(&d353);
+    let top = [0.470588, 0.588235, 0.713726, 1.0];
+    let bottom = [0.0, 0.0, 0.0, 1.0];
+    let tris = |top: [f32; 4], bottom: [f32; 4]| {
+        [
+            Tri {
+                p: [(224.5, 32.5), (62.5, -24.75), (62.5, 90.0)],
+                uv: [(107.5, 46.5), (1.0, 1.0), (1.0, 92.0)],
+                col: [top, top, bottom],
+            },
+            Tri {
+                p: [(386.25, 90.0), (386.25, -24.75), (62.5, -24.75)],
+                uv: [(214.0, 92.0), (214.0, 1.0), (1.0, 1.0)],
+                col: [bottom, top, top],
+            },
+        ]
+    };
+    let shaded = blend_error_tris(&sprite, &tris(top, bottom), view, (prev, cur, w), replace);
+    let white = [1.0; 4];
+    let plain = blend_error_tris(&sprite, &tris(white, white), view, (prev, cur, w), replace);
+    assert!(
+        shaded < 2.5,
+        "the program should write texture x vertex colour, mean error {shaded}"
+    );
+    assert!(
+        plain > 3.0 * shaded,
+        "leaving the vertex colour out must fit worse: {plain} against {shaded}"
+    );
+}
+
+/// Draw 350 of the F12 capture of frame 16553 uses fragment program `81426164` (`81425fac`, the colour-only program,
+/// without its final word) with vertex program `81428734`: a band of opaque black vertices. The target takes the
+/// colour as written: every pixel inside the band is black, while adding or subtracting black would leave the
+/// previous target, which misses by 11.8 of 255 (measured). About 25 draws of this program (four captures) were looked at and all have black, opaque vertices, so alpha is untested.
+#[test]
+fn colour_program_without_a_final_word_writes_the_vertex_colour() {
+    let dir = ref_dir();
+    let read = |n: &str| std::fs::read(dir.join(n));
+    let (Ok(d349), Ok(d350)) = (read("draw349_fill.ppm"), read("draw350_fill.ppm")) else {
+        eprintln!("no reference data in {}: skipping", dir.display());
+        return;
+    };
+    let Some(bench) = bench() else { return };
+    let white = bench
+        .render(IDENTITY, &Image::new(1, 1, vec![255; 4]))
+        .unwrap();
+    let view = (
+        (-30.1104f32, -7.47561f32),
+        (0.0592118f32, -0.104522f32),
+        30.05f32,
+    );
+    let (w, _, prev) = read_ppm(&d349);
+    let (_, _, cur) = read_ppm(&d350);
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let tris = [
+        Tri {
+            p: [(44.0, 126.0), (-541.0, 85.0), (-541.0, 166.75)],
+            uv: [(0.5, 0.5); 3],
+            col: [black; 3],
+        },
+        Tri {
+            p: [(629.25, 166.75), (629.25, 85.0), (-541.0, 85.0)],
+            uv: [(0.5, 0.5); 3],
+            col: [black; 3],
+        },
+    ];
+    let written = blend_error_tris(&white, &tris, view, (prev, cur, w), replace);
+    let added = blend_error_tris(&white, &tris, view, (prev, cur, w), add_weighted);
+    assert!(
+        written < 0.5,
+        "the band should be written in the vertex colour, mean error {written}"
+    );
+    assert!(
+        added > 10.0 * written.max(0.1),
+        "adding black must not fit: {added} against {written}"
     );
 }
