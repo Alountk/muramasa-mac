@@ -342,6 +342,32 @@ gives 16 to 19. Here the alpha is the vertex alpha with no texture factor.
   the missing `_Tex` parameter and on draw 550, not on a decoding of the instructions. Draws 4, 9, 14 and 306 changed no
   pixel inside the quad and say nothing. Scratch evaluator only, no bench test.
 
+## Fifteenth round: the colour-only program `81425fac`
+
+`81425fac` (220 bytes, 3 instructions, no parameters; 24 draws in the fight capture) is `fa440700_00000000`, one
+instruction (`40800c3e_a01d8002`) and the V1 word (`81a00d21_60000000`). `81425df4` (220 bytes, 13 draws) is identical
+except that its last word is the V0 word (`81a00c21_60000000`).
+
+**Behaviour of `81425fac`** (vertex program `81428734`, a bound texture that is not used):
+`rgba = vertex colour x tint`, taken by alpha-over. The tint is vertex-uniform words 18 to 21 as in round twelve.
+
+| Draw | Pixels | Mean error | Within 3/255 | Texture-based model |
+|---|---|---|---|---|
+| 497 | 150 | 0.44 | 100% | 44.5 |
+| 971 | 134 | 0.43 | 100% | 51.3 |
+| 514 | 478,474 | 0.39 | 100% | 35.1 |
+
+Draw 514 is a full-screen quad with a vertical alpha gradient (vertex alpha 1 at the top corners, 0 at the bottom, 0.498
+at the centre) and the tint (0.5176, 0.3373, 0.6471, 0.6275): alpha-over of the colour with its alpha, tint included,
+fits at 0.39; leaving the tint's alpha out gives 16.0.
+
+- **Limits.** Alpha-over versus add or subtract is separated here (add 32 to 65, subtract 63 to 72). `81425df4` is
+  assumed to add by its last word, from round nine's blend table, but none of its draws was fitted: they are strips with
+  coincident first vertices and a different vertex layout that the fan evaluator does not model (errors of 9 to 14 at
+  best). `81425728` (227 bytes, parameter `_Color`, vertex program `8142580c`) was not looked at. Texture non-use rests on
+  the program having no parameters and on the colour-only model fitting at 0.4 where the texture-based one misses by 35
+  or more. Scratch evaluator, no bench test.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
