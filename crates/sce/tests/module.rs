@@ -1,0 +1,257 @@
+//! Public-interface tests with synthetic executables shaped like the measured one.
+use sce::{Error, Module, IMPORT_ENTRY_SIZE};
+
+const BASE0: u32 = 0x8100_0000;
+const BASE1: u32 = 0x8140_0000;
+
+struct Lib<'a> {
+    name: &'a str,
+    nid: u32,
+    funcs: &'a [u32],
+    vars: &'a [u32],
+}
+
+/// Appends `bytes` to `data`, padded to 4, and returns their offset.
+fn push(data: &mut Vec<u8>, bytes: &[u8]) -> u32 {
+    let at = data.len() as u32;
+    data.extend_from_slice(bytes);
+    while !data.len().is_multiple_of(4) {
+        data.push(0);
+    }
+    at
+}
+fn words(ws: &[u32]) -> Vec<u8> {
+    ws.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// A 32-bit ARM ELF with two loadable segments. The module information sits in `info_segment`; the import table
+/// and everything it points at sit in segment 0.
+fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+    let mut seg0 = vec![0u8; 0x40];
+    let info_at = 0x40u32;
+    let mut info = vec![0u8; 0x70];
+    seg0.extend(vec![0u8; 0x70]); // room for the info when it lives here
+    let mut entries = Vec::new();
+    for l in libs {
+        let name = push(&mut seg0, format!("{}\0", l.name).as_bytes()) + BASE0;
+        let fnids = push(&mut seg0, &words(l.funcs)) + BASE0;
+        let fents = push(
+            &mut seg0,
+            &words(
+                &(0..l.funcs.len() as u32)
+                    .map(|i| 0x8100_5000 + 16 * i)
+                    .collect::<Vec<_>>(),
+            ),
+        ) + BASE0;
+        let vnids = push(&mut seg0, &words(l.vars)) + BASE0;
+        let vents = push(
+            &mut seg0,
+            &words(
+                &(0..l.vars.len() as u32)
+                    .map(|i| 0x8140_0100 + 4 * i)
+                    .collect::<Vec<_>>(),
+            ),
+        ) + BASE0;
+        let mut e = Vec::new();
+        e.extend_from_slice(&(IMPORT_ENTRY_SIZE as u16).to_le_bytes());
+        e.extend_from_slice(&1u16.to_le_bytes()); // version
+        e.extend_from_slice(&0x11u16.to_le_bytes()); // attributes
+        e.extend_from_slice(&(l.funcs.len() as u16).to_le_bytes());
+        e.extend_from_slice(&(l.vars.len() as u16).to_le_bytes());
+        e.extend_from_slice(&0u16.to_le_bytes()); // tls variables
+        e.extend(words(&[
+            0, l.nid, name, 0, fnids, fents, vnids, vents, 0, 0,
+        ]));
+        assert_eq!(e.len() as u32, IMPORT_ENTRY_SIZE);
+        entries.push(e);
+    }
+    let stub_top = seg0.len() as u32;
+    for e in &entries {
+        push(&mut seg0, e);
+    }
+    let stub_end = seg0.len() as u32;
+    info[4..4 + 11].copy_from_slice(b"Test_Module");
+    for (off, v) in [
+        (0x24, 0x10),
+        (0x28, 0x10),
+        (0x2c, stub_top),
+        (0x30, stub_end),
+        (0x34, 0x1062_02c9),
+        (0x44, 0x2000),
+        (0x48, 0xffff_ffff),
+        (0x4c, 0x300),
+        (0x50, 0x340),
+        (0x54, 0x340),
+        (0x58, 0x380),
+    ] {
+        info[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let seg1;
+    let entry;
+    if info_segment == 0 {
+        seg0[info_at as usize..info_at as usize + 0x70].copy_from_slice(&info);
+        seg1 = vec![0u8; 0x20];
+        entry = info_at;
+    } else {
+        seg1 = info;
+        entry = 1 << 30;
+    }
+    tweak(&mut seg0);
+    // ELF header (52 bytes) + two program headers (32 each), then the segments.
+    let off0 = 0x80u32;
+    let off1 = off0 + seg0.len() as u32;
+    let mut f = vec![0u8; 52];
+    f[..4].copy_from_slice(b"\x7fELF");
+    f[4] = 1;
+    f[5] = 1;
+    f[16..18].copy_from_slice(&0xfe00u16.to_le_bytes());
+    f[18..20].copy_from_slice(&40u16.to_le_bytes());
+    f[24..28].copy_from_slice(&entry.to_le_bytes());
+    f[28..32].copy_from_slice(&52u32.to_le_bytes());
+    f[42..44].copy_from_slice(&32u16.to_le_bytes());
+    f[44..46].copy_from_slice(&2u16.to_le_bytes());
+    for (off, va, data, mem, flags) in [
+        (off0, BASE0, &seg0, seg0.len() as u32, 5u32),
+        (off1, BASE1, &seg1, seg1.len() as u32 + 0x100, 6),
+    ] {
+        f.extend(words(&[
+            1,
+            off,
+            va,
+            va,
+            data.len() as u32,
+            mem,
+            flags,
+            0x10,
+        ]));
+    }
+    f.resize(off0 as usize, 0);
+    f.extend(&seg0);
+    f.extend(&seg1);
+    f
+}
+
+fn libs() -> Vec<Lib<'static>> {
+    vec![
+        Lib {
+            name: "SceGxm",
+            nid: 0xf76b_66bd,
+            funcs: &[0x11, 0x22, 0x33],
+            vars: &[],
+        },
+        Lib {
+            name: "SceLibc",
+            nid: 0xbe43_bb07,
+            funcs: &[0x44],
+            vars: &[0x55, 0x66],
+        },
+    ]
+}
+
+#[test]
+fn parses_the_module_information_and_the_libraries() {
+    let bytes = elf(&libs(), 0, |_| {});
+    let m = Module::parse(&bytes).unwrap();
+    assert_eq!(m.info.name, "Test_Module");
+    assert_eq!(m.info.nid, 0x1062_02c9);
+    assert_eq!((m.info.start, m.info.stop), (0x2000, 0xffff_ffff));
+    assert_eq!(m.info.exidx, 0x300..0x340);
+    assert_eq!(m.info.extab, 0x340..0x380);
+    assert_eq!(m.segments.len(), 2);
+    assert_eq!(m.segments[0].vaddr, BASE0);
+    assert_eq!(
+        m.segments[1].mem_size,
+        m.segments[1].data.len() as u32 + 0x100
+    );
+    assert_eq!(m.libraries.len(), 2);
+    let gxm = &m.libraries[0];
+    assert_eq!(
+        (gxm.name.as_str(), gxm.nid, gxm.version, gxm.attributes),
+        ("SceGxm", 0xf76b_66bd, 1, 0x11)
+    );
+    assert_eq!(
+        gxm.functions,
+        vec![
+            (0x11, 0x8100_5000),
+            (0x22, 0x8100_5010),
+            (0x33, 0x8100_5020)
+        ]
+    );
+    assert!(gxm.variables.is_empty());
+    let libc = &m.libraries[1];
+    assert_eq!(libc.functions, vec![(0x44, 0x8100_5000)]);
+    assert_eq!(
+        libc.variables,
+        vec![(0x55, 0x8140_0100), (0x66, 0x8140_0104)]
+    );
+}
+
+#[test]
+fn the_entry_field_names_the_segment_that_holds_the_module_information() {
+    let bytes = elf(&libs(), 1, |_| {});
+    let m = Module::parse(&bytes).unwrap();
+    assert_eq!(m.info.name, "Test_Module");
+    assert_eq!(m.libraries.len(), 2);
+}
+
+#[test]
+fn read_returns_file_backed_bytes_only() {
+    let bytes = elf(&libs(), 0, |_| {});
+    let m = Module::parse(&bytes).unwrap();
+    assert_eq!(m.read(BASE0 + 0x44, 11).unwrap(), b"Test_Module");
+    let seg1 = &m.segments[1];
+    assert!(m.read(BASE1, seg1.data.len()).is_some());
+    assert!(
+        m.read(BASE1, seg1.data.len() + 1).is_none(),
+        "the zero-filled tail is not in the file"
+    );
+    assert!(m.read(0x1000, 4).is_none());
+}
+
+#[test]
+fn rejects_what_is_not_a_32_bit_little_endian_arm_elf() {
+    let good = elf(&libs(), 0, |_| {});
+    assert_eq!(Module::parse(b"hello").unwrap_err(), Error::NotElf);
+    let mut wide = good.clone();
+    wide[4] = 2;
+    assert_eq!(Module::parse(&wide).unwrap_err(), Error::NotElf);
+    let mut big = good.clone();
+    big[5] = 2;
+    assert_eq!(Module::parse(&big).unwrap_err(), Error::NotElf);
+    let mut x86 = good;
+    x86[18] = 62;
+    assert_eq!(Module::parse(&x86).unwrap_err(), Error::NotArm);
+}
+
+#[test]
+fn rejects_an_entry_that_names_no_segment() {
+    let mut bytes = elf(&libs(), 0, |_| {});
+    bytes[24..28].copy_from_slice(&(3u32 << 30).to_le_bytes());
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadEntry);
+}
+
+#[test]
+fn rejects_a_malformed_import_table() {
+    // The import range ends 4 bytes into the next entry.
+    let bytes = elf(&libs(), 0, |seg| {
+        let end = u32::from_le_bytes(seg[0x40 + 0x30..0x40 + 0x34].try_into().unwrap()) + 4;
+        seg[0x40 + 0x30..0x40 + 0x34].copy_from_slice(&end.to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadImportTable);
+    // The first entry declares another size.
+    let bytes = elf(&libs(), 0, |seg| {
+        let top = u32::from_le_bytes(seg[0x40 + 0x2c..0x40 + 0x30].try_into().unwrap()) as usize;
+        seg[top..top + 2].copy_from_slice(&0x30u16.to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadImportTable);
+}
+
+#[test]
+fn rejects_tables_that_point_outside_the_image() {
+    // The first library's name pointer leaves the image.
+    let bytes = elf(&libs(), 0, |seg| {
+        let top = u32::from_le_bytes(seg[0x40 + 0x2c..0x40 + 0x30].try_into().unwrap()) as usize;
+        seg[top + 0x14..top + 0x18].copy_from_slice(&0x9000_0000u32.to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
+}

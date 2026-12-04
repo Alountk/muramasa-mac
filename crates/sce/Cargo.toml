@@ -1,0 +1,9 @@
+[package]
+name = "sce"
+version = "0.0.1"
+description = "Reader for the game executable's module information and import table, derived by measuring the samples (see docs/SOURCES.md)"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
