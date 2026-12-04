@@ -368,6 +368,33 @@ fits at 0.39; leaving the tint's alpha out gives 16.0.
   the program having no parameters and on the colour-only model fitting at 0.4 where the texture-based one misses by 35
   or more. Scratch evaluator, no bench test.
 
+## Sixteenth round: vertex program `81428b94` morphs between two vertex sets
+
+`81428b94` (544 bytes, 15 instructions) has two sets of attributes (`_aPosition1`, `_aColor1`, `_aUV1` and `_aPosition2`,
+`_aColor2`) and a parameter `_Rate`, next to the `_wvp`, `_TexScale` and `_aMatColor` of `81428734`. It is drawn 71 times
+with the fog program `814277a8`, 36 with `814263f0` and a few with others (170 of the capture's 2,858 draws in all).
+
+**Behaviour.** `position = mix(position1, position2, rate)` and `colour = mix(colour1, colour2, rate)`; everything else
+is round twelve's `81428734` (clip x, y, w, texel scale and the tint, with `rate` in the next uniform word after the
+tint, vertex uniform word 22). In the replay dump the second set is attributes 3 (position) and 4 (colour).
+
+| Draw | Fragment program | Rate | Mean error, lerp | Using only set 1 | Using only set 2 |
+|---|---|---|---|---|---|
+| 200 | `814263f0` | 0.4 | 0.37 (100% within 3) | 26.49 | 27.63 |
+| 201 | `814263f0` | 0.4 | 0.33 | 8.83 | 10.94 |
+| 202 | `814263f0` | 0.4 | 0.26 | 3.69 | 0.85 |
+| 203 | `814263f0` | 0.4 | 0.36 | 20.08 | 16.91 |
+
+Draw 200's two colour alphas differ (0.549 and 0.643), so the colour blend is exercised as well. The fragment model
+used for the check, `texture x colour x tint` added to the target, also fits `814263f0` here (that program is therefore
+a V0-class one; its own instructions were not read).
+
+- **Limits.** Only rate 0.4 was tested with differing sets: in draws 357, 552, 558 and 566 the two sets are equal or the
+  word read as the rate is not a rate (it was 100 in draw 558), so those cannot tell lerp from either set. Why that word
+  holds 100 there is unknown, and whether the word is really `_Rate` rests on its fitting the lerp at 0.4, not on
+  decoding the program. `814288e4` (four sets, 20 instructions, 16 draws) and `8142580c` are not looked at. Scratch
+  evaluator, no bench test.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
