@@ -541,7 +541,42 @@ where `814269c4` does not, or the alpha stored in this render target is not what
 tell which. The colour alpha is 1 here, so whether it weighs a V2 subtraction is not tested by this draw.
 
 **`814274b8`** (374 bytes, `_Tex` and `_Fog`, last word `81a00c21_60000000`, the V0 word of the 374-byte family): six
-draws in frame 6738 with `81428734` over a 512 x 512 texture, blend state 0. First drawn, not fitted.
+draws in frame 6738 with `81428734` over a 512 x 512 texture, blend state 0. Fitted in round twenty-two.
+
+## Twenty-second round: `814274b8` is the fog program with an additive target
+
+`814274b8` (374 bytes) is byte-identical to `814277a8` (the fog program of round twelve, V1 word) except for the last
+instruction word (`81a00c21` instead of `81a00d21`, the V0 word) and two words of the header (offsets 12 and 16, not
+interpreted). It is drawn six times in frame 6738 (draws 3389 to 3394, vertex program `81428734`, 512 x 512 texture
+`0x1e506300`, depth test on, blend state 0 as printed) as glow sprites: each is a fan of five vertices drawn as two
+triangles (indices 0 1 2 3 4 1), not a parallelogram, sitting at the right edge of the 960-wide view (pixel x 871 to 1055,
+so only the left part is visible), with `w` 10.05 and tints of (1, 0, 0, 0.5), (0.22, 0.21, 0.17, 1), (0.55, 0.52, 0.41, 1)
+and so on. The texture is white with a soft alpha.
+
+**Model.** `rgb = mix(texture.rgb x colour.rgb, fog.rgb, fog.a)`, `alpha = texture.a x colour.a`, and the target takes
+`dst + rgb x alpha` (clamped), which is V0 as in round nine. What is new is the fog parameter: its first four words are
+(0, 0, 0, 0.376471) here, so the fog colour is black and the "mix" darkens by `1 - 0.376471`. Every added pixel in
+draws 3389 and 3390 is 0.62 of what an undarkened addition predicts, which is how it was found.
+
+| Draw | Changed px | Mean error with the model | Without fog | Alpha blending instead |
+|---|---|---|---|---|
+| 3389 (visible part) | 1,939 | 0.20 | 7.65 | 9.74 |
+| 3390 | 1,388 | 0.30 | 4.83 | 31.42 |
+| 3391 | 417 | 0.66 (script fit, not in a test) | | |
+
+(Errors are of 255. The first two rows are the bench test's, which skips pixels within 0.02 of a triangle edge; the
+3391 figure comes from a scratch script that matched only changed pixels.) Draws 3392 and 3393 are thin slivers cut by
+the screen edge (82 and 12 changed pixels) and fit worse (12.7 and 7.7 in the scratch script; not explained, edge
+pixels are the first suspect and were not checked); draw 3394 changes no visible pixel.
+
+- **Fog parameter words.** The dump shows the old fog colour (0.639, 0.568, 0.749) and 0.396 at words 7 to 10 of the
+  fragment uniforms in draw 3389 but not in 3390, so those words are leftovers of the buffer. Using them as the fog colour
+  fits worse (9.18 against 0.28 for draw 3389 in the scratch script). Draw 3388 (V1, `814277a8`) shows (1, 0, 0, 0.376471)
+  in the same four words; what it draws was not looked at.
+- **Pinned by** `v0_fog_program_adds_the_darkened_texture_weighted_by_alpha` (two draws; it fails with a fog factor of
+  0.2: mean errors 3.6 and 2.3).
+- **Limits.** Instructions 2 to 7 are still not decoded. Whether the fog factor follows anything (it is 0.376471 in all six
+  draws, w constant) is untested.
 
 ## Not yet known
 

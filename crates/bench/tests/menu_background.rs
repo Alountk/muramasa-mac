@@ -651,3 +651,142 @@ fn v2_draw_of_the_load_game_band_subtracts_without_weighting_by_texture_alpha() 
         "texture alpha must not weigh the subtraction: unweighted {unweighted}, weighted {weighted}, add {add}, alpha {alpha}"
     );
 }
+
+/// One triangle of a draw: positions (vertex-program input) and texel coordinates, for draws whose geometry is not a
+/// parallelogram (the fan of five vertices drawn as two triangles, indices 0 1 2 3 4 1).
+struct Tri {
+    p: [(f32, f32); 3],
+    uv: [(f32, f32); 3],
+}
+
+/// `blend_error_rhombus` for a list of triangles. Pixels within 0.02 of an edge are skipped (the rasteriser's edge
+/// rule is not modelled); the texel coordinates are the barycentric blend of the corners.
+fn blend_error_tris(
+    sprite: &Image,
+    tris: &[Tri],
+    (shift, scale, w): ((f32, f32), (f32, f32), f32),
+    (prev, cur, width): (&[u8], &[u8], usize),
+    blend: fn([f32; 3], [f32; 4]) -> [f32; 3],
+) -> f32 {
+    let (mut total, mut n) = (0.0f32, 0usize);
+    for py in 0..544usize {
+        for pxl in 0..VIEW_W {
+            let ndc_x = (pxl as f32 + 0.5 - 480.0) / 480.0;
+            let ndc_y = (272.0 - (py as f32 + 0.5)) / 272.0;
+            let (x, y) = (
+                (ndc_x * w - shift.0) / scale.0,
+                (ndc_y * w - shift.1) / scale.1,
+            );
+            let hit = tris.iter().find_map(|t| {
+                let (ax, ay) = (t.p[1].0 - t.p[0].0, t.p[1].1 - t.p[0].1);
+                let (bx, by) = (t.p[2].0 - t.p[0].0, t.p[2].1 - t.p[0].1);
+                let det = ax * by - ay * bx;
+                let (dx, dy) = (x - t.p[0].0, y - t.p[0].1);
+                let (l1, l2) = ((dx * by - dy * bx) / det, (ax * dy - ay * dx) / det);
+                let l0 = 1.0 - l1 - l2;
+                (l0 >= 0.02 && l1 >= 0.02 && l2 >= 0.02).then(|| {
+                    (
+                        l0 * t.uv[0].0 + l1 * t.uv[1].0 + l2 * t.uv[2].0,
+                        l0 * t.uv[0].1 + l1 * t.uv[1].1 + l2 * t.uv[2].1,
+                    )
+                })
+            });
+            let Some((u, v)) = hit else { continue };
+            let o = (py * width + pxl) * 3;
+            let p = [prev[o] as f32, prev[o + 1] as f32, prev[o + 2] as f32];
+            let e = blend(p, bilinear4(sprite, u, v));
+            total += (0..3)
+                .map(|i| (e[i] - cur[o + i] as f32).abs())
+                .fold(0.0, f32::max);
+            n += 1;
+        }
+    }
+    assert!(
+        n > 200,
+        "the triangles should cover some pixels, covered {n}"
+    );
+    total / n as f32
+}
+
+/// Draws 3389 and 3390 of the frame-6738 capture use fragment program `814274b8` with vertex program `81428734`:
+/// the 374-byte fog program (`814277a8`, parameters `_Tex` and `_Fog`) with the V0 word as its last instruction. The
+/// fog parameter holds (0, 0, 0, 0.376471), so the fog colour is black and the "mix" darkens: the shader output is
+/// `texture x colour x (1 - 0.376471)` with alpha `texture.a x colour.a`, and the target takes it additively, weighted
+/// by that alpha (V0, as in round nine). Mean errors of 255 on the two draws: 0.20 and 0.30 with this model, 9.7 and 31.4
+/// taking the result by alpha blending, 7.7 and 4.8 leaving the fog out.
+#[test]
+fn v0_fog_program_adds_the_darkened_texture_weighted_by_alpha() {
+    let dir = ref_dir();
+    let read = |n: &str| std::fs::read(dir.join(n));
+    let (Ok(tex), Ok(d3388), Ok(d3389), Ok(d3390)) = (
+        read("1e506300_512x512.rgba"),
+        read("draw3388_fx.ppm"),
+        read("draw3389_fx.ppm"),
+        read("draw3390_fx.ppm"),
+    ) else {
+        eprintln!("no reference data in {}: skipping", dir.display());
+        return;
+    };
+    let Some(bench) = bench() else { return };
+    let sprite = |col: [f32; 4], fog: f32| {
+        let wgsl = format!(
+            "fn shade(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {{
+                let src = color * vec4<f32>({}, {}, {}, {});
+                return vec4<f32>(mix(src.rgb, vec3<f32>(0.0), {fog}), src.a);
+            }}",
+            col[0], col[1], col[2], col[3]
+        );
+        bench
+            .render(&wgsl, &Image::new(512, 512, tex.clone()))
+            .unwrap()
+    };
+    // Vertex uniforms: scale (0.019803, -0.0349565), shift (10.7233, -7.33253), w 10.05.
+    let view = (
+        (10.7233f32, -7.33253f32),
+        (0.019803f32, -0.0349565f32),
+        10.05f32,
+    );
+    let (w, _, before) = read_ppm(&d3388);
+    let (_, _, after_a) = read_ppm(&d3389);
+    let (_, _, after_b) = read_ppm(&d3390);
+    // Draw 3389: colour (1, 0, 0, 0.501961); draw 3390: (0.223529, 0.207843, 0.168627, 1). Fan vertices 0 to 4.
+    let a = [
+        Tri {
+            p: [(0.75, 0.0), (-64.5, -65.5), (-64.5, 65.25)],
+            uv: [(392.5, 452.5), (369.0, 429.0), (369.0, 476.0)],
+        },
+        Tri {
+            p: [(66.0, 65.25), (66.0, -65.5), (-64.5, -65.5)],
+            uv: [(416.0, 476.0), (416.0, 429.0), (369.0, 429.0)],
+        },
+    ];
+    let b = [
+        Tri {
+            p: [(-28.5, -0.5), (-103.0, -9.25), (-49.0, 33.0)],
+            uv: [(263.0, 400.5), (229.0, 368.0), (229.0, 433.0)],
+        },
+        Tri {
+            p: [(45.75, 8.0), (-8.0, -34.25), (-103.0, -9.25)],
+            uv: [(297.0, 433.0), (297.0, 368.0), (229.0, 368.0)],
+        },
+    ];
+    let col_a = [1.0, 0.0, 0.0, 0.501961];
+    let col_b = [0.223529, 0.207843, 0.168627, 1.0];
+    let err = |fog: f32, blend: fn([f32; 3], [f32; 4]) -> [f32; 3]| {
+        let ea = blend_error_tris(&sprite(col_a, fog), &a, view, (before, after_a, w), blend);
+        // Draw 3390 follows draw 3389, so its "before" is the 3389 result.
+        let eb = blend_error_tris(&sprite(col_b, fog), &b, view, (after_a, after_b, w), blend);
+        (ea, eb)
+    };
+    let (ea, eb) = err(0.376471, add_weighted);
+    let (na, nb) = err(0.0, add_weighted);
+    let (oa, ob) = err(0.376471, over);
+    assert!(
+        ea < 1.0 && eb < 1.0,
+        "additive blending of the darkened texture should fit, mean errors {ea}, {eb}"
+    );
+    assert!(
+        na > 5.0 * ea && nb > 5.0 * eb && oa > 5.0 * ea && ob > 5.0 * eb,
+        "no fog ({na}, {nb}) and alpha blending ({oa}, {ob}) must fit far worse than {ea}, {eb}"
+    );
+}
