@@ -12,6 +12,8 @@ use std::ops::Range;
 
 /// Size in bytes of one import-table entry (every entry measured declares it).
 pub const IMPORT_ENTRY_SIZE: u32 = 0x34;
+/// Size in bytes of one unwind-index entry.
+pub const UNWIND_ENTRY_SIZE: u32 = 8;
 /// Size in bytes of one export-table entry (the low half of its first word).
 pub const EXPORT_ENTRY_SIZE: u32 = 0x20;
 /// Bytes of the module information block kept as raw words (0x70, the part read so far).
@@ -31,6 +33,8 @@ pub enum Error {
     BadImportTable,
     /// The export range is not a whole number of entries, or an entry declares another size.
     BadExportTable,
+    /// The unwind index range is not a whole number of entries, or an entry's first word has its top bit set.
+    BadUnwindTable,
 }
 
 /// One loadable segment: guest address, bytes present in the file, and size in memory (the rest is zero).
@@ -62,6 +66,30 @@ pub struct ModuleInfo {
     pub extab: Range<u32>,
     /// The first words of the block, little-endian, including everything above.
     pub words: [u32; INFO_WORDS],
+}
+
+/// What the unwind index says about one function (ARM exception-handling ABI index, 8 bytes per entry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unwind {
+    /// The second word is `1`: the function cannot be unwound (the start routine, and the end marker).
+    CantUnwind,
+    /// The second word has its top bit set: a compact unwind description held in the word itself.
+    Inline(u32),
+    /// Otherwise the second word is an offset to a longer description; this is that description's guest address.
+    Table(u32),
+}
+
+/// One entry of the unwind index. The index is sorted by address, so the next entry's address bounds the code this
+/// entry covers; it is not necessarily the function's end, because the ARM ABI only requires entries for functions
+/// that can unwind (a leaf function without one can sit between two entries). The last entry of the measured
+/// executable is not a function but an end marker (the address of the module information block).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwindEntry {
+    /// Guest address of the first instruction, without the Thumb bit.
+    pub address: u32,
+    /// The function starts in Thumb state (the index stores the address with bit 0 set).
+    pub thumb: bool,
+    pub unwind: Unwind,
 }
 
 /// One entry of the export table (`0x20` bytes): symbols the module exports, each a NID and an address. Word 1 holds
@@ -100,6 +128,7 @@ pub struct Module<'a> {
     pub segments: Vec<Segment<'a>>,
     pub info: ModuleInfo,
     pub exports: Vec<Export>,
+    pub unwind: Vec<UnwindEntry>,
     pub libraries: Vec<Library>,
 }
 
@@ -160,6 +189,7 @@ impl<'a> Module<'a> {
                 words: [0; INFO_WORDS],
             },
             exports: Vec::new(),
+            unwind: Vec::new(),
             libraries: Vec::new(),
         };
         let segment = module
@@ -174,6 +204,7 @@ impl<'a> Module<'a> {
         let info_va = segment.vaddr.wrapping_add(offset as u32);
         module.info = module.read_info(info_va)?;
         module.exports = module.read_exports()?;
+        module.unwind = module.read_unwind()?;
         module.libraries = module.read_imports()?;
         Ok(module)
     }
@@ -227,6 +258,42 @@ impl<'a> Module<'a> {
             extab: w(0x54)..w(0x58),
             words,
         })
+    }
+
+    fn read_unwind(&self) -> Result<Vec<UnwindEntry>, Error> {
+        let range = &self.info.exidx;
+        let base = self.segments[0].vaddr;
+        if range.end < range.start || !(range.end - range.start).is_multiple_of(UNWIND_ENTRY_SIZE) {
+            return Err(Error::BadUnwindTable);
+        }
+        // The whole index must lie in the image before anything is reserved for it: the range comes from the file.
+        let len = (range.end - range.start) as usize;
+        self.read(base.wrapping_add(range.start), len)
+            .ok_or(Error::OutOfImage)?;
+        // Offsets are 31-bit and relative to the word that holds them.
+        let prel31 = |at: u32, word: u32| at.wrapping_add((((word << 1) as i32) >> 1) as u32);
+        let mut out = Vec::with_capacity(len / UNWIND_ENTRY_SIZE as usize);
+        let mut at = range.start;
+        while at < range.end {
+            let e = base.wrapping_add(at);
+            let (first, second) = (self.word(e)?, self.word(e.wrapping_add(4))?);
+            if first >> 31 != 0 {
+                return Err(Error::BadUnwindTable);
+            }
+            let start = prel31(e, first);
+            let unwind = match second {
+                1 => Unwind::CantUnwind,
+                w if w >> 31 != 0 => Unwind::Inline(w & 0x7fff_ffff),
+                w => Unwind::Table(prel31(e.wrapping_add(4), w)),
+            };
+            out.push(UnwindEntry {
+                address: start & !1,
+                thumb: start & 1 != 0,
+                unwind,
+            });
+            at += UNWIND_ENTRY_SIZE;
+        }
+        Ok(out)
     }
 
     fn read_exports(&self) -> Result<Vec<Export>, Error> {

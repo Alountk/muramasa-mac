@@ -107,8 +107,13 @@ reason, and a spike that runs one real function of the game and checks its resul
   `0x81212dd1` (an odd address: **the program starts in Thumb state**), and two variables, the module information
   block itself at `0x812dfb60` and one at `0x81424938` that is not identified. The
   module's start field (`+0x44`) holds `0x212dd0`, the same address without the Thumb bit.
-- Function boundaries: the ARM unwind index is 135,080 bytes (16,885 entries of 8 bytes) with 9,280 bytes of unwind
-  data, which gives a list of function starts without disassembling. Not read yet.
+- **Function list.** The ARM unwind index (135,080 bytes, 16,885 entries of 8 bytes) is a sorted list of function
+  starts, read by the `sce` crate: **16,884 functions and an end marker** (the module information block). 16,592
+  functions start in Thumb state (98%) and 292 in ARM state, which is the measured answer to "which instruction set":
+  the runtime has to run both, but almost everything is Thumb-2. 11,651 of the Thumb starts begin with
+  `push {.., lr}`; none of the 292 ARM ones begin with `stmdb sp!`. The median function spans 84 bytes and the longest
+  97,292 (a span includes any data between functions). The start routine is in the list and is marked as not
+  unwindable, which agrees with the export table.
 - Provide the entry point call and the thread-local storage the C runtime expects *(assumption)*.
 
 **Exit:** the executable's two segments are mapped at their fixed addresses, the import stubs are bound to our
@@ -196,8 +201,9 @@ note for the next person. Only after Phase 7 works.
 
 1. Done in a separate PR: the `sce` crate reads the module-information block and the import table with our own code
    (33 libraries, 295 functions, 4 variables, matching the earlier measurement) and, in a second PR, the export
-   table (the Thumb entry point). The third segment is not relocations (see Phase 3) and nothing needs relocating.
-   Next: read the unwind tables for the list of function starts, then bind the import stubs.
+   table (the Thumb entry point) and the unwind index (the function list). The third segment is not relocations (see
+   Phase 3) and nothing needs relocating. Next: disassemble a few functions from the list to settle the ARMv7
+   revision and the instruction mix, then bind the import stubs.
 2. Disassemble enough of the code to settle the instruction-set mix and the architecture revision, then write the
    Phase 2 decision record.
 3. Phase 2 spike: choose and run one real game function.

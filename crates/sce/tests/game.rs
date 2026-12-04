@@ -53,6 +53,25 @@ fn the_games_import_table_matches_the_measured_surface() {
         ]
     );
     assert_eq!(m.info.start + 0x8100_0000 + 1, m.exports[0].symbols[0].1);
+    // The unwind index lists 16,884 functions (16,592 in Thumb state, 292 in ARM state) and an end marker that is
+    // the module information block; the start routine is in it and cannot be unwound.
+    assert_eq!(m.unwind.len(), 16_885);
+    let (end, funcs) = m.unwind.split_last().unwrap();
+    assert_eq!((end.address, end.thumb), (0x812d_fb60, false));
+    assert_eq!(funcs.iter().filter(|f| f.thumb).count(), 16_592);
+    assert!(
+        funcs.windows(2).all(|w| w[0].address < w[1].address),
+        "sorted by address"
+    );
+    let start = funcs.iter().find(|f| f.address == 0x8121_2dd0).unwrap();
+    assert_eq!((start.thumb, start.unwind), (true, sce::Unwind::CantUnwind));
+    assert_eq!(
+        m.unwind
+            .iter()
+            .filter(|f| f.unwind == sce::Unwind::CantUnwind)
+            .count(),
+        2
+    );
     assert_eq!(m.segments.len(), 2);
     assert_eq!(
         (m.segments[0].vaddr, m.segments[1].vaddr),

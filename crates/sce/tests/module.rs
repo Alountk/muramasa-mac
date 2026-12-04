@@ -1,5 +1,5 @@
 //! Public-interface tests with synthetic executables shaped like the measured one.
-use sce::{Error, Module, EXPORT_ENTRY_SIZE, IMPORT_ENTRY_SIZE};
+use sce::{Error, Module, Unwind, UnwindEntry, EXPORT_ENTRY_SIZE, IMPORT_ENTRY_SIZE};
 
 const BASE0: u32 = 0x8100_0000;
 const BASE1: u32 = 0x8140_0000;
@@ -76,6 +76,29 @@ fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8>
         &words(&[EXPORT_ENTRY_SIZE, 0x1_8000, 2, 0, 0, 0, enids, eents]),
     );
     let ent_end = seg0.len() as u32;
+    // The unwind index: a Thumb function with a compact description, an ARM function that cannot be unwound, a
+    // Thumb function with a long description at BASE0 + 0x3000, and the end marker (the module information block).
+    let prel = |from: u32, to: u32| to.wrapping_sub(from) & 0x7fff_ffff;
+    let ex_top = seg0.len() as u32;
+    for (i, (target, second)) in [
+        (BASE0 + 0x1001, Some(0x80b0_b0b0u32)),
+        (BASE0 + 0x2000, Some(1)),
+        (BASE0 + 0x2101, None),
+        (BASE0 + info_at, Some(1)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = BASE0 + ex_top + 8 * i as u32;
+        push(
+            &mut seg0,
+            &words(&[
+                prel(at, target),
+                second.unwrap_or_else(|| prel(at + 4, BASE0 + 0x3000)),
+            ]),
+        );
+    }
+    let ex_end = seg0.len() as u32;
     let stub_top = seg0.len() as u32;
     for e in &entries {
         push(&mut seg0, e);
@@ -90,8 +113,8 @@ fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8>
         (0x34, 0x1062_02c9),
         (0x44, 0x2000),
         (0x48, 0xffff_ffff),
-        (0x4c, 0x300),
-        (0x50, 0x340),
+        (0x4c, ex_top),
+        (0x50, ex_end),
         (0x54, 0x340),
         (0x58, 0x380),
     ] {
@@ -166,8 +189,33 @@ fn parses_the_module_information_and_the_libraries() {
     assert_eq!(m.info.name, "Test_Module");
     assert_eq!(m.info.nid, 0x1062_02c9);
     assert_eq!((m.info.start, m.info.stop), (0x2000, 0xffff_ffff));
-    assert_eq!(m.info.exidx, 0x300..0x340);
+    assert_eq!(m.info.exidx.end - m.info.exidx.start, 4 * 8);
     assert_eq!(m.info.extab, 0x340..0x380);
+    assert_eq!(
+        m.unwind,
+        vec![
+            UnwindEntry {
+                address: BASE0 + 0x1000,
+                thumb: true,
+                unwind: Unwind::Inline(0x00b0_b0b0)
+            },
+            UnwindEntry {
+                address: BASE0 + 0x2000,
+                thumb: false,
+                unwind: Unwind::CantUnwind
+            },
+            UnwindEntry {
+                address: BASE0 + 0x2100,
+                thumb: true,
+                unwind: Unwind::Table(BASE0 + 0x3000)
+            },
+            UnwindEntry {
+                address: BASE0 + 0x40,
+                thumb: false,
+                unwind: Unwind::CantUnwind
+            },
+        ]
+    );
     assert_eq!(m.exports.len(), 1);
     let export = &m.exports[0];
     assert_eq!(
@@ -355,6 +403,37 @@ fn rejects_a_malformed_export_table() {
     let bytes = elf(&libs(), 0, |seg| {
         let top = u32::from_le_bytes(seg[0x40 + 0x24..0x40 + 0x28].try_into().unwrap()) as usize;
         seg[top + 8..top + 12].copy_from_slice(&0x10_0000u32.to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
+}
+
+#[test]
+fn rejects_a_malformed_unwind_index() {
+    let end_field = 0x40 + 0x50;
+    // The index range ends 4 bytes into the next entry.
+    let bytes = elf(&libs(), 0, |seg| {
+        let end = u32::from_le_bytes(seg[end_field..end_field + 4].try_into().unwrap()) + 4;
+        seg[end_field..end_field + 4].copy_from_slice(&end.to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadUnwindTable);
+    // The first word of an entry has its top bit set.
+    let bytes = elf(&libs(), 0, |seg| {
+        let top = u32::from_le_bytes(seg[0x40 + 0x4c..0x40 + 0x50].try_into().unwrap()) as usize;
+        seg[top + 3] |= 0x80;
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadUnwindTable);
+    // The range runs past the image.
+    // A single entry whose first word is the segment's last word and whose second word is past the image.
+    let bytes = elf(&libs(), 0, |seg| {
+        let top = seg.len() as u32 - 4;
+        seg[0x40 + 0x4c..0x40 + 0x50].copy_from_slice(&top.to_le_bytes());
+        seg[end_field..end_field + 4].copy_from_slice(&(top + 8).to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
+    // A huge declared index that starts inside the image is refused before any space is reserved for it.
+    let bytes = elf(&libs(), 0, |seg| {
+        seg[0x40 + 0x4c..0x40 + 0x50].copy_from_slice(&0x1000u32.to_le_bytes());
+        seg[end_field..end_field + 4].copy_from_slice(&0xffff_fff8u32.to_le_bytes());
     });
     assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
 }
