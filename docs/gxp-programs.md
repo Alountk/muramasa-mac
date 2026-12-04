@@ -421,6 +421,30 @@ In the replay dump the attributes are 0 (position 0), 1 (colour 0), 2 (position 
   (such as 206) covered no pixel in my check or were not scored. One set of weights is therefore tested on two draws.
   Texture and fog fits for the other fragment programs were not repeated here. Scratch evaluator, no bench test.
 
+## Eighteenth round: the solid fill, `8142580c` with `81425728`
+
+`8142580c` (250 bytes, 4 instructions, one attribute `aPosition`) and `81425728` (227 bytes, 2 instructions, parameter
+`_Color`) are used together in 18 draws of the fight capture, six groups of three (draws 1 to 3, 598 to 600, 1077 to 1079,
+1765 to 1767, 2404 to 2406 and 2854 to 2856). Each draw is four vertices at (-1, 1), (1, 1), (1, -1), (-1, -1) with indices 0 1 2 3
+and primitive type `0x10000000`. That type is a triangle fan: the sprite draws of the earlier rounds (five vertices, indices
+`0 1 2 3 4 1`) only fit as a fan around vertex 0. As a fan the triangles are (0, 1, 2) and (0, 2, 3), which cover the
+whole clip square, so the position used as clip x, y covers the whole target; read as a strip the triangles would be
+(0, 1, 2) and (1, 2, 3), which leave the left part of the square uncovered, and the black target excludes that reading.
+
+**Behaviour.** In the last draw of every group `_Color` is (0, 0, 0, 1) and the whole 960 x 544 target is black after it
+(0 non-black pixels of 522,240 in draws 3, 600 and 2856), whatever it was before: a full-target solid fill, with the
+vertex position taken as clip coordinates (no `_wvp`, no scale). That the fill colour comes from `_Color` is an inference
+(the parameter is (0, 0, 0, 1) in these draws and the result is black); a draw with a non-black `_Color` was not
+observed, and the draws with `_Color` zero also affect the target (see the limits). In the first two draws of a group `_Color` is
+(0, 0, 0, 0); the second changes no pixel (draws 2, 599, 1078, 1766, 2405 and 2855).
+
+- **Limits.** The first draw of each group has `_Color` zero too, stencil reference 1 against 0 for the others (the draw
+  state prints `st 0 200 0/0x1 ref 1` for the first two and `st 2 000 0x1/0x1 ref 0` for the fill), and my replay shows
+  it changing 390,000 to 520,000 pixels. I did not establish why: the previous draw of the replay is the last one of the
+  previous frame, so the change may be the frame boundary and not the draw. What the stencil does in these three draws is
+  therefore not explained, and neither is where the groups sit in the frame. The instructions of either program were not
+  decoded; the claims are the observed fill and the vertex coordinates. Scratch evaluator, no bench test.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
