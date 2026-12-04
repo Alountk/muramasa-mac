@@ -395,6 +395,32 @@ a V0-class one; its own instructions were not read).
   decoding the program. `814288e4` (four sets, 20 instructions, 16 draws) and `8142580c` are not looked at. Scratch
   evaluator, no bench test.
 
+## Seventeenth round: vertex program `814288e4` blends four vertex sets by weights
+
+`814288e4` (687 bytes, 20 instructions) has four position and colour sets (`_aPosition0` to `_aPosition3`,
+`_aColor0` to `_aColor3`), one `_aUV1`, and the same `_wvp`, `_TexScale` and `_aMatColor` as the other sprite programs.
+It is drawn 66 times in the fight capture (fragment programs `814263f0`, `8142710c`, `814277a8` and `81426e94`).
+
+**Behaviour.** `position = sum(w_i x position_i)` and `colour = sum(w_i x colour_i)` over the four sets, with the weights
+`w_0` to `w_3` in vertex uniform words 22 to 25 (right after the tint, where `81428b94` has its single rate). The
+weights seen sum to 1: (0, 1, 0, 0) in most draws, (-0.009, 0.108, 0.953, -0.052) and (-0.035, 0.316, 0.793, -0.074).
+Negative weights with a sum of 1 look like a cubic interpolation through four keys; that reading is an inference, only
+the weighted sum was fitted.
+
+In the replay dump the attributes are 0 (position 0), 1 (colour 0), 2 (position 1), 3 (colour 1), 4 (uv), 5 (position 2),
+6 (colour 2), 7 (position 3) and 8 (colour 3). The fit uses texture x colour x tint added to the target, as for
+`814263f0` in round sixteen.
+
+| Draw | Weights | Mean error, weighted sum | Only set 1 | Only set 2 | Weights in reverse order |
+|---|---|---|---|---|---|
+| 2605 | (-0.035, 0.316, 0.793, -0.074) | 0.36 (100% within 3) | 27.74 | 23.72 | 24.95 |
+| 2608 | (-0.035, 0.316, 0.793, -0.074) | 0.35 (100%) | 12.87 | 12.20 | 13.77 |
+
+- **Limits.** Only these two draws had four different sets and weights other than (0, 1, 0, 0): the draws with weights
+  (-0.009, 0.108, 0.953, -0.052) have four equal sets, so they fit with any assignment, and draws with (0, 1, 0, 0)
+  (such as 206) covered no pixel in my check or were not scored. One set of weights is therefore tested on two draws.
+  Texture and fog fits for the other fragment programs were not repeated here. Scratch evaluator, no bench test.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
