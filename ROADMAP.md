@@ -15,7 +15,7 @@ firmware or anyone's GPL code enters the repository.
 |---|---|
 | GXP shader behaviour | Round 23 of `docs/gxp-programs.md`. The game has 64 small fragment/vertex programs. The common vertex programs and fragment variants V0, V1, V2 and V5 are fitted against per-draw reference output, each pinned by a test in `crates/bench/tests/`. V3 and V4 have never appeared in a draw. Instruction encoding is **not** decoded. |
 | `sceGxm` surface | Inventoried (67 functions, `docs/game-gxm-imports.md`). Nothing implemented. |
-| Other system libraries | The game imports 295 functions across 33 libraries; only `SceGxm` is listed. |
+| Other system libraries | Measured on 2026-12-03: 33 libraries, 295 functions, 4 variables (`docs/SOURCES.md`). Only `SceGxm` (67) is listed by name in `docs/`. The `sce` crate (separate PR) now reads the whole table with our own code: the libraries are SceGxm 67, SceLibc 33 (+3 variables), SceNgs 32, SceLibKernel 24, SceCommonDialog 19, SceNetCtl 12, SceLibm 11 (the rest have 10 or fewer). |
 | CPU, loader, kernel layer | Not started. The executable's header has been read: ARM 32-bit, mostly Thumb-2, two loadable segments (see Phases 2 and 3). |
 | The game running | No. The running game is used only as a black-box oracle (Project Nativ, GPL-2.0, never read or copied). |
 
@@ -54,10 +54,11 @@ with the reason. No further rounds unless a later phase needs one.
 
 ### Phase 1: inventory the system surface
 
-Produce, for the 295 imports, what the game needs from each, so that later phases can be sized and ordered.
+Produce, for the 295 imports, what the game needs from each, so that later phases can be sized and ordered. The
+table itself is already read (the `sce` crate); what is left is naming and measuring.
 
-- List all 33 libraries and their functions with NIDs measured from the game's executable (as done for `SceGxm`),
-  naming them from permissively licensed public headers and recording every licence in `docs/SOURCES.md`.
+- Name the functions of the other 32 libraries (the NIDs are read; `SceGxm` is already named) from permissively
+  licensed public headers, recording every licence in `docs/SOURCES.md`.
 - Mark each function as *used at boot*, *used in menus*, *used in play* or *never reached*, using traces of the
   running game as the oracle. Keep the traces local.
 - Record the argument conventions and the structures each function takes (from headers and from observation).
@@ -181,8 +182,9 @@ note for the next person. Only after Phase 7 works.
 
 ## Next three steps
 
-1. Decode the module-information block and the third segment (imports, exports, relocations) with our own reader in
-   the `gxp`-style crate layout: that is both Phase 1's inventory and Phase 3's loader input.
+1. Done in a separate PR: the `sce` crate reads the module-information block and the import table with our own code
+   (33 libraries, 295 functions, 4 variables, matching the earlier measurement). Next: the export table, the third
+   segment (probably relocations; not decoded) and the unwind tables, which are Phase 3's loader input.
 2. Disassemble enough of the code to settle the instruction-set mix and the architecture revision, then write the
    Phase 2 decision record.
 3. Phase 2 spike: choose and run one real game function.
