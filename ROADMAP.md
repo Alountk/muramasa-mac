@@ -80,7 +80,7 @@ target machine)*, so something has to run it. This is the largest open decision 
 and 32-bit instructions are told apart by their first halfword, and literal pools inside a function are walked as if
 they were code, so counts are approximate):
 
-- **All of the game's own code is Thumb-2.** The 292 ARM-state functions are exactly the import stubs (see Phase 3):
+- **All the code of the main executable is Thumb-2** (`eboot.bin.elf` only; the game's other modules, libface, libsmart and libult, are not surveyed yet). The 292 ARM-state functions are exactly the import stubs (see Phase 3):
   295 stubs of 16 bytes, 4,720 bytes in total. The other 16,592 functions are Thumb, 1,025,181 instructions of which 47%
   are 32-bit. A CPU for this game needs Thumb-2 plus the VFP and NEON below; ARM state is needed only if the stubs are
   executed, and the plan replaces them anyway.
@@ -99,7 +99,7 @@ they were code, so counts are approximate):
   and NEON executes. An earlier pass of this survey undercounted VFP at 34,883 because its pattern missed the
   data-processing encodings; the figures above replace it.
 
-The runtime must therefore handle Thumb-2 with VFP and a little NEON; ARM state only for the stubs.
+The runtime must therefore handle, for the main executable, Thumb-2 with VFP and a little NEON, and ARM state only for the stubs; the other modules still have to be measured the same way.
 
 | Option | For | Against |
 |---|---|---|
