@@ -246,6 +246,50 @@ without the GPU's coverage rules. The same figures hold for the other draws I ra
   zero there. Observed on this sprite only; the rest of the vertex program is not translated.
 - **Still unobserved:** V3, V4 and V5 (V5 was bound 3 times in the fight of round ten but is not in this capture).
 
+## Twelfth round: the fog program and the sprite vertex program
+
+`814277a8` (374 bytes, 9 instructions, parameters `_Tex` and `_Fog`) is the most drawn program of the fight capture: 1,566 of
+its 2,858 draws (55%). Its last instruction is the V1 word (`81a00d21_60000000`), and it is drawn with vertex program
+`81428734` in 1,479 of those draws (`814288e4` in 16 and `81428b94` in 71, not looked at). Same method as before (replay of
+the running game as the oracle, fitted per draw).
+
+**Fragment program.** `rgb = mix(texture.rgb x colour.rgb, fog.rgb, fog.a)` and `alpha = texture.a x colour.a`, taken by
+ordinary alpha blending as in V1. The first four words of `_Fog` are (r, g, b, f) = (0.639216, 0.568627, 0.74902, f);
+the colour is the same in every draw seen and f is one of 0.098, 0.196, 0.298 or 0.396, which follows the clip `w` below
+(10.05 gives 0.098; 12.05 and 15.05 give 0.196; 22.05 and 25.05 give 0.298; 28.05 and 35.05 give 0.396).
+
+**Vertex program `81428734`**, the one the menu sprites and the fight sprites share. `u[n]` is word n of the vertex
+uniform dump `RECOMP_REPLAY_VERTS` prints (8 words per printed row):
+
+| Output | From |
+|---|---|
+| clip x, y | `x * u[0] + u[12]`, `y * u[5] + u[13]` |
+| clip w | `u[15]` (checked); clip z is `u[14]` by position only, not checked |
+| texel coordinates | attribute 2 `x u[16], u[17]` (1/texture size) |
+| colour | attribute 1 `x (u[18], u[19], u[20], u[21])`, a tint |
+
+The pixel position is clip x, y divided by `w`. The menu draws have `w = 1` and a white tint; the fight sprites have `w`
+from 10.05 to 40.05 and a tint of (0.705882, 0.615686, 0.909804, 1). The tint was found by fitting the fog: with a white
+vertex colour the output was `(0.72, 0.61, 0.91)` times what `mix` predicts,, which is the tint on the third row of the vertex uniforms.
+
+| Draw (of the fight capture) | f | Mean error without fog | Mean error with the model | Within 3/255 |
+|---|---|---|---|---|
+| 84 | 0.396 | 58.71 | 0.42 | 100% |
+| 57 | 0.396 | 58.75 | 0.38 | 100% |
+| 132 | 0.298 | 44.79 | 0.38 | 100% |
+| 337 | 0.098 | 11.95 | 0.29 | 100% |
+| 265 | 0.196 | 27.23 | 5.59 | 66% |
+
+Draw 265 is a quad whose fourth corner is about 3 units off a parallelogram, so the affine texel mapping used to check
+it is wrong along one edge; the other four are exact. The bench test uses draw 84, `w = 28.05`, with the fog colour and
+factor and the tint written in the shader (`fog_program_mixes_the_tinted_texture_towards_the_fog_colour`; mean error 0.52
+against 55.8 without fog). It fails with a fog factor of 0.2 (27.7) and with the tint dropped (6.1).
+
+- **Limits.** Instructions 2 to 7 are not decoded: this is behaviour, not an instruction-by-instruction reading. `w`
+  was constant over every sprite checked, so perspective-correct interpolation and the use of clip z are untested, and
+  `814288e4` and `81428b94` are other programs. Whether f really follows `w` or the game just sets both per layer is not
+  separable from these draws.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.

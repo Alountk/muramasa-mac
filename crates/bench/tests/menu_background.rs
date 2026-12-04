@@ -10,7 +10,9 @@
 //! - `draw6.ppm` (target after draw 6, same texture) and `1f3b7300_1024x1024.rgba` with `draw166.ppm` and
 //!   `draw167.ppm` (targets before and after draw 167): see the blend tests at the end;
 //! - `1e484140_512x256.rgba` with `draw514.ppm` and `draw515.ppm` (targets before and after draw 515 of the fight
-//!   capture, a V2 sprite): the last test.
+//!   capture, a V2 sprite);
+//! - `1f917200_512x512.rgba` with `draw83.ppm` and `draw84.ppm` (targets before and after draw 84 of the same
+//!   capture, a sprite with fog): the last test.
 //!
 //! Without the folder, or without a GPU adapter, the test reports that and passes.
 //!
@@ -366,9 +368,10 @@ fn v1_draw_alpha_blends_and_v0_draw_adds_weighted_by_alpha() {
     );
 }
 
-/// A textured parallelogram, for a sprite the game draws rotated: positions `p1`, `p2`, `p4` (the corners next to
-/// `p1`) with their texel coordinates, and the translation the vertex program adds in clip space (second uniform
-/// row, words 4 and 5).
+/// A textured parallelogram, for a sprite the game draws rotated or sheared: positions `p1`, `p2`, `p4` (the corners
+/// next to `p1`) with their texel coordinates. The vertex program (`81428734`) maps a position to
+/// `((x * scale.0 + shift.0) / w, (y * scale.1 + shift.1) / w)`: `scale` is words 0 and 5 of the first uniform
+/// rows and `shift` and `w` words 4, 5 and 7 of the second (the menu sprites have `w = 1`).
 struct Rhombus {
     p1: (f32, f32),
     p2: (f32, f32),
@@ -377,6 +380,8 @@ struct Rhombus {
     uv2: (f32, f32),
     uv4: (f32, f32),
     shift: (f32, f32),
+    scale: (f32, f32),
+    w: f32,
 }
 
 /// `blend_error` for a `Rhombus`: the texel coordinates come from the affine map fitted to its three corners, and a
@@ -395,9 +400,12 @@ fn blend_error_rhombus(
     let (mut total, mut n) = (0.0f32, 0usize);
     for py in 0..544usize {
         for pxl in 0..VIEW_W {
-            let ndc_x = (pxl as f32 + 0.5 - 480.0) / 480.0 - q.shift.0;
-            let ndc_y = (272.0 - (py as f32 + 0.5)) / 272.0 - q.shift.1;
-            let (x, y) = (ndc_x / 0.00246305, ndc_y / -0.00434783);
+            let ndc_x = (pxl as f32 + 0.5 - 480.0) / 480.0;
+            let ndc_y = (272.0 - (py as f32 + 0.5)) / 272.0;
+            let (x, y) = (
+                (ndc_x * q.w - q.shift.0) / q.scale.0,
+                (ndc_y * q.w - q.shift.1) / q.scale.1,
+            );
             let (dx, dy) = (x - q.p1.0, y - q.p1.1);
             let (s2, s4) = ((dx * by - dy * bx) / det, (ax * dy - ay * dx) / det);
             if !(-0.001..=1.001).contains(&s2) || !(-0.001..=1.001).contains(&s4) {
@@ -461,6 +469,8 @@ fn v2_draw_subtracts_its_source_weighted_by_alpha() {
         uv2: (325.0, 22.0),
         uv4: (347.0, 0.0),
         shift: (-0.221675, 0.0),
+        scale: (0.00246305, -0.00434783),
+        w: 1.0,
     };
     let sub = blend_error_rhombus(&sprite, &q, prev, cur, w, subtract_weighted);
     let add = blend_error_rhombus(&sprite, &q, prev, cur, w, add_weighted);
@@ -469,5 +479,63 @@ fn v2_draw_subtracts_its_source_weighted_by_alpha() {
     assert!(
         add > 10.0 * sub.max(0.1) && alpha > 10.0 * sub.max(0.1),
         "blend mode must matter for V2: subtract {sub}, add {add}, alpha {alpha}"
+    );
+}
+
+/// Draw 84 of the fight capture uses fragment program `814277a8` (parameters `_Tex` and `_Fog`, 9 instructions, the
+/// last one the V1 word) with vertex program `81428734`. The vertex program multiplies the vertex colour by a tint from
+/// its third uniform row, here (0.705882, 0.615686, 0.909804, 1) over a white vertex colour. The fragment program
+/// mixes `texture x colour` towards the fog colour (0.639216, 0.568627, 0.74902) by the fog alpha 0.396078 and keeps
+/// `texture.a x colour.a` as alpha, which the target takes by ordinary alpha blending (V1). Leaving the fog out
+/// misses by about 59/255.
+#[test]
+fn fog_program_mixes_the_tinted_texture_towards_the_fog_colour() {
+    let dir = ref_dir();
+    let read = |n: &str| std::fs::read(dir.join(n));
+    let (Ok(tex), Ok(prev), Ok(cur)) = (
+        read("1f917200_512x512.rgba"),
+        read("draw83.ppm"),
+        read("draw84.ppm"),
+    ) else {
+        eprintln!("no reference data in {}: skipping", dir.display());
+        return;
+    };
+    let Some(bench) = bench() else { return };
+    let render = |wgsl: &str| {
+        bench
+            .render(wgsl, &Image::new(512, 512, tex.clone()))
+            .unwrap()
+    };
+    let fogged = render(
+        "fn shade(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
+            let src = color * vec4<f32>(0.705882, 0.615686, 0.909804, 1.0);
+            return vec4<f32>(mix(src.rgb, vec3<f32>(0.639216, 0.568627, 0.74902), 0.396078), src.a);
+        }",
+    );
+    let plain = render(
+        "fn shade(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color * vec4<f32>(0.705882, 0.615686, 0.909804, 1.0); }",
+    );
+    let (w, _, prev) = read_ppm(&prev);
+    let (_, _, cur) = read_ppm(&cur);
+    let q = Rhombus {
+        p1: (-354.75, -284.5),
+        p2: (-354.75, 329.5),
+        p4: (-313.0, -284.5),
+        uv1: (0.0, 72.0),
+        uv2: (233.0, 72.0),
+        uv4: (0.0, 0.0),
+        shift: (-6.24783, 5.18495),
+        scale: (0.0552709, -0.0975652),
+        w: 28.05,
+    };
+    let with_fog = blend_error_rhombus(&fogged, &q, prev, cur, w, over);
+    let without = blend_error_rhombus(&plain, &q, prev, cur, w, over);
+    assert!(
+        with_fog < 1.5,
+        "fog program should mix towards the fog colour, mean error {with_fog}"
+    );
+    assert!(
+        without > 10.0 * with_fog.max(0.1),
+        "the fog must matter: with {with_fog}, without {without}"
     );
 }
