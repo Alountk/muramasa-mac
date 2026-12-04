@@ -287,3 +287,20 @@ fn a_truncated_import_entry_is_an_error_not_a_panic() {
     });
     assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
 }
+
+#[test]
+fn rejects_an_entry_offset_that_leaves_its_segment_for_another() {
+    // Segment 0 with an offset of BASE1 - BASE0 lands on segment 1's first byte, where a valid block lives.
+    let mut bytes = elf(&libs(), 1, |_| {});
+    assert!(Module::parse(&bytes).is_ok());
+    bytes[24..28].copy_from_slice(&(BASE1 - BASE0).to_le_bytes());
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadEntry);
+}
+
+#[test]
+fn rejects_an_import_entry_whose_undecoded_tail_is_missing() {
+    // One library without variables: the last 16 bytes of its 0x34-byte entry are fields nothing here decodes.
+    let one = libs();
+    let bytes = elf(&one[..1], 0, |seg| seg.truncate(seg.len() - 16));
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
+}

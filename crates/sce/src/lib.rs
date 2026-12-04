@@ -23,7 +23,7 @@ pub enum Error {
     NotArm,
     /// A segment, table or string points outside the loaded image.
     OutOfImage,
-    /// `e_entry` does not name a loaded segment.
+    /// `e_entry` does not name a loaded segment, or its offset leaves that segment.
     BadEntry,
     /// The import range is not a whole number of entries, or an entry declares another size.
     BadImportTable,
@@ -138,9 +138,16 @@ impl<'a> Module<'a> {
             },
             libraries: Vec::new(),
         };
-        let segment = (entry >> 30) as usize;
-        let base = module.segments.get(segment).ok_or(Error::BadEntry)?.vaddr;
-        let info_va = base.wrapping_add(entry & 0x3fff_ffff);
+        let segment = module
+            .segments
+            .get((entry >> 30) as usize)
+            .ok_or(Error::BadEntry)?;
+        // The whole block must lie inside the segment `e_entry` names, not merely at an address another one covers.
+        let offset = (entry & 0x3fff_ffff) as usize;
+        if offset + INFO_WORDS * 4 > segment.data.len() {
+            return Err(Error::BadEntry);
+        }
+        let info_va = segment.vaddr.wrapping_add(offset as u32);
         module.info = module.read_info(info_va)?;
         module.libraries = module.read_imports()?;
         Ok(module)
@@ -211,6 +218,9 @@ impl<'a> Module<'a> {
                 self.read(e.wrapping_add(o), 2)
                     .map(|b| u16::from_le_bytes([b[0], b[1]]))
             };
+            // Every byte the entry declares must be present, including the fields this reader does not decode.
+            self.read(e, IMPORT_ENTRY_SIZE as usize)
+                .ok_or(Error::OutOfImage)?;
             let size = h(0).ok_or(Error::OutOfImage)?;
             if u32::from(size) != IMPORT_ENTRY_SIZE {
                 return Err(Error::BadImportTable);
