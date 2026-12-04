@@ -290,6 +290,32 @@ against 55.8 without fog). It fails with a fog factor of 0.2 (27.7) and with the
   `814288e4` and `81428b94` are other programs. Whether f really follows `w` or the game just sets both per layer is not
   separable from these draws.
 
+## Thirteenth round: `81427a98` is the fog program without the blend instruction
+
+`81427a98` (366 bytes, 8 instructions, parameters `_Fog` and `_Tex`) is the second most drawn program of the fight
+capture (205 of 2,858 draws, all with vertex program `81428734` except 6 with `81428b94`). Compared word by word with
+`814277a8` (round twelve), instructions 0 to 6 are identical, instruction 7 differs by one bit (`40810c3d_201dbd00`
+against `40810c3e_201dbd00`) and the V1 word (`81a00d21_60000000`) that ends `814277a8` is missing. The one-bit change
+is probably the marker for the last instruction, which moved by one position; that is an inference, not observed.
+
+**Behaviour.** The same colour computation, `mix(texture x colour x tint, fog.rgb, fog.a)`, fits the replayed output:
+
+| Draw | f | Colour | Mean error with fog | Without | Within 3/255 |
+|---|---|---|---|---|---|
+| 103 | 0.396 | uniform | 0.39 | 61.85 | 100% |
+| 133 | 0.298 | uniform | 0.40 | not measured | 100% |
+| 6, 10, 11 | 0.498 | vertical gradient (fan, black at the top corners) | 0.37 | 72.5 | 100% |
+
+The gradient draws are the full-height backdrops (`w = 50.05`, fog alpha 0.498, the highest seen). The vertex colour is
+interpolated barycentrically over the four triangles of the fan (`v0` is the centre).
+
+- **Limits.** Every draw that fitted has an opaque texture (alpha 1 at every covered pixel), so whether the target is
+  replaced or alpha-blended after this program is not observable here: replace and alpha-over give the same error. The
+  scratch evaluator that produced the gradient numbers is not in the repository and there is no bench test for it (the
+  bench shader has no per-vertex colour yet); the uniform-colour behaviour is the one pinned by round twelve's test.
+  Draws 5, 47, 73, 93 and 147 changed no pixel inside the quad (hidden behind later work or fully off-screen) and
+  say nothing.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
