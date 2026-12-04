@@ -294,9 +294,10 @@ against 55.8 without fog). It fails with a fog factor of 0.2 (27.7) and with the
 
 `81427a98` (366 bytes, 8 instructions, parameters `_Fog` and `_Tex`) is the second most drawn program of the fight
 capture (205 of 2,858 draws, all with vertex program `81428734` except 6 with `81428b94`). Compared word by word with
-`814277a8` (round twelve), instructions 0 to 6 are identical, instruction 7 differs by one bit (`40810c3d_201dbd00`
-against `40810c3e_201dbd00`) and the V1 word (`81a00d21_60000000`) that ends `814277a8` is missing. The one-bit change
-is probably the marker for the last instruction, which moved by one position; that is an inference, not observed.
+`814277a8` (round twelve), instructions 0 to 6 are identical, instruction 7 differs in its first word (`40810c3d_201dbd00`
+against `40810c3e_201dbd00`: `3d` against `3e`, which differ in two bits) and the V1 word (`81a00d21_60000000`) that
+ends `814277a8` is missing. The `3d`/`3e` field may be an index or length that grows with the extra instruction; what it
+encodes was not determined.
 
 **Behaviour.** The same colour computation, `mix(texture x colour x tint, fog.rgb, fog.a)`, fits the replayed output:
 
@@ -315,6 +316,31 @@ interpolated barycentrically over the four triangles of the fan (`v0` is the cen
   bench shader has no per-vertex colour yet); the uniform-colour behaviour is the one pinned by round twelve's test.
   Draws 5, 47, 73, 93 and 147 changed no pixel inside the quad (hidden behind later work or fully off-screen) and
   say nothing.
+
+## Fourteenth round: two programs with no texture at all
+
+`8142710c` (305 bytes, 7 instructions, parameter `_Fog` only; 112 draws) and `81426e94` (313 bytes, 8 instructions,
+`_Fog` only; 68 draws) are the same pair as in round thirteen: the second is the first plus the V1 word, and the
+instruction before it differs by `3d` against `3e` again. Both are drawn with `81428734` and with a bound BC3 texture,
+but neither program has a `_Tex` parameter.
+
+**Behaviour.** `rgb = mix(vertex colour x tint, fog.rgb, fog.a)`, with the vertex colour interpolated over the fan as in
+round thirteen. The texture is not used: its alpha runs from 0 to 1 over the covered pixels of draws 113, 114, 115 and
+19 and does not matter, and in draw 550 (fog colour (1, 1, 1), f = 0.4, `w = 1`) a model that uses the texture colour
+misses by 19.4 while the one that does not fits at 0.40.
+
+| Program | Draws | Fog f | Mean error | Within 3/255 | Target after the program |
+|---|---|---|---|---|---|
+| `8142710c` | 8, 13, 18, 19, 20, 25, 113, 114, 115, 212 | 0.298 to 0.498 | 0.22 to 0.44 | 100% | not observable (vertex alpha 1 in all) |
+| `81426e94` | 7, 12, 122, 550, 604 | 0.298 to 0.498 | 0.31 to 0.42 | 100% | alpha-over by the **vertex colour's** alpha |
+
+For `81426e94` draws 7, 12 and 604 have a vertex alpha below 1: alpha-over with it gives 0.31 to 0.38, replacement
+gives 16 to 19. Here the alpha is the vertex alpha with no texture factor.
+
+- **Limits.** For `8142710c` the 112 draws seen all have vertex alpha 1, so replace and alpha-over are the same; the
+  claim is only that its output carries no alpha blend instruction, as for `81427a98`. "The texture is unused" rests on
+  the missing `_Tex` parameter and on draw 550, not on a decoding of the instructions. Draws 4, 9, 14 and 306 changed no
+  pixel inside the quad and say nothing. Scratch evaluator only, no bench test.
 
 ## Not yet known
 
