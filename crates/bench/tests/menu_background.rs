@@ -426,6 +426,14 @@ fn blend_error_rhombus(
     total / n as f32
 }
 
+fn subtract_unweighted(p: [f32; 3], s: [f32; 4]) -> [f32; 3] {
+    [
+        (p[0] - s[0]).max(0.0),
+        (p[1] - s[1]).max(0.0),
+        (p[2] - s[2]).max(0.0),
+    ]
+}
+
 fn subtract_weighted(p: [f32; 3], s: [f32; 4]) -> [f32; 3] {
     let a = s[3] / 255.0;
     [
@@ -537,5 +545,56 @@ fn fog_program_mixes_the_tinted_texture_towards_the_fog_colour() {
     assert!(
         without > 10.0 * with_fog.max(0.1),
         "the fog must matter: with {with_fog}, without {without}"
+    );
+}
+
+/// Draw 1993 of a fight capture taken with F12 (frame 20451) is the only draw seen with a V5 program (`81426af0`, last
+/// word `81900a19_60050000`). Its vertex colour is (0.501961, 0.501961, 0.501961, 0.709804) over a 128 x 128 texture
+/// with alpha from 0 to 1, and the target loses exactly `texture.rgb x colour.rgb`: neither the texture alpha nor
+/// the colour alpha weights it (unlike V2, which subtracts `rgb x alpha`). The fit is on 347 covered pixels of one
+/// draw, so this pins the observed draw, not a general rule for V5.
+#[test]
+fn v5_draw_subtracts_its_source_without_weighting_by_alpha() {
+    let dir = ref_dir();
+    let read = |n: &str| std::fs::read(dir.join(n));
+    let (Ok(tex), Ok(prev), Ok(cur)) = (
+        read("1e3c0040_128x128.rgba"),
+        read("draw1992_v5.ppm"),
+        read("draw1993_v5.ppm"),
+    ) else {
+        eprintln!("no reference data in {}: skipping", dir.display());
+        return;
+    };
+    let Some(bench) = bench() else { return };
+    let sprite = bench
+        .render(
+            "fn shade(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color * vec4<f32>(0.501961, 0.501961, 0.501961, 0.709804); }",
+            &Image::new(128, 128, tex),
+        )
+        .unwrap();
+    let (w, _, prev) = read_ppm(&prev);
+    let (_, _, cur) = read_ppm(&cur);
+    let q = Rhombus {
+        p1: (2.0, 0.25),
+        p2: (2.0, 18.25),
+        p4: (21.0, 0.25),
+        uv1: (56.0, 48.0),
+        uv2: (56.0, 64.0),
+        uv4: (74.0, 48.0),
+        shift: (-0.201133, -0.8),
+        scale: (0.00201133, -0.00434783),
+        w: 1.0,
+    };
+    let unweighted = blend_error_rhombus(&sprite, &q, prev, cur, w, subtract_unweighted);
+    let weighted = blend_error_rhombus(&sprite, &q, prev, cur, w, subtract_weighted);
+    let add = blend_error_rhombus(&sprite, &q, prev, cur, w, add_weighted);
+    let alpha = blend_error_rhombus(&sprite, &q, prev, cur, w, over);
+    assert!(
+        unweighted < 2.0,
+        "V5 draw should subtract without alpha, mean error {unweighted}"
+    );
+    assert!(
+        weighted > 10.0 * unweighted.max(0.1) && add > 10.0 * unweighted.max(0.1) && alpha > 10.0 * unweighted.max(0.1),
+        "alpha weighting must matter for V5: unweighted {unweighted}, weighted {weighted}, add {add}, alpha {alpha}"
     );
 }

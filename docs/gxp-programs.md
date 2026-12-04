@@ -244,7 +244,8 @@ without the GPU's coverage rules. The same figures hold for the other draws I ra
 - **The vertex program moves this sprite.** Its second uniform row, words 4 and 5, is a translation in clip space:
   (-0.221675, 0) reproduces where the sprite lands (the changed pixels sit at x offset -0.2214). The menu draws had
   zero there. Observed on this sprite only; the rest of the vertex program is not translated.
-- **Still unobserved:** V3, V4 and V5 (V5 was bound 3 times in the fight of round ten but is not in this capture).
+- **Still unobserved:** V3, V4 and V5 (V5 was bound 3 times in the fight of round ten but is not in this capture). V5 was
+  drawn once in a later capture: see round nineteen; V3 and V4 are still unobserved.
 
 ## Twelfth round: the fog program and the sprite vertex program
 
@@ -444,6 +445,76 @@ observed, and the draws with `_Color` zero also affect the target (see the limit
   previous frame, so the change may be the frame boundary and not the draw. What the stencil does in these three draws is
   therefore not explained, and neither is where the groups sit in the frame. The instructions of either program were not
   decoded; the claims are the observed fill and the vertex coordinates. Scratch evaluator, no bench test.
+
+## Nineteenth round: the first V5 draw, and three more programs
+
+Seven captures were taken with F12 during play (frames 1339, 1418, 2141, 4397, 14062, 16969 and 20451; 8 to 3,659 draws
+each; F12 writes `captures/frame_<n>.vfc` under the game's own `recomp` directory, not under the working directory, and
+ignores `RECOMP_CAPTURE_FILE`). None has a V3 or V4 draw. Frame 20451 has one V5 draw.
+
+**V5, `81426af0`** (297 bytes; last word `81900a19_60050000`), draw 1993 of frame 20451: a 128 x 128 BC3 texture
+(`0x1e3c0040`) with texture alpha from 0 to 1, vertex colour (0.501961, 0.501961, 0.501961, 0.709804), `w = 1`, vertex
+program `81428734`. The target loses exactly `texture.rgb x colour.rgb`:
+
+| Model (scratch fit, 347 covered pixels) | Mean error (of 255) | Within 3/255 |
+|---|---|---|
+| subtract `rgb`, no alpha | 0.01 | 100% |
+| subtract `rgb x colour.a` | 12.3 | 61% |
+| subtract `rgb x texture.a` | 23.1 | 37% |
+| subtract `rgb x texture.a x colour.a` (V2's rule) | 32.5 | 31% |
+| alpha-over | 50.1 | 31% |
+| add `rgb` | 123.4 | 31% |
+
+So V5 subtracts like V2 but without the alpha weighting. The bench test
+`v5_draw_subtracts_its_source_without_weighting_by_alpha` pins it: 0.013 for the unweighted subtraction against 31.4
+(weighted), 74.5 (add, weighted by alpha) and 48.6 (alpha-over); with a colour of 0.25 in the shader it fails (21.6).
+The two sets of numbers differ because the test goes through the bench renderer and its own blend helpers.
+
+- **Limits.** One draw, 347 covered pixels (241 changed). Where the texture alpha is 0 the texture colour may also be
+  0, in which case "no alpha weighting" and "premultiplied texture" cannot be told apart from this draw; I did not check
+  the texture colour under alpha 0. V3 (`81900a19_60000000`) and V4 (`81900ad9_60000000`) remain unobserved, so what
+  the `81900a19` word does without the `60050000` bit is still open.
+
+**Two more programs.** `814268a0` (289 bytes, 5 instructions, parameter `_Tex`; 70 to 105 draws per capture) is
+`81426af0` without its final word, the same pattern as `81427a98` against `814277a8` (round thirteen); instruction 4
+is `40810c3d_201dbc00` against `40810c3e_201dbc00`. `81426164` (212 bytes, 2 instructions, no parameters, 8 to 21 draws)
+is `81425fac` without its final word (`40800c3d_a01d8002` against `40800c3e_a01d8002`). Neither was fitted; the
+relation is read from the instruction words, and what the game does with the target after them is unobserved.
+
+**Program families.** Scanning the 64 dumped programs for a last word of the V3, V4 or V5 class finds exactly three
+programs for each of the sizes 220, 297 (twice), 313 and 374 bytes: one per word (`81900a19_60000000`,
+`81900ad9_60000000`, `81900a19_60050000`). The sizes and parameter names match the families of rounds twelve to
+fifteen: 220 colour only (`81425fac` class), 297 texture only, 313 fog without texture (`81426e94` class) and 374 fog
+with texture (`814277a8` class). The V3, V4 and V5 programs of the 220 family are `81425ed0`, `81426088` and
+`81426314`. This is a reading of sizes, last words and parameter names, not a decoding.
+
+## Twentieth round: vertex program `81429c78`, and what two more F12 captures add
+
+Two more captures (frames 30833 and 35703; 1,629 and 1,715 draws) hold no V3 or V4 draw and no V5. They draw the same
+fragment programs as before, with `814268a0` (100 and 98 draws) and `81426164` (68 and 69) now common, and one vertex
+program not seen in the earlier captures: `81429c78`.
+
+**`81429c78`** (434 bytes, 11 instructions) has attributes `_aPosition` (3 components), `_aColor`, `_aUV` and
+`_aFogColor`, and parameters `_wvp` and `_TexScale`. It is drawn 65 to 69 times per capture, always with the V1 texture
+program `81429174`, as four-vertex draws of two kinds:
+
+- 64 x 32 BC3 texture quads at large positions (for example x 2,176 to 2,368, y 1,972 to 2,004), with vertex colour
+  (1, 1, 1, 1), fog colour (0, 0, 0, 1), `w = 10.05`, scale 0.0198 and -0.035 and shift (-42.4476, 61.37);
+- 10 x 17 quads over a 128 x 128 texture with vertex colour (0, 0, 0, 0): the ones checked (draws 735, 780, 798, 806
+  and 1563) change no pixel.
+
+**Behaviour.** For the first kind, the clip position is `(x x scale.x + shift.x) / w`, `(y x scale.y + shift.y) / w`
+as for `81428734`, the texel coordinates are attribute 2 as given (the quad's u runs from -29.7 to 12.8 over a 64-wide
+texture, so out-of-range coordinates occur), and the result is `texture x colour` alpha-blended (V1): mean error 0.19
+(draw 492, 1,120 pixels) and 0.02 (draw 1279, 1,134 pixels), 100% within 3, with the texture addressed by clamping
+(wrapping fails on draw 1279: 5.9). The fog colour attribute is (0, 0, 0, 1) in every draw looked at, so what the program
+does with it is unobserved.
+
+- **Limits.** Two draws fitted. The primitive type of these draws is `0xc000000` (31 draws) or `0x10000000` with four
+  vertices (34 draws); the fit does not separate a triangle strip from a fan here, because the part of the quad that
+  differs has texture alpha 0. The vertex order in the strips is a perimeter order, not the zig-zag a strip normally
+  takes, which makes the fan reading more likely but is not shown. The 10 x 17 draws with zero colour were not explained.
+  Scratch evaluator, no bench test.
 
 ## Not yet known
 
