@@ -15,7 +15,7 @@ firmware or anyone's GPL code enters the repository.
 |---|---|
 | GXP shader behaviour | Round 23 of `docs/gxp-programs.md`. The game has 64 small fragment/vertex programs. The common vertex programs and fragment variants V0, V1, V2 and V5 are fitted against per-draw reference output, each pinned by a test in `crates/bench/tests/`. V3 and V4 have never appeared in a draw. Instruction encoding is **not** decoded. |
 | `sceGxm` surface | Inventoried (67 functions, `docs/game-gxm-imports.md`). Nothing implemented. |
-| Other system libraries | Measured on 2026-12-03: 33 libraries, 295 functions, 4 variables (`docs/SOURCES.md`). Only `SceGxm` (67) is listed by name in `docs/`. The `sce` crate (separate PR) now reads the whole table with our own code: the libraries are SceGxm 67, SceLibc 33 (+3 variables), SceNgs 32, SceLibKernel 24, SceCommonDialog 19, SceNetCtl 12, SceLibm 11 (the rest have 10 or fewer). |
+| Other system libraries | All 299 imported symbols (295 functions, 4 variables, 33 libraries) are named in `docs/imports.md`, from the `sce` crate's reading of the import table and the public vitasdk NID database. Biggest: SceGxm 67, SceLibc 33 (+3 variables), SceNgs 32, SceLibKernel 24, SceCommonDialog 19, SceNetCtl 12, SceLibm 11. |
 | CPU, loader, kernel layer | Not started. The executable's header has been read: ARM 32-bit, mostly Thumb-2, two loadable segments (see Phases 2 and 3). |
 | The game running | No. The running game is used only as a black-box oracle (Project Nativ, GPL-2.0, never read or copied). |
 
@@ -57,13 +57,14 @@ with the reason. No further rounds unless a later phase needs one.
 Produce, for the 295 imports, what the game needs from each, so that later phases can be sized and ordered. The
 table itself is already read (the `sce` crate); what is left is naming and measuring.
 
-- Name the functions of the other 32 libraries (the NIDs are read; `SceGxm` is already named) from permissively
-  licensed public headers, recording every licence in `docs/SOURCES.md`.
+- Naming the functions is done: `docs/imports.md` names all 299 symbols (names from vitasdk/vita-headers, MIT; the
+  licence is in the file and in `docs/SOURCES.md`).
 - Mark each function as *used at boot*, *used in menus*, *used in play* or *never reached*, using traces of the
   running game as the oracle. Keep the traces local.
 - Record the argument conventions and the structures each function takes (from headers and from observation).
 
-**Exit:** `docs/imports.md` with one table per library and a usage column; a short list of the functions that decide
+**Exit:** `docs/imports.md` with one table per library and a usage column (the names are there; the usage column is
+not); a short list of the functions that decide
 the plan (threads, memory, file access, display, audio).
 
 ### Phase 2: decide how to execute the game's CPU code
@@ -75,7 +76,30 @@ patterns) with a minority of ARM-state code (about 1,000 `stmdb sp!` words, some
 heuristic count, not a disassembly; the exact architecture revision is not stated by the header (it has no section
 headers). Apple Silicon cores do not execute 32-bit ARM *(assumption, from Apple's documentation: confirm on the
 target machine)*, so something has to run it. This is the largest open decision and it shapes everything after it.
-The runtime must therefore handle both instruction sets and interworking between them.
+**What the instruction survey says** (measured 2026-12-05 by walking every function the unwind index lists; Thumb 16-
+and 32-bit instructions are told apart by their first halfword, and literal pools inside a function are walked as if
+they were code, so counts are approximate):
+
+- **All of the game's own code is Thumb-2.** The 292 ARM-state functions are exactly the import stubs (see Phase 3):
+  295 stubs of 16 bytes, 4,720 bytes in total. The other 16,592 functions are Thumb, 1,025,181 instructions of which 47%
+  are 32-bit. A CPU for this game needs Thumb-2 plus the VFP and NEON below; ARM state is needed only if the stubs are
+  executed, and the plan replaces them anyway.
+- `movw`/`movt` (ARMv6T2 and later): 40,845 and 34,438. No hardware divide instruction (`sdiv`/`udiv`) was found; the
+  kernel library exports `__sce_aeabi_idiv0` and `__sce_aeabi_ldiv0`, the divide-by-zero handlers, so division is in
+  software.
+- **VFP: 86,164 instructions (8% of the total).** 34,214 loads and stores, 30,578 data-processing and 20,473 register
+  transfers, all single precision; double precision is rare (899 in all, 157 of them data-processing, 60 of those on
+  registers d16 to d31, which means the 32-register VFP bank is used).
+- **NEON: about 1,118 instructions** (0.1%), an approximate count of the Advanced SIMD data-processing and
+  structure load/store encodings.
+- Barriers and exclusive load/store were searched for with simple patterns and almost nothing was found (4 exclusive
+  accesses); this is not a reliable count and the synchronisation primitives probably live in the imported
+  libraries, not in the game.
+- The architecture revision itself is not stated by the file; the instruction mix is what an ARMv7-A core with VFPv3
+  and NEON executes. An earlier pass of this survey undercounted VFP at 34,883 because its pattern missed the
+  data-processing encodings; the figures above replace it.
+
+The runtime must therefore handle Thumb-2 with VFP and a little NEON; ARM state only for the stubs.
 
 | Option | For | Against |
 |---|---|---|
@@ -110,10 +134,14 @@ reason, and a spike that runs one real function of the game and checks its resul
 - **Function list.** The ARM unwind index (135,080 bytes, 16,885 entries of 8 bytes) is a sorted list of function
   starts, read by the `sce` crate: **16,884 functions and an end marker** (the module information block). 16,592
   functions start in Thumb state (98%) and 292 in ARM state, which is the measured answer to "which instruction set":
-  the runtime has to run both, but almost everything is Thumb-2. 11,651 of the Thumb starts begin with
+  the runtime has to run both, but almost everything is Thumb-2 (the 292 ARM ones are the import stubs, below). 11,651 of the Thumb starts begin with
   `push {.., lr}`; none of the 292 ARM ones begin with `stmdb sp!`. The median function spans 84 bytes and the longest
   97,292 (a span includes any data between functions). The start routine is in the list and is marked as not
   unwindable, which agrees with the export table.
+- **Import stubs.** The 295 imported functions each have a 16-byte stub in the code segment, contiguous from
+  `0x812de8f0` to `0x812dfb5f` and in ARM state. All 295 hold the same four words: `mvn r0, #0`, `bx lr`, a no-op and a
+  zero, so an unlinked import returns -1. The loader replaces each stub with a trap into our system layer. Three
+  stubs (all `SceNet`) are not listed in the unwind index.
 - Provide the entry point call and the thread-local storage the C runtime expects *(assumption)*.
 
 **Exit:** the executable's two segments are mapped at their fixed addresses, the import stubs are bound to our
