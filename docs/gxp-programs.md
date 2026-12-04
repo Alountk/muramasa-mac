@@ -338,8 +338,8 @@ For `81426e94` draws 7, 12 and 604 have a vertex alpha below 1: alpha-over with 
 gives 16 to 19. Here the alpha is the vertex alpha with no texture factor.
 
 - **Limits.** For `8142710c` the 112 draws seen all have vertex alpha 1, so replace and alpha-over are the same; the
-  claim is only that its output carries no alpha blend instruction, as for `81427a98`. "The texture is unused" rests on
-  the missing `_Tex` parameter and on draw 550, not on a decoding of the instructions. Draws 4, 9, 14 and 306 changed no
+  V1 word is absent, as for `81427a98`. Whether its output carries an alpha-blend instruction is not established,
+  because the instruction words are not decoded. "The texture is unused" rests on the missing `_Tex` parameter and on draw 550, not on a decoding of the instructions. Draws 4, 9, 14 and 306 changed no
   pixel inside the quad and say nothing. Scratch evaluator only, no bench test.
 
 ## Fifteenth round: the colour-only program `81425fac`
