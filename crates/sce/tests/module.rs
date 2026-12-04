@@ -430,4 +430,10 @@ fn rejects_a_malformed_unwind_index() {
         seg[end_field..end_field + 4].copy_from_slice(&(top + 8).to_le_bytes());
     });
     assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
+    // A huge declared index that starts inside the image is refused before any space is reserved for it.
+    let bytes = elf(&libs(), 0, |seg| {
+        seg[0x40 + 0x4c..0x40 + 0x50].copy_from_slice(&0x1000u32.to_le_bytes());
+        seg[end_field..end_field + 4].copy_from_slice(&0xffff_fff8u32.to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
 }

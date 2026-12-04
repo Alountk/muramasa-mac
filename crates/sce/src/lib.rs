@@ -79,9 +79,10 @@ pub enum Unwind {
     Table(u32),
 }
 
-/// One function the unwind index lists. The index is sorted by address, so the next entry's address is this
-/// function's end. The last entry of the measured executable is not a function but an end marker (the address of
-/// the module information block).
+/// One entry of the unwind index. The index is sorted by address, so the next entry's address bounds the code this
+/// entry covers; it is not necessarily the function's end, because the ARM ABI only requires entries for functions
+/// that can unwind (a leaf function without one can sit between two entries). The last entry of the measured
+/// executable is not a function but an end marker (the address of the module information block).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnwindEntry {
     /// Guest address of the first instruction, without the Thumb bit.
@@ -265,9 +266,13 @@ impl<'a> Module<'a> {
         if range.end < range.start || !(range.end - range.start).is_multiple_of(UNWIND_ENTRY_SIZE) {
             return Err(Error::BadUnwindTable);
         }
+        // The whole index must lie in the image before anything is reserved for it: the range comes from the file.
+        let len = (range.end - range.start) as usize;
+        self.read(base.wrapping_add(range.start), len)
+            .ok_or(Error::OutOfImage)?;
         // Offsets are 31-bit and relative to the word that holds them.
         let prel31 = |at: u32, word: u32| at.wrapping_add((((word << 1) as i32) >> 1) as u32);
-        let mut out = Vec::with_capacity(((range.end - range.start) / UNWIND_ENTRY_SIZE) as usize);
+        let mut out = Vec::with_capacity(len / UNWIND_ENTRY_SIZE as usize);
         let mut at = range.start;
         while at < range.end {
             let e = base.wrapping_add(at);
