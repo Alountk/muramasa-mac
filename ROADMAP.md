@@ -80,7 +80,7 @@ target machine)*, so something has to run it. This is the largest open decision 
 and 32-bit instructions are told apart by their first halfword, and literal pools inside a function are walked as if
 they were code, so counts are approximate):
 
-- **All the code of the main executable is Thumb-2** (`eboot.bin.elf` only; the game's other modules, libface, libsmart and libult, are not surveyed yet). The 292 ARM-state functions are exactly the import stubs (see Phase 3):
+- **All the code of the main executable is Thumb-2** (`eboot.bin.elf`; the five other modules are in the next list). The 292 ARM-state functions are exactly the import stubs (see Phase 3):
   295 stubs of 16 bytes, 4,720 bytes in total. The other 16,592 functions are Thumb, 1,025,181 instructions of which 47%
   are 32-bit. A CPU for this game needs Thumb-2 plus the VFP and NEON below; ARM state is needed only if the stubs are
   executed, and the plan replaces them anyway.
@@ -99,7 +99,23 @@ they were code, so counts are approximate):
   and NEON executes. An earlier pass of this survey undercounted VFP at 34,883 because its pattern missed the
   data-processing encodings; the figures above replace it.
 
-The runtime must therefore handle, for the main executable, Thumb-2 with VFP and a little NEON, and ARM state only for the stubs; the other modules still have to be measured the same way.
+**The five other modules** the game loads (`app0_patched/sce_module/*.suprx.elf`, same method, same caveats):
+
+| Module | Functions | Thumb / ARM | Thumb instructions | movw | VFP single / double | NEON |
+|---|---|---|---|---|---|---|
+| libc (`SceLibc`) | 1,524 | 1,467 / 57 | 79,556 | 3,401 | 2,673 / 3,912 | 358 |
+| libsmart (`SceSmart`) | 1,458 | 1,386 / 72 | 213,580 | 6,459 | 30,012 / 1,518 | 697 |
+| libfios2 (`SceLibFios2`) | 587 | 518 / 69 | 40,166 | 3,164 | 3 / 326 | 0 |
+| libface (`SceFace`) | 442 | 417 / 25 | 26,557 | 546 | 4,764 / 150 | 445 |
+| libult (`SceUlt`) | 177 | 151 / 26 | 21,983 | 2,342 | 0 / 0 | 0 |
+
+Same picture: Thumb-2 with VFP and some NEON, no hardware divide in the Thumb code (the ARM-state routines were not
+scanned for it), and an ARM-state minority (the modules' own stubs
+and small routines; not examined). Two differences matter: libc uses double precision heavily (3,912 instructions),
+and libsmart carries most of the floating point and about 213,000 Thumb instructions, 2.7 times libc's 79,556.
+
+The runtime must therefore handle Thumb-2 with VFP (single and double) and some NEON, and ARM state for the stubs
+and the small ARM routines of the modules.
 
 | Option | For | Against |
 |---|---|---|
@@ -119,7 +135,13 @@ reason, and a spike that runs one real function of the game and checks its resul
 - What the header shows (measured 2026-12-05): two loadable segments, code at guest address `0x81000000`
   (0x3f19b8 bytes, read and execute) and data at `0x813f2000` (0x389cc bytes in the file, 0x5cc68 in memory, so about
   148 KB of zeroed data), and a third segment of an SCE-specific type (`0x6fffff01`, 0x203d bytes).
-- **No relocations.** The ELF has no relocation segment and no section headers, and it is loaded at a fixed address:
+- **The five modules do have relocations.** libc, libface, libsmart, libult and libfios2 are position-independent:
+  their segments start at address 0, and each has two segments of type `0x60000000` (relocation data; sizes
+  divisible by 12, which suggests 12-byte records, for example libc 8,787 + 55 records, libsmart 10,909 + 84). Their
+  entry point and module information work as in the executable, so the `sce` crate already reads their imports (for
+  example libsmart imports 30 `SceLibc` functions, 24 `SceLibm`, 10 `SceLibstdcxx` and 8 `SceLibKernel`; libc imports
+  from `SceFios2` and the kernel libraries). The record format is not decoded; the loader for these modules needs it.
+- **No relocations in the executable.** The ELF has no relocation segment and no section headers, and it is loaded at a fixed address:
   the import entries and 856 words of the data segment are absolute addresses into the two segments, and the running
   game passes shader-program addresses such as `0x81428734` (inside the code segment) to the graphics API unchanged.
   The loader maps the segments where they say and does not patch addresses.
