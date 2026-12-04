@@ -109,9 +109,10 @@ they were code, so counts are approximate):
 | libface (`SceFace`) | 442 | 417 / 25 | 26,557 | 546 | 4,764 / 150 | 445 |
 | libult (`SceUlt`) | 177 | 151 / 26 | 21,983 | 2,342 | 0 / 0 | 0 |
 
-Same picture: Thumb-2 with VFP and some NEON, no hardware divide, and an ARM-state minority (the modules' own stubs
+Same picture: Thumb-2 with VFP and some NEON, no hardware divide in the Thumb code (the ARM-state routines were not
+scanned for it), and an ARM-state minority (the modules' own stubs
 and small routines; not examined). Two differences matter: libc uses double precision heavily (3,912 instructions),
-and libsmart carries most of the floating point and about 213,000 Thumb instructions, five times the whole of libc.
+and libsmart carries most of the floating point and about 213,000 Thumb instructions, 2.7 times libc's 79,556.
 
 The runtime must therefore handle Thumb-2 with VFP (single and double) and some NEON, and ARM state for the stubs
 and the small ARM routines of the modules.
