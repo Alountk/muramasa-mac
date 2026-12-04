@@ -209,10 +209,42 @@ Counts below are `sceGxmSetFragmentProgram` calls, so binds, not drawn pixels.
   not drawn; round nine's "never drawn" still stands for the frames it recorded, which these binds do not contradict.
 - Eight more programs were bound (374, 366, 305, 313, 220 and 227 bytes, and a second 374-byte one); they belong to
   other classes and are untouched. The 374-byte program `814277a8` is the most bound of all (224,032).
-- **Not verified:** the blend and output of V2 and V5. That needs per-draw reference output, and the frame capture
-  that gives it ends the game when taken during a fight (it works on the menu): the game then calls address 0
-  from `0x8125caf7`. Ruled out as the cause: the ~860 ms pause (menu captures pause as long and survive) and stale
-  render targets being written back (the trace shows only the three present targets). Cause unknown.
+- **Not verified at the time:** the blend and output of V2 and V5, which needed per-draw reference output. The frame
+  capture that gives it ended the game when taken during a fight (the game called address 0 from `0x8125caf7`).
+  Ruled out as the cause: the ~860 ms pause (menu captures pause as long and survive) and stale render targets
+  being written back (the trace shows only the three present targets). The eleventh round has V2 and what fixed
+  the capture.
+
+## Eleventh round: V2 subtracts (per-draw output from a fight)
+
+The capture tool was fixed (it compared all guest memory before every draw, which held the render thread far behind the
+game during a fight; it now reads only pages written since the last draw, and a thread writes the file), so a fight can be
+captured: 6 frames, 2,858 draws. That capture holds 15 draws of V2 (`814269c4`) and none of V5. Five of them (draws 512, 991, 1591, 2281 and 2768) have vertex colour (0.416, 0.420, 0.373, 0.784) over a texture that is
+zero there and change nothing, so they do not discriminate. The other ten (515, 581, 994, 1060, 1682, 1748, 2321, 2387,
+2771 and 2837) are two rotated sprites, a left and a right strip, with vertex colour (0.502, 0.753, 1, 0.502) over a
+512x256 BC3 texture; each changes 920 or 924 pixels.
+
+The shader output is again `texture x vertex colour` with `alpha = texture.a x colour.a`. The target takes it by
+**subtraction**: `target = max(0, dst - source.rgb x source.a)`. On a white opaque texel the background (108, 81, 156)
+becomes (44, 0, 28), which is minus (64, 96, 128) = (255, 255, 255) x colour x 0.502. Over the sprite's 2,090 pixels:
+
+| Model | Mean error (of 255) |
+|---|---|
+| `dst - source.rgb x source.a` (subtract) | 1.11 |
+| alpha blend (`source x a + dst x (1 - a)`) | 55.97 |
+| `dst + source.rgb x source.a` (add) | 74.09 |
+
+88% of those pixels land within 3 and 74% of the ones the draw changed; the rest is the edge of a rotated quad sampled
+without the GPU's coverage rules. The same figures hold for the other draws I ran (581, 994, 1060, 2321 and 2837). Pinned by
+`v2_draw_subtracts_its_source_weighted_by_alpha`, which fails (mean error 18.6) if the shader ignores the colour.
+
+- **Reading:** axis B follows the blend, now with three values observed: V0 adds, V1 alpha-blends, V2 subtracts. The
+  fragment output is shared. As in round nine, the data cannot say whether the blend is baked into the variant or held
+  elsewhere.
+- **The vertex program moves this sprite.** Its second uniform row, words 4 and 5, is a translation in clip space:
+  (-0.221675, 0) reproduces where the sprite lands (the changed pixels sit at x offset -0.2214). The menu draws had
+  zero there. Observed on this sprite only; the rest of the vertex program is not translated.
+- **Still unobserved:** V3, V4 and V5 (V5 was bound 3 times in the fight of round ten but is not in this capture).
 
 ## Not yet known
 
