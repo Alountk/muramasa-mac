@@ -8,7 +8,9 @@
 //! - `1f3772c0_512x512.rgba` and `draw5.ppm`: the texture and the target after draw 5 (a glow sprite added over
 //!   the background, with vertex colour (0.792157, 1, 1, 1));
 //! - `draw6.ppm` (target after draw 6, same texture) and `1f3b7300_1024x1024.rgba` with `draw166.ppm` and
-//!   `draw167.ppm` (targets before and after draw 167): see the blend tests at the end.
+//!   `draw167.ppm` (targets before and after draw 167): see the blend tests at the end;
+//! - `1e484140_512x256.rgba` with `draw514.ppm` and `draw515.ppm` (targets before and after draw 515 of the fight
+//!   capture, a V2 sprite): the last test.
 //!
 //! Without the folder, or without a GPU adapter, the test reports that and passes.
 //!
@@ -361,5 +363,111 @@ fn v1_draw_alpha_blends_and_v0_draw_adds_weighted_by_alpha() {
     assert!(
         v0_over > 20.0 * v0_add.max(0.05),
         "blend mode must matter for V0: add {v0_add}, over {v0_over}"
+    );
+}
+
+/// A textured parallelogram, for a sprite the game draws rotated: positions `p1`, `p2`, `p4` (the corners next to
+/// `p1`) with their texel coordinates, and the translation the vertex program adds in clip space (second uniform
+/// row, words 4 and 5).
+struct Rhombus {
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p4: (f32, f32),
+    uv1: (f32, f32),
+    uv2: (f32, f32),
+    uv4: (f32, f32),
+    shift: (f32, f32),
+}
+
+/// `blend_error` for a `Rhombus`: the texel coordinates come from the affine map fitted to its three corners, and a
+/// pixel counts when it lies inside the parallelogram.
+fn blend_error_rhombus(
+    sprite: &Image,
+    q: &Rhombus,
+    prev: &[u8],
+    cur: &[u8],
+    w: usize,
+    blend: fn([f32; 3], [f32; 4]) -> [f32; 3],
+) -> f32 {
+    let (ax, ay) = (q.p2.0 - q.p1.0, q.p2.1 - q.p1.1);
+    let (bx, by) = (q.p4.0 - q.p1.0, q.p4.1 - q.p1.1);
+    let det = ax * by - ay * bx;
+    let (mut total, mut n) = (0.0f32, 0usize);
+    for py in 0..544usize {
+        for pxl in 0..VIEW_W {
+            let ndc_x = (pxl as f32 + 0.5 - 480.0) / 480.0 - q.shift.0;
+            let ndc_y = (272.0 - (py as f32 + 0.5)) / 272.0 - q.shift.1;
+            let (x, y) = (ndc_x / 0.00246305, ndc_y / -0.00434783);
+            let (dx, dy) = (x - q.p1.0, y - q.p1.1);
+            let (s2, s4) = ((dx * by - dy * bx) / det, (ax * dy - ay * dx) / det);
+            if !(-0.001..=1.001).contains(&s2) || !(-0.001..=1.001).contains(&s4) {
+                continue;
+            }
+            let u = q.uv1.0 + s2 * (q.uv2.0 - q.uv1.0) + s4 * (q.uv4.0 - q.uv1.0);
+            let v = q.uv1.1 + s2 * (q.uv2.1 - q.uv1.1) + s4 * (q.uv4.1 - q.uv1.1);
+            let o = (py * w + pxl) * 3;
+            let p = [prev[o] as f32, prev[o + 1] as f32, prev[o + 2] as f32];
+            let e = blend(p, bilinear4(sprite, u, v));
+            total += (0..3)
+                .map(|i| (e[i] - cur[o + i] as f32).abs())
+                .fold(0.0, f32::max);
+            n += 1;
+        }
+    }
+    assert!(n > 200, "the rhombus should cover some pixels, covered {n}");
+    total / n as f32
+}
+
+fn subtract_weighted(p: [f32; 3], s: [f32; 4]) -> [f32; 3] {
+    let a = s[3] / 255.0;
+    [
+        (p[0] - s[0] * a).max(0.0),
+        (p[1] - s[1] * a).max(0.0),
+        (p[2] - s[2] * a).max(0.0),
+    ]
+}
+
+/// Draw 515 of the fight capture uses fragment program `814269c4` (variant V2 of instruction 5) with vertex colour
+/// (0.501961, 0.752941, 1, 0.501961) over a 512x256 BC3 texture. The shader output is the same `texture x colour` as
+/// for V0 and V1, and the target takes it by subtracting `source.rgb x source.a` (floored at 0): on a white opaque
+/// texel the background (108, 81, 156) becomes (44, 0, 28), which is minus (64, 96, 128). Adding or alpha blending
+/// the same source fits far worse.
+#[test]
+fn v2_draw_subtracts_its_source_weighted_by_alpha() {
+    let dir = ref_dir();
+    let read = |n: &str| std::fs::read(dir.join(n));
+    let (Ok(tex), Ok(prev), Ok(cur)) = (
+        read("1e484140_512x256.rgba"),
+        read("draw514.ppm"),
+        read("draw515.ppm"),
+    ) else {
+        eprintln!("no reference data in {}: skipping", dir.display());
+        return;
+    };
+    let Some(bench) = bench() else { return };
+    let sprite = bench
+        .render(
+            "fn shade(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color * vec4<f32>(0.501961, 0.752941, 1.0, 0.501961); }",
+            &Image::new(512, 256, tex),
+        )
+        .unwrap();
+    let (w, _, prev) = read_ppm(&prev);
+    let (_, _, cur) = read_ppm(&cur);
+    let q = Rhombus {
+        p1: (-182.25, -193.5),
+        p2: (-155.0, -166.25),
+        p4: (-155.0, -220.5),
+        uv1: (325.0, 0.0),
+        uv2: (325.0, 22.0),
+        uv4: (347.0, 0.0),
+        shift: (-0.221675, 0.0),
+    };
+    let sub = blend_error_rhombus(&sprite, &q, prev, cur, w, subtract_weighted);
+    let add = blend_error_rhombus(&sprite, &q, prev, cur, w, add_weighted);
+    let alpha = blend_error_rhombus(&sprite, &q, prev, cur, w, over);
+    assert!(sub < 2.0, "V2 draw should subtract, mean error {sub}");
+    assert!(
+        add > 10.0 * sub.max(0.1) && alpha > 10.0 * sub.max(0.1),
+        "blend mode must matter for V2: subtract {sub}, add {add}, alpha {alpha}"
     );
 }
