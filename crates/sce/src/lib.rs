@@ -12,6 +12,8 @@ use std::ops::Range;
 
 /// Size in bytes of one import-table entry (every entry measured declares it).
 pub const IMPORT_ENTRY_SIZE: u32 = 0x34;
+/// Size in bytes of one export-table entry (the low half of its first word).
+pub const EXPORT_ENTRY_SIZE: u32 = 0x20;
 /// Bytes of the module information block kept as raw words (0x70, the part read so far).
 pub const INFO_WORDS: usize = 28;
 
@@ -27,6 +29,8 @@ pub enum Error {
     BadEntry,
     /// The import range is not a whole number of entries, or an entry declares another size.
     BadImportTable,
+    /// The export range is not a whole number of entries, or an entry declares another size.
+    BadExportTable,
 }
 
 /// One loadable segment: guest address, bytes present in the file, and size in memory (the rest is zero).
@@ -60,6 +64,18 @@ pub struct ModuleInfo {
     pub words: [u32; INFO_WORDS],
 }
 
+/// One entry of the export table (`0x20` bytes): the module exports a few symbols, each a NID and an address.
+/// In the measured executable there is one entry with two symbols: the module's start routine (an odd address, so
+/// Thumb state) and the module information block itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Export {
+    /// The entry's eight words, little-endian. Word 2 is the number of symbols (it matches the tables in every
+    /// sample); word 1 (`0x00018000` in the executable) is not decoded.
+    pub words: [u32; 8],
+    /// NIDs and addresses of the symbols, same order. An odd address means Thumb state.
+    pub symbols: Vec<(u32, u32)>,
+}
+
 /// A library the module imports from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Library {
@@ -77,6 +93,7 @@ pub struct Library {
 pub struct Module<'a> {
     pub segments: Vec<Segment<'a>>,
     pub info: ModuleInfo,
+    pub exports: Vec<Export>,
     pub libraries: Vec<Library>,
 }
 
@@ -136,6 +153,7 @@ impl<'a> Module<'a> {
                 extab: 0..0,
                 words: [0; INFO_WORDS],
             },
+            exports: Vec::new(),
             libraries: Vec::new(),
         };
         let segment = module
@@ -149,6 +167,7 @@ impl<'a> Module<'a> {
         }
         let info_va = segment.vaddr.wrapping_add(offset as u32);
         module.info = module.read_info(info_va)?;
+        module.exports = module.read_exports()?;
         module.libraries = module.read_imports()?;
         Ok(module)
     }
@@ -202,6 +221,38 @@ impl<'a> Module<'a> {
             extab: w(0x54)..w(0x58),
             words,
         })
+    }
+
+    fn read_exports(&self) -> Result<Vec<Export>, Error> {
+        let range = &self.info.exports;
+        let base = self.segments[0].vaddr;
+        if range.end < range.start || !(range.end - range.start).is_multiple_of(EXPORT_ENTRY_SIZE) {
+            return Err(Error::BadExportTable);
+        }
+        let mut out = Vec::new();
+        let mut at = range.start;
+        while at < range.end {
+            let e = base.wrapping_add(at);
+            let mut words = [0u32; 8];
+            for (i, w) in words.iter_mut().enumerate() {
+                *w = self.word(e.wrapping_add(4 * i as u32))?;
+            }
+            if words[0] & 0xffff != EXPORT_ENTRY_SIZE {
+                return Err(Error::BadExportTable);
+            }
+            let (nids, entries) = (words[6], words[7]);
+            let symbols = (0..words[2])
+                .map(|i| {
+                    Ok((
+                        self.word(nids.wrapping_add(4 * i))?,
+                        self.word(entries.wrapping_add(4 * i))?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            out.push(Export { words, symbols });
+            at += EXPORT_ENTRY_SIZE;
+        }
+        Ok(out)
     }
 
     fn read_imports(&self) -> Result<Vec<Library>, Error> {

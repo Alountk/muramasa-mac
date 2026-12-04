@@ -1,5 +1,5 @@
 //! Public-interface tests with synthetic executables shaped like the measured one.
-use sce::{Error, Module, IMPORT_ENTRY_SIZE};
+use sce::{Error, Module, EXPORT_ENTRY_SIZE, IMPORT_ENTRY_SIZE};
 
 const BASE0: u32 = 0x8100_0000;
 const BASE1: u32 = 0x8140_0000;
@@ -65,6 +65,14 @@ fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8>
         assert_eq!(e.len() as u32, IMPORT_ENTRY_SIZE);
         entries.push(e);
     }
+    // One export entry with two symbols, then the import entries.
+    let enids = push(&mut seg0, &words(&[0x935c_d196, 0x6c22_24ba])) + BASE0;
+    let eents = push(&mut seg0, &words(&[0x8100_2001, BASE0 + info_at])) + BASE0;
+    let ent_top = push(
+        &mut seg0,
+        &words(&[EXPORT_ENTRY_SIZE, 0x1_8000, 2, 0, 0, 0, enids, eents]),
+    );
+    let ent_end = seg0.len() as u32;
     let stub_top = seg0.len() as u32;
     for e in &entries {
         push(&mut seg0, e);
@@ -72,8 +80,8 @@ fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8>
     let stub_end = seg0.len() as u32;
     info[4..4 + 11].copy_from_slice(b"Test_Module");
     for (off, v) in [
-        (0x24, 0x10),
-        (0x28, 0x10),
+        (0x24, ent_top),
+        (0x28, ent_end),
         (0x2c, stub_top),
         (0x30, stub_end),
         (0x34, 0x1062_02c9),
@@ -157,6 +165,12 @@ fn parses_the_module_information_and_the_libraries() {
     assert_eq!((m.info.start, m.info.stop), (0x2000, 0xffff_ffff));
     assert_eq!(m.info.exidx, 0x300..0x340);
     assert_eq!(m.info.extab, 0x340..0x380);
+    assert_eq!(m.exports.len(), 1);
+    assert_eq!(m.exports[0].words[2], 2);
+    assert_eq!(
+        m.exports[0].symbols,
+        vec![(0x935c_d196, 0x8100_2001), (0x6c22_24ba, BASE0 + 0x40)]
+    );
     assert_eq!(m.segments.len(), 2);
     assert_eq!(m.segments[0].vaddr, BASE0);
     assert_eq!(
@@ -302,5 +316,27 @@ fn rejects_an_import_entry_whose_undecoded_tail_is_missing() {
     // One library without variables: the last 16 bytes of its 0x34-byte entry are fields nothing here decodes.
     let one = libs();
     let bytes = elf(&one[..1], 0, |seg| seg.truncate(seg.len() - 16));
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
+}
+
+#[test]
+fn rejects_a_malformed_export_table() {
+    // The export range ends 4 bytes into the next entry.
+    let bytes = elf(&libs(), 0, |seg| {
+        let end = u32::from_le_bytes(seg[0x40 + 0x28..0x40 + 0x2c].try_into().unwrap()) + 4;
+        seg[0x40 + 0x28..0x40 + 0x2c].copy_from_slice(&end.to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadExportTable);
+    // The entry declares another size.
+    let bytes = elf(&libs(), 0, |seg| {
+        let top = u32::from_le_bytes(seg[0x40 + 0x24..0x40 + 0x28].try_into().unwrap()) as usize;
+        seg[top..top + 2].copy_from_slice(&0x1cu16.to_le_bytes());
+    });
+    assert_eq!(Module::parse(&bytes).unwrap_err(), Error::BadExportTable);
+    // The symbol count runs past the tables.
+    let bytes = elf(&libs(), 0, |seg| {
+        let top = u32::from_le_bytes(seg[0x40 + 0x24..0x40 + 0x28].try_into().unwrap()) as usize;
+        seg[top + 8..top + 12].copy_from_slice(&0x10_0000u32.to_le_bytes());
+    });
     assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
 }
