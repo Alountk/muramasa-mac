@@ -598,3 +598,56 @@ fn v5_draw_subtracts_its_source_without_weighting_by_alpha() {
         "alpha weighting must matter for V5: unweighted {unweighted}, weighted {weighted}, add {add}, alpha {alpha}"
     );
 }
+
+/// Draw 526 of a capture of the Load Game screen (frame 1410) is the first draw of a scene that composes onto the main
+/// target. It uses vertex program `81428600` (305 bytes: positions arrive in clip space and are not transformed, the
+/// texture coordinates are normalised) with fragment program `814283a8` (variant V2, last word `81a00c21_60050000`) and
+/// samples the previous scene's target (`0x22c00000`, 1024 x 1024) over a 960 x 96 band at rows 47 to 143, one texel per
+/// pixel. The colour is white and opaque, so the colour alpha cannot weigh anything here. The target loses exactly
+/// `texture.rgb x colour.rgb`: the alpha stored in that texture, 0.035 in the middle of the band, does not weigh it.
+/// Draw 515 above, a V2 draw of another program over a BC3 texture, is weighted by the texture alpha (colour alpha
+/// alone misses by 35/255 there). Either `814283a8` ignores the texture alpha, or this texture's alpha is not what the
+/// sampler returned (it is a render target read back through guest memory); one draw cannot tell which.
+#[test]
+fn v2_draw_of_the_load_game_band_subtracts_without_weighting_by_texture_alpha() {
+    let dir = ref_dir();
+    let read = |n: &str| std::fs::read(dir.join(n));
+    let (Ok(tex), Ok(prev), Ok(cur)) = (
+        read("22c00000_1024x1024.rgba"),
+        read("draw482_load.ppm"),
+        read("draw526_load.ppm"),
+    ) else {
+        eprintln!("no reference data in {}: skipping", dir.display());
+        return;
+    };
+    let Some(bench) = bench() else { return };
+    let sprite = bench
+        .render(IDENTITY, &Image::new(1024, 1024, tex))
+        .unwrap();
+    let (w, _, prev) = read_ppm(&prev);
+    let (_, _, cur) = read_ppm(&cur);
+    // vertices 0, 1 and 3 of the fan: clip (-1, 0.827206), (1, 0.827206), (-1, 0.474265); texels (0, 47), (960, 47), (0, 143)
+    let q = Rhombus {
+        p1: (-1.0, 0.827206),
+        p2: (1.0, 0.827206),
+        p4: (-1.0, 0.474265),
+        uv1: (0.0, 47.0),
+        uv2: (960.0, 47.0),
+        uv4: (0.0, 143.0),
+        shift: (0.0, 0.0),
+        scale: (1.0, 1.0),
+        w: 1.0,
+    };
+    let unweighted = blend_error_rhombus(&sprite, &q, prev, cur, w, subtract_unweighted);
+    let weighted = blend_error_rhombus(&sprite, &q, prev, cur, w, subtract_weighted);
+    let add = blend_error_rhombus(&sprite, &q, prev, cur, w, add_weighted);
+    let alpha = blend_error_rhombus(&sprite, &q, prev, cur, w, over);
+    assert!(
+        unweighted < 1.0,
+        "the band should subtract the texture without alpha, mean error {unweighted}"
+    );
+    assert!(
+        weighted > 10.0 * unweighted.max(0.1) && add > 10.0 * unweighted.max(0.1) && alpha > 10.0 * unweighted.max(0.1),
+        "texture alpha must not weigh the subtraction: unweighted {unweighted}, weighted {weighted}, add {add}, alpha {alpha}"
+    );
+}
