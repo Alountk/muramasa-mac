@@ -186,6 +186,34 @@ Pinned by `v1_draw_alpha_blends_and_v0_draw_adds_weighted_by_alpha`, which fails
   nothing, so they do not discriminate; V3, V4 and V5 were never drawn. Untested.
 - Draws 71, 205 and 209 use another vertex program (rotated quads, per-vertex colour sets) and were left out.
 
+## Tenth round: which programs a fight binds (V0, V1, V2 and V5; not V3 or V4)
+
+The menu frames only ever bound V0, V1 and V2 (the last with vertex alpha 0). A fight was played and observed two ways,
+neither of which captures draws: the log of `sceGxm` calls from frame 4200 to 8100 (65 s of play, 2.4 million draw
+calls) and one guest-memory dump at frame 6000, which gives each program object's word 0 (its GXP address).
+Counts below are `sceGxmSetFragmentProgram` calls, so binds, not drawn pixels.
+
+| Program | Binds | Size | Instr. | Instruction 5 |
+|---|---|---|---|---|
+| `81429174` | 104,245 | 297 | 6 | V1 |
+| `81426648` | 62,718 | 297 | 6 | V1 |
+| `814263f0` | 24,004 | 297 | 6 | V0 |
+| `814269c4` | 11,754 | 297 | 6 | V2 |
+| `81425a34` | 396 | 297 | 6 | V1 |
+| `81426af0` | 3 | 297 | 6 | V5 |
+
+- All six have axis A = A0 (`40c00dbc_af998206`), which matches the texture-format correlation (BC3).
+- V2 is bound often in a fight (11,754 binds), but a bind says nothing about the vertex alpha of a draw: the only V2
+  draws seen so far (round nine) had alpha 0, and whether a fight draws V2 with non-zero alpha is still unobserved.
+  V5 is bound rarely (3 times) and V3 and V4 not at all in the fight. A bind is not a draw, so V5 counts as bound,
+  not drawn; round nine's "never drawn" still stands for the frames it recorded, which these binds do not contradict.
+- Eight more programs were bound (374, 366, 305, 313, 220 and 227 bytes, and a second 374-byte one); they belong to
+  other classes and are untouched. The 374-byte program `814277a8` is the most bound of all (224,032).
+- **Not verified:** the blend and output of V2 and V5. That needs per-draw reference output, and the frame capture
+  that gives it ends the game when taken during a fight (it works on the menu): the game then calls address 0
+  from `0x8125caf7`. Ruled out as the cause: the ~860 ms pause (menu captures pause as long and survive) and stale
+  render targets being written back (the trace shows only the three present targets). Cause unknown.
+
 ## Not yet known
 
 - Where the code section starts inside each program, and the instruction size and encoding.
