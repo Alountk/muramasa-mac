@@ -366,13 +366,15 @@ impl Kernel {
         timeout: Option<u64>,
         memory: &mut Memory,
     ) -> Result<Res, Error> {
-        if let Some(status) = self.cur().joined.take() {
-            // The thread ended while this one waited (and may be gone already): this is the result.
+        if let Some(status) = self.cur().joined {
+            // The thread ended while this one waited (and may be gone already): this is the result. It is kept
+            // until the output is written, so a bad pointer can be retried.
             if stat != 0 {
                 memory
                     .write_u32(stat, status as u32)
                     .map_err(Error::Memory)?;
             }
+            self.cur().joined = None;
             return Ok(Res::Ret(0));
         }
         if self.take_timeout() {
@@ -494,6 +496,8 @@ impl Kernel {
         };
         let status = self.threads[i].exit_status;
         self.remove_thread(i);
+        // The host consumed the completion itself: the caller must not see it later as a guest join result.
+        self.cur().joined = None;
         status
     }
 }

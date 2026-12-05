@@ -473,3 +473,27 @@ fn a_call_that_returns_exactly_at_the_end_of_a_slice_still_returns_its_value() {
         .unwrap();
     assert_eq!(r, 7);
 }
+
+#[test]
+fn a_join_status_survives_a_bad_output_pointer_and_a_host_wait_leaves_none_behind() {
+    let mut h = Harness::new();
+    h.write_code(CODE, &[0x2003, 0x4b01, 0x4798, 0, 0, 0]);
+    h.system
+        .memory
+        .write_u32(CODE + 8, stub(SCE_KERNEL_EXIT_DELETE_THREAD))
+        .unwrap();
+    let t = h.spawn(CODE, 0xb0, &[]);
+    let bad = h.try_invoke(SCE_KERNEL_WAIT_THREAD_END, [t, 0xdead_0000, 0, 0]);
+    assert!(matches!(bad, Err(SystemError::Kernel(Error::Memory(_)))));
+    // The retry with a valid pointer still gets the status although the thread is gone.
+    h.cpu.r[15] = CODE;
+    assert_eq!(h.join(t), 3);
+    // A host-side run_thread leaves nothing for the next guest join to pick up.
+    h.write_code(CODE + 0x40, &[0x2009, 0x4770]);
+    h.system
+        .run_thread(&mut h.cpu, (CODE + 0x40) | 1, &[], 1000, |_, _| {})
+        .unwrap();
+    let dormant = h.invoke(SCE_KERNEL_CREATE_THREAD, [0, CODE | 1, 0xa0, 0x1000]);
+    let r = h.try_invoke(SCE_KERNEL_WAIT_THREAD_END, [dormant, 0, 0, 0]);
+    assert_eq!(r, Err(SystemError::Kernel(Error::Deadlock)));
+}
