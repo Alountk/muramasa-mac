@@ -167,9 +167,16 @@ pub(crate) fn texture_call(
         SCE_GXM_TEXTURE_SET_MIPMAP_COUNT,
         SCE_GXM_TEXTURE_SET_PALETTE,
     ];
-    if texture_calls.contains(&nid)
-        && (a0.checked_add(16).is_none() || stack.checked_add(8).is_none())
-    {
+    let init_calls = [
+        SCE_GXM_TEXTURE_INIT_LINEAR,
+        SCE_GXM_TEXTURE_INIT_SWIZZLED,
+        SCE_GXM_TEXTURE_INIT_SWIZZLED_ARBITRARY,
+        SCE_GXM_TEXTURE_INIT_CUBE,
+        SCE_GXM_TEXTURE_INIT_CUBE_ARBITRARY,
+    ];
+    // Only the initialisers read the two stack words.
+    let stack_wraps = init_calls.contains(&nid) && stack.checked_add(8).is_none();
+    if (texture_calls.contains(&nid) && a0.checked_add(16).is_none()) || stack_wraps {
         return Err(Error::BadArgument { nid });
     }
     match nid {

@@ -290,3 +290,17 @@ fn a_descriptor_that_straddles_the_end_of_memory_is_left_alone() {
     assert_eq!(r.memory.read_u32(edge).unwrap(), 0x1111_1111);
     assert_eq!(r.memory.read_u32(edge + 4).unwrap(), 0x2222_2222);
 }
+
+#[test]
+fn getters_do_not_care_about_the_stack_pointer() {
+    let mut r = Rig::new();
+    r.init(SCE_GXM_TEXTURE_INIT_LINEAR, DATA, A8B8G8R8, 8, 8, 1);
+    let mut cpu = Cpu::new(0);
+    cpu.r[0] = TEX;
+    cpu.r[13] = 0xffff_fff8;
+    cpu.r[14] = 0x8100_0101;
+    r.kernel
+        .call(SCE_GXM_TEXTURE_GET_WIDTH, &mut cpu, &mut r.memory)
+        .unwrap();
+    assert_eq!(cpu.r[0], 8);
+}
