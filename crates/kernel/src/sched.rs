@@ -18,6 +18,10 @@ pub const EXIT_SENTINEL: u32 = 0xffff_ffe0;
 pub const STEPS_PER_US: u64 = 200;
 /// Instructions a thread runs before an equal-priority thread gets its turn.
 pub const SLICE_STEPS: u64 = 20_000;
+/// A ready thread that was passed over this many times gets a turn whatever its priority. The console has four
+/// cores, so a low-priority thread that a spinning high-priority one waits for does run alongside it; with one
+/// emulated core a strict order would starve it forever.
+pub const STARVATION_SLICES: u32 = 25;
 /// The display refresh period used by the vertical-blank waits, in microseconds (60 Hz).
 pub const VBLANK_US: u64 = 16_667;
 
@@ -75,6 +79,8 @@ pub(crate) struct Thread {
     pub cond: Option<CondWait>,
     /// Set when the thread this one waited for ended (or was ended and deleted): the status to hand back.
     pub joined: Vec<(u32, i32)>,
+    /// How many times a scheduling decision passed over this thread while it was ready.
+    pub passed_over: u32,
     /// `sceKernelExitDeleteThread`: the record goes as soon as the thread has ended and been switched away from.
     pub delete_on_exit: bool,
 }
@@ -95,6 +101,7 @@ impl Thread {
             timed_out: false,
             cond: None,
             joined: Vec::new(),
+            passed_over: 0,
             delete_on_exit: false,
         }
     }
@@ -183,6 +190,18 @@ impl Kernel {
     /// The thread that should run next: the best priority, equals in turn after the current one, which goes last.
     fn pick(&self) -> Option<usize> {
         let n = self.threads.len();
+        let starved = (0..n)
+            .filter(|&i| self.threads[i].state == State::Ready)
+            .filter(|&i| self.threads[i].passed_over >= STARVATION_SLICES)
+            .max_by_key(|&i| {
+                (
+                    self.threads[i].passed_over,
+                    std::cmp::Reverse(self.threads[i].priority),
+                )
+            });
+        if starved.is_some() {
+            return starved;
+        }
         (1..=n)
             .map(|k| (self.current + k) % n)
             .filter(|&i| matches!(self.threads[i].state, State::Ready | State::Running))
@@ -197,6 +216,13 @@ impl Kernel {
         loop {
             self.wake_expired();
             if let Some(next) = self.pick() {
+                for (i, t) in self.threads.iter_mut().enumerate() {
+                    if i == next {
+                        t.passed_over = 0;
+                    } else if matches!(t.state, State::Ready | State::Running) {
+                        t.passed_over += 1;
+                    }
+                }
                 if next != self.current {
                     let out = self.current;
                     if self.threads[out].state == State::Running {

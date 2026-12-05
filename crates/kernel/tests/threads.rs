@@ -551,3 +551,15 @@ fn reaping_one_thread_keeps_the_retained_status_of_another() {
     h.cpu.r[15] = CODE;
     assert_eq!(h.join(t), 3);
 }
+
+#[test]
+fn a_thread_that_keeps_being_passed_over_still_gets_to_run() {
+    let mut h = Harness::new();
+    // A thread of higher priority that never blocks: `b .`.
+    h.write_code(CODE, &[0xe7fe]);
+    h.spawn(CODE, 0x50, &[]);
+    // Main (lower priority) only gets the CPU back through the starvation relief: its next call completes.
+    let before = h.invoke(SCE_KERNEL_GET_PROCESS_TIME_WIDE, [0; 4]);
+    let after = h.invoke(SCE_KERNEL_GET_PROCESS_TIME_WIDE, [0; 4]);
+    assert!(after >= before);
+}

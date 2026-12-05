@@ -12,6 +12,7 @@
 mod io;
 mod sched;
 mod sync;
+mod system;
 
 use cpu::Cpu;
 use loader::{Import, Loaded, Memory};
@@ -21,7 +22,8 @@ use std::collections::HashMap;
 use sync::{EventFlag, LwCond, MutexKind, MutexState};
 
 pub use io::Vfs;
-pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STEPS_PER_US, VBLANK_US};
+pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STARVATION_SLICES, STEPS_PER_US, VBLANK_US};
+pub use system::*;
 
 pub const SCE_KERNEL_ALLOC_MEM_BLOCK: u32 = 0xb9d5_ebde;
 pub const SCE_KERNEL_GET_MEM_BLOCK_BASE: u32 = 0xb8ef_5818;
@@ -375,7 +377,10 @@ impl Kernel {
                 memory.fill(a0, a1 as u8, a2).map_err(Error::Memory)?;
                 Res::Ret(a0)
             }
-            _ => return Err(Error::Unhandled { nid }),
+            _ => match self.system_call(nid, [a0, a1], memory)? {
+                Some(res) => res,
+                None => return Err(Error::Unhandled { nid }),
+            },
         };
         match res {
             Res::Ret(v) => cpu.r[0] = v,
