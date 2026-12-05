@@ -14,6 +14,7 @@ fn a_call_starts_outside_an_it_block_and_restores_the_callers_state() {
     let mut cpu = Cpu::new(0x8100_0800);
     // Paused after `it eq` with Z clear: the next instruction would be skipped.
     cpu.it = 0x08;
+    cpu.z = true; // the callee's movs clears Z; the caller's pending EQ slot needs it back
     cpu.r[0] = 99;
     cpu.r[14] = 0x1234_5679;
     let result = system

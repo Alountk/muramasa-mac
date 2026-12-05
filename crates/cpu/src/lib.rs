@@ -1395,7 +1395,7 @@ impl Cpu {
             (0, _) => 1,
             (1, _) => 8,
             (2, 2 | 4) => 16,
-            (3, 2 | 4) => 32,
+            (3, 4) => 32,
             _ => return Err(unimplemented),
         };
         if rn == 15 || first + regs > 32 {

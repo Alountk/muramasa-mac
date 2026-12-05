@@ -344,7 +344,7 @@ impl System {
     }
 
     /// Calls the function at `address` (Thumb bit included) with up to four arguments and runs until it returns,
-    /// for at most `max_steps` steps; `cpu` keeps its stack pointer. Returns `r0`. `on_event` sees every step.
+    /// for at most `max_steps` steps; `cpu` keeps its stack pointer; its pc, lr, Thumb state, IT state and flags are restored afterwards. Returns `r0`. `on_event` sees every step.
     pub fn call(
         &mut self,
         cpu: &mut Cpu,
@@ -353,7 +353,13 @@ impl System {
         max_steps: u64,
         mut on_event: impl FnMut(&Cpu, &Event),
     ) -> Result<u32, SystemError> {
-        let (saved_lr, saved_pc, saved_thumb, saved_it) = (cpu.r[14], cpu.r[15], cpu.thumb, cpu.it);
+        let saved = (
+            cpu.r[14],
+            cpu.r[15],
+            cpu.thumb,
+            cpu.it,
+            [cpu.n, cpu.z, cpu.c, cpu.v],
+        );
         cpu.it = 0; // the callee starts outside any IT block
         for (i, a) in args.iter().take(4).enumerate() {
             cpu.r[i] = *a;
@@ -371,7 +377,9 @@ impl System {
             steps += 1;
         }
         let result = cpu.r[0];
-        (cpu.r[14], cpu.r[15], cpu.thumb, cpu.it) = (saved_lr, saved_pc, saved_thumb, saved_it);
+        let (lr, pc, thumb, it, flags) = saved;
+        (cpu.r[14], cpu.r[15], cpu.thumb, cpu.it) = (lr, pc, thumb, it);
+        [cpu.n, cpu.z, cpu.c, cpu.v] = flags;
         Ok(result)
     }
 }

@@ -187,7 +187,11 @@ fn the_alignment_hint_is_checked_and_the_post_index_may_be_the_base() {
     let (_, _, r) = try_run([0xf921, 0x072f], prepare(BASE + 0x100));
     assert!(matches!(r, Err(Error::Unimplemented { .. })));
     run([0xf921, 0x0a2f], prepare(BASE + 0x110));
+    // Two registers have no :256 hint (it is reserved), four do.
+    let (_, _, r) = try_run([0xf921, 0x0a3f], prepare(BASE + 0x120));
+    assert!(matches!(r, Err(Error::Unimplemented { .. })));
+    run([0xf921, 0x023f], prepare(BASE + 0x120));
     // vld1.8 {d0}, [r1], r1: the write-back adds the original value to itself.
     let (c, _) = run([0xf921, 0x0701], prepare(BASE + 0x200));
-    assert_eq!(c.r[1], 2 * (BASE + 0x200));
+    assert_eq!(c.r[1], (BASE + 0x200).wrapping_mul(2));
 }
