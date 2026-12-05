@@ -257,19 +257,23 @@ fn unprivileged_and_hint_forms_stop_instead_of_guessing() {
     let mut m = machine(imm8(LDR, 1, 0, true, true, false, 4), BASE);
     m.cpu.r[1] = DATA;
     assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
-    // A byte load into pc is a preload hint, not a load.
-    let mut m = machine(imm12(LDRB, 1, 15, 0), BASE);
+    // A halfword load into pc is unpredictable, not a hint.
+    let mut m = machine(imm12(LDRH, 1, 15, 0), BASE);
     m.cpu.r[1] = DATA;
     assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
     assert_eq!(m.cpu.r[15], BASE);
 }
 
 #[test]
-fn a_preload_hint_is_refused_before_memory_is_touched() {
-    // Byte load into pc (the `pld` shape) with an unmapped base: Unimplemented, not an access fault.
+fn a_preload_hint_does_nothing_and_never_faults() {
+    // Byte load into pc (the `pld` shape) with an unmapped base: a no-op that only advances pc.
     let mut m = machine(imm12(LDRB, 1, 15, 0), BASE);
     m.cpu.r[1] = 0x4000_0000;
-    assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
+    let before = m.cpu.r;
+    m.step().unwrap();
+    assert_eq!(m.cpu.r[15], BASE + 4);
+    assert_eq!(m.cpu.r[..15], before[..15]);
+    // A store with Rt = pc stays refused.
     let mut m = machine(imm12(STR, 1, 15, 0), BASE);
     m.cpu.r[1] = 0x4000_0000;
     assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
