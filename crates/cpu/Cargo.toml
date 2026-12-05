@@ -1,0 +1,10 @@
+[package]
+name = "cpu"
+version = "0.0.1"
+description = "Interpreter for the game's ARM code (Thumb-2 first), see docs/decisions/0001-cpu-execution.md"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+loader = { path = "../loader" }
