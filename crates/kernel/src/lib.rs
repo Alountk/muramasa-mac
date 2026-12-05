@@ -377,7 +377,7 @@ impl Kernel {
                 memory.fill(a0, a1 as u8, a2).map_err(Error::Memory)?;
                 Res::Ret(a0)
             }
-            _ => match self.system_call(nid, [a0, a1], memory)? {
+            _ => match self.system_call(nid, [a0, a1, a2], memory)? {
                 Some(res) => res,
                 None => return Err(Error::Unhandled { nid }),
             },
