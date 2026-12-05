@@ -38,7 +38,7 @@ fn run(code: &[u16], setup: impl Fn(&mut Cpu)) -> Cpu {
     let mut c = Cpu::new(BASE);
     setup(&mut c);
     for _ in code {
-        c.step(&m).unwrap();
+        c.step(&mut m).unwrap();
     }
     c
 }
@@ -324,20 +324,20 @@ fn high_register_forms_and_branch_exchange() {
 fn what_is_not_implemented_stops_instead_of_guessing() {
     let mut m = Memory::new();
     m.map(BASE, 0x10).unwrap();
-    m.write_u16(BASE, 0x4801).unwrap(); // ldr r0, [pc, #4]: a load, not implemented yet
+    m.write_u16(BASE, 0xb200).unwrap(); // sxth r0, r0: not implemented yet
     let mut c = Cpu::new(BASE);
     assert_eq!(
-        c.step(&m),
+        c.step(&mut m),
         Err(Error::Unimplemented {
             pc: BASE,
-            opcode: 0x4801
+            opcode: 0xb200
         })
     );
     assert_eq!(c.r[15], BASE, "state is unchanged");
     // ARM state is not implemented either.
     c.thumb = false;
-    assert!(matches!(c.step(&m), Err(Error::Unimplemented { .. })));
+    assert!(matches!(c.step(&mut m), Err(Error::Unimplemented { .. })));
     // Fetching from unmapped memory is reported.
     let mut c = Cpu::new(0x1000);
-    assert!(matches!(c.step(&m), Err(Error::Fetch(_))));
+    assert!(matches!(c.step(&mut m), Err(Error::Fetch(_))));
 }

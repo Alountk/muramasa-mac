@@ -74,6 +74,14 @@ impl Memory {
         Ok(())
     }
 
+    pub fn read_u8(&self, va: u32) -> Result<u8, Error> {
+        Ok(self.read(va, 1)?[0])
+    }
+
+    pub fn write_u8(&mut self, va: u32, v: u8) -> Result<(), Error> {
+        self.write(va, &[v])
+    }
+
     pub fn read_u16(&self, va: u32) -> Result<u16, Error> {
         Ok(u16::from_le_bytes(self.read(va, 2)?.try_into().unwrap()))
     }
