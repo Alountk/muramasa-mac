@@ -86,6 +86,8 @@ fn initialisation_calls_succeed() {
         SCE_COREDUMP_REGISTER_COREDUMP_HANDLER,
         SCE_FIOS_OVERLAY_GET_LIST02,
         SCE_ULOBJ_REGISTER_LIBULT_PROTOCOL_REVISION,
+        SCE_SYSMODULE_IS_LOADED,
+        SCE_APP_UTIL_DRM_OPEN,
     ] {
         assert_eq!(call(nid, 0, 0, &mut m), 0, "{nid:#x}");
     }
@@ -101,4 +103,32 @@ fn a_bad_output_pointer_is_an_error_not_a_write() {
         Kernel::new().call(SCE_APP_UTIL_SYSTEM_PARAM_GET_INT, &mut cpu, &mut m),
         Err(Error::Memory(_))
     ));
+}
+
+#[test]
+fn the_clock_starts_at_a_fixed_date_and_the_audio_engine_gets_a_size() {
+    let mut m = memory();
+    assert_eq!(call(SCE_RTC_GET_CURRENT_TICK, OUT, 0, &mut m), 0);
+    let tick = u64::from_le_bytes(m.read(OUT, 8).unwrap().try_into().unwrap());
+    // 2024-01-01 in microseconds since year 1, plus the little virtual time that has passed.
+    assert!(
+        (63_839_664_000_000_000..63_839_664_100_000_000).contains(&tick),
+        "{tick}"
+    );
+    m.write_u32(OUT, 0).unwrap();
+    let mut cpu = Cpu::new(0);
+    cpu.r[1] = OUT;
+    cpu.r[14] = 0x8100_0101;
+    Kernel::new()
+        .call(SCE_NGS_SYSTEM_GET_REQUIRED_MEMORY_SIZE, &mut cpu, &mut m)
+        .unwrap();
+    assert_ne!(m.read_u32(OUT).unwrap(), 0);
+    m.write_u32(OUT, 0).unwrap();
+    let mut cpu = Cpu::new(0);
+    cpu.r[2] = OUT;
+    cpu.r[14] = 0x8100_0101;
+    Kernel::new()
+        .call(SCE_NGS_RACK_GET_REQUIRED_MEMORY_SIZE, &mut cpu, &mut m)
+        .unwrap();
+    assert_ne!(m.read_u32(OUT).unwrap(), 0);
 }
