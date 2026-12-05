@@ -35,6 +35,53 @@ pub enum Error {
     BadExportTable,
     /// The unwind index range is not a whole number of entries, or an entry's first word has its top bit set.
     BadUnwindTable,
+    /// A relocation segment is not a whole number of 12-byte records, or a record has a field this reader does not know.
+    BadRelocationTable,
+}
+
+/// Size in bytes of one relocation record.
+pub const RELOCATION_SIZE: usize = 12;
+
+/// What a relocation writes at its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelocationKind {
+    /// ELF type 2: the 32-bit word at the target becomes the address.
+    Abs32,
+    /// ELF type `0x2f`: the 16-bit immediate of the Thumb-2 `movw` at the target becomes the low half of the address.
+    ThumbMovw,
+    /// ELF type `0x30`: the immediate of the Thumb-2 `movt` at the target becomes the high half of the address.
+    ThumbMovt,
+}
+
+/// One relocation record (12 bytes, little-endian words `[kind << 8 | symbol_segment << 4 | target_segment << 16, addend,
+/// offset]`). The module file is stored as if loaded with segment 0 at `0x81000000` and each later segment on the next
+/// 4 KiB page after the previous one; loading it elsewhere means writing `base[symbol_segment] + addend` at
+/// `target_segment`'s `offset`. Measured on all five modules: for every record whose target lies in the file, the stored
+/// value equals that formula with the file's own bases (see `docs/SOURCES.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Relocation {
+    pub kind: RelocationKind,
+    /// Segment whose load address the value is relative to.
+    pub symbol_segment: u8,
+    /// Segment holding the word or instruction to patch.
+    pub target_segment: u8,
+    /// Offset of the value inside the symbol segment.
+    pub addend: u32,
+    /// Offset of the patched word or instruction inside the target segment.
+    pub offset: u32,
+}
+
+impl Relocation {
+    /// The value this record writes when the symbol segment is loaded at `base`: the whole address for
+    /// [`RelocationKind::Abs32`], one half of it (in the low 16 bits) for a `movw` or `movt`.
+    pub fn value(&self, base: u32) -> u32 {
+        let address = base.wrapping_add(self.addend);
+        match self.kind {
+            RelocationKind::Abs32 => address,
+            RelocationKind::ThumbMovw => address & 0xffff,
+            RelocationKind::ThumbMovt => address >> 16,
+        }
+    }
 }
 
 /// One loadable segment: guest address, bytes present in the file, and size in memory (the rest is zero).
@@ -130,6 +177,46 @@ pub struct Module<'a> {
     pub exports: Vec<Export>,
     pub unwind: Vec<UnwindEntry>,
     pub libraries: Vec<Library>,
+    /// Relocation records of the segments of type `0x60000000`; empty for the main executable, which is not relocatable.
+    pub relocations: Vec<Relocation>,
+}
+
+fn read_relocations(segments: &[&[u8]], loaded: usize) -> Result<Vec<Relocation>, Error> {
+    let mut out = Vec::new();
+    for data in segments {
+        if data.len() % RELOCATION_SIZE != 0 {
+            return Err(Error::BadRelocationTable);
+        }
+        out.reserve(data.len() / RELOCATION_SIZE);
+        for r in data.chunks_exact(RELOCATION_SIZE) {
+            let word = |k: usize| u32_at(r, 4 * k).unwrap();
+            let w0 = word(0);
+            let kind = match (w0 >> 8) & 0xff {
+                2 => RelocationKind::Abs32,
+                0x2f => RelocationKind::ThumbMovw,
+                0x30 => RelocationKind::ThumbMovt,
+                _ => return Err(Error::BadRelocationTable),
+            };
+            let (symbol_segment, target_segment) =
+                (((w0 >> 4) & 0xf) as usize, (w0 >> 16) as usize);
+            // Bits 0-3 and 24-31 are zero in every measured record; a segment must be one the module loads.
+            if w0 & 0xf != 0
+                || w0 >> 24 != 0
+                || symbol_segment >= loaded
+                || target_segment >= loaded
+            {
+                return Err(Error::BadRelocationTable);
+            }
+            out.push(Relocation {
+                kind,
+                symbol_segment: symbol_segment as u8,
+                target_segment: target_segment as u8,
+                addend: word(1),
+                offset: word(2),
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
@@ -154,9 +241,18 @@ impl<'a> Module<'a> {
         let phentsize = u16_at(elf, 42).ok_or(Error::NotElf)? as usize;
         let phnum = u16_at(elf, 44).ok_or(Error::NotElf)? as usize;
         let mut segments = Vec::new();
+        let mut relocation_segments = Vec::new();
         for i in 0..phnum {
             let at = phoff + i * phentsize;
             let word = |k: usize| u32_at(elf, at + 4 * k).ok_or(Error::NotElf);
+            if word(0)? == 0x6000_0000 {
+                let (off, len) = (word(1)? as usize, word(4)? as usize);
+                relocation_segments.push(
+                    elf.get(off..off.checked_add(len).ok_or(Error::OutOfImage)?)
+                        .ok_or(Error::OutOfImage)?,
+                );
+                continue;
+            }
             if word(0)? != 1 {
                 continue; // only PT_LOAD segments are part of the image
             }
@@ -191,6 +287,7 @@ impl<'a> Module<'a> {
             exports: Vec::new(),
             unwind: Vec::new(),
             libraries: Vec::new(),
+            relocations: Vec::new(),
         };
         let segment = module
             .segments
@@ -206,6 +303,7 @@ impl<'a> Module<'a> {
         module.exports = module.read_exports()?;
         module.unwind = module.read_unwind()?;
         module.libraries = module.read_imports()?;
+        module.relocations = read_relocations(&relocation_segments, module.segments.len())?;
         Ok(module)
     }
 
