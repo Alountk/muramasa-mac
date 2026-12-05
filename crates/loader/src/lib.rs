@@ -113,6 +113,35 @@ impl Memory {
     }
 }
 
+/// Writes `value` where `kind` says: a whole word, or half of an address into a `movw`/`movt` (the value's low 16
+/// bits).
+fn patch(memory: &mut Memory, kind: RelocationKind, at: u32, value: u32) -> Result<(), Error> {
+    match kind {
+        RelocationKind::Abs32 => memory.write_u32(at, value)?,
+        RelocationKind::ThumbMovw | RelocationKind::ThumbMovt => {
+            // Encoding T3: first halfword `11110 i 10 0 1 0 0 imm4` (`movw`) or `... 1 1 0 0 imm4` (`movt`);
+            // second halfword `0 imm3 Rd imm8`.
+            // All four bytes must lie in one region before either halfword is patched.
+            memory.read(at, 4)?;
+            let (first, second) = (memory.read_u16(at)?, memory.read_u16(at + 2)?);
+            let opcode = if kind == RelocationKind::ThumbMovw {
+                0xf240
+            } else {
+                0xf2c0
+            };
+            if first & 0xfbf0 != opcode || second & 0x8000 != 0 {
+                return Err(Error::NotAnInstruction(at));
+            }
+            let imm = value & 0xffff;
+            let first = (first & 0xfbf0) | ((imm >> 11 & 1) << 10) as u16 | (imm >> 12) as u16;
+            let second = (second & 0x8f00) | ((imm >> 8 & 7) << 12) as u16 | (imm & 0xff) as u16;
+            memory.write_u16(at, first)?;
+            memory.write_u16(at + 2, second)?;
+        }
+    }
+    Ok(())
+}
+
 /// Applies relocation records. `placed[i]` is `(base, size)` of segment `i` as mapped; a record may only touch bytes
 /// inside its target segment.
 pub fn relocate(
@@ -136,30 +165,7 @@ pub fn relocate(
         }
         let at = target_base + r.offset;
         let value = r.value(base_of(r.symbol_segment)?);
-        match r.kind {
-            RelocationKind::Abs32 => memory.write_u32(at, value)?,
-            RelocationKind::ThumbMovw | RelocationKind::ThumbMovt => {
-                // Encoding T3: first halfword `11110 i 10 0 1 0 0 imm4` (`movw`) or `... 1 1 0 0 imm4` (`movt`);
-                // second halfword `0 imm3 Rd imm8`.
-                // All four bytes must lie in one region before either halfword is patched.
-                memory.read(at, 4)?;
-                let (first, second) = (memory.read_u16(at)?, memory.read_u16(at + 2)?);
-                let opcode = if r.kind == RelocationKind::ThumbMovw {
-                    0xf240
-                } else {
-                    0xf2c0
-                };
-                if first & 0xfbf0 != opcode || second & 0x8000 != 0 {
-                    return Err(Error::NotAnInstruction(at));
-                }
-                let imm = value & 0xffff;
-                let first = (first & 0xfbf0) | ((imm >> 11 & 1) << 10) as u16 | (imm >> 12) as u16;
-                let second =
-                    (second & 0x8f00) | ((imm >> 8 & 7) << 12) as u16 | (imm & 0xff) as u16;
-                memory.write_u16(at, first)?;
-                memory.write_u16(at + 2, second)?;
-            }
-        }
+        patch(memory, r.kind, at, value)?;
     }
     Ok(())
 }
@@ -172,8 +178,61 @@ pub struct Import {
     pub stub: u32,
 }
 
+/// One imported variable. `fixups` is the guest address of the importer's list of places that need the variable's
+/// address: a header word `count << 8 | 0x40`, then `2 * count` records of two words, `kind << 8 | 1` and the
+/// offset in segment 0 of the instruction to patch (kind `0x2f`: `movw`, `0x30`: `movt`, `0x02`: a whole word).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariableImport {
+    pub library: String,
+    pub nid: u32,
+    pub fixups: u32,
+    /// Where segment 0 of the importing module was mapped, and its size: the records' offsets are relative to it.
+    pub segment: (u32, u32),
+}
+
+/// Most records a variable's fixup list may declare.
+const MAX_FIXUPS: u32 = 4096;
+
+/// Points the places listed in `import.fixups` at `address`, the variable's location.
+pub fn bind_variable(
+    memory: &mut Memory,
+    import: &VariableImport,
+    address: u32,
+) -> Result<(), Error> {
+    let (base, size) = import.segment;
+    let pairs = memory.read_u32(import.fixups)? >> 8;
+    let records = pairs.checked_mul(2).filter(|&n| n <= MAX_FIXUPS);
+    let records = records.ok_or(Error::Unmapped(import.fixups))?;
+    // Read and validate every record before the first patch.
+    let mut todo = Vec::new();
+    for i in 0..records {
+        let at = import.fixups + 4 + 8 * i;
+        let (word, offset) = (memory.read_u32(at)?, memory.read_u32(at + 4)?);
+        let kind = match (word >> 8) & 0xff {
+            0x2f => RelocationKind::ThumbMovw,
+            0x30 => RelocationKind::ThumbMovt,
+            0x02 => RelocationKind::Abs32,
+            _ => return Err(Error::Unmapped(at)),
+        };
+        if u64::from(offset) + 4 > u64::from(size) {
+            return Err(Error::Unmapped(base.wrapping_add(offset)));
+        }
+        let value = match kind {
+            RelocationKind::ThumbMovt => address >> 16,
+            _ => address,
+        };
+        todo.push((kind, base + offset, value));
+    }
+    for (kind, at, value) in todo {
+        patch(memory, kind, at, value)?;
+    }
+    Ok(())
+}
+
 /// A module placed in memory.
 pub struct Loaded {
+    /// The variables the module imports, to be pointed at the exporting module's variable once it is loaded.
+    pub variable_imports: Vec<VariableImport>,
     /// Where each segment of the module was mapped.
     pub bases: Vec<u32>,
     pub imports: Vec<Import>,
@@ -244,7 +303,19 @@ pub fn load(memory: &mut Memory, module: &Module, base: Option<u32>) -> Result<L
         }
     };
     let mut imports = Vec::new();
+    let mut variable_imports = Vec::new();
     for l in &module.libraries {
+        for &(nid, fixups) in &l.variables {
+            variable_imports.push(VariableImport {
+                library: l.name.clone(),
+                nid,
+                fixups: rebase(fixups)?,
+                segment: (
+                    bases.first().copied().unwrap_or(0),
+                    sizes.first().copied().unwrap_or(0),
+                ),
+            });
+        }
         for &(nid, stub) in &l.functions {
             let stub = rebase(stub)?;
             imports.push(Import {
@@ -265,6 +336,7 @@ pub fn load(memory: &mut Memory, module: &Module, base: Option<u32>) -> Result<L
         }
     }
     Ok(Loaded {
+        variable_imports,
         exports,
         start: bases
             .first()

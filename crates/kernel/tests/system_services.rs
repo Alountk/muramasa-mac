@@ -132,3 +132,16 @@ fn the_clock_starts_at_a_fixed_date_and_the_audio_engine_gets_a_size() {
         .unwrap();
     assert_ne!(m.read_u32(OUT).unwrap(), 0);
 }
+
+#[test]
+fn the_application_state_has_no_pending_events() {
+    let mut m = memory();
+    m.write(OUT, &[0xaa; 0x90]).unwrap();
+    assert_eq!(call(SCE_APP_MGR_GET_APP_STATE, OUT, 0x80, &mut m), 0);
+    assert_eq!(m.read(OUT, 0x80).unwrap(), &[0; 0x80]);
+    assert_eq!(
+        m.read(OUT + 0x80, 0x10).unwrap(),
+        &[0xaa; 0x10],
+        "only the named size is written"
+    );
+}

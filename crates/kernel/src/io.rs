@@ -33,6 +33,40 @@ pub struct Vfs {
 }
 
 impl Vfs {
+    /// With `trace_libc` set, one line per `memcpy`, `strlen` or `strcasecmp` call: arguments and the first bytes
+    /// of the two pointer arguments, to stderr.
+    pub(crate) fn trace_libc_call(nid: u32, cpu: &cpu::Cpu, memory: &Memory) {
+        let name = match nid {
+            0x7205_bfdb => "memcpy",
+            0x8aec_c873 => "strlen",
+            0x184c_4b07 => "strcasecmp",
+            _ => return,
+        };
+        let show = |at: u32| -> String {
+            match memory.read(at, 24) {
+                Ok(b) => b
+                    .iter()
+                    .map(|&c| {
+                        if (32..127).contains(&c) {
+                            c as char
+                        } else {
+                            '.'
+                        }
+                    })
+                    .collect(),
+                Err(_) => "<unreadable>".to_string(),
+            }
+        };
+        eprintln!(
+            "libc {name}({:#x}, {:#x}, {:#x}) a0={:?} a1={:?}",
+            cpu.r[0],
+            cpu.r[1],
+            cpu.r[2],
+            show(cpu.r[0]),
+            show(cpu.r[1])
+        );
+    }
+
     /// Makes `device` (for example `app0`) stand for `roots`.
     pub fn mount(&mut self, device: &str, roots: Vec<PathBuf>) {
         self.mounts.insert(device.to_string(), roots);
@@ -140,6 +174,19 @@ fn date_time(memory: &mut Memory, at: u32, time: std::time::SystemTime) -> Resul
 }
 
 impl Kernel {
+    /// With `trace_io` set, prints one line to stderr for a path-taking call: what it was, the path and the result.
+    pub(crate) fn trace_path_call(&self, what: &str, path: u32, result: &Res, memory: &Memory) {
+        if !self.trace_io {
+            return;
+        }
+        let name = path_at(memory, path).unwrap_or_else(|_| "<unreadable>".into());
+        let result = match result {
+            Res::Ret(v) => format!("{v:#x}"),
+            _ => "(blocks)".to_string(),
+        };
+        eprintln!("io {what} {name:?} -> {result}");
+    }
+
     /// Makes `device` (for example `app0`) stand for the host directories `roots`, first match wins.
     pub fn mount(&mut self, device: &str, roots: Vec<PathBuf>) {
         self.vfs.mount(device, roots);

@@ -28,6 +28,14 @@ fn main() {
 
     let mut system = System::new();
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
+    // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
+    system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
+    // MURAMASA_WATCH=0xaddr prints every instruction that changes the 8 bytes at that guest address.
+    system.watch = std::env::var("MURAMASA_WATCH")
+        .ok()
+        .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
+    // MURAMASA_TRACE_LIBC=1 prints memcpy, strlen and strcasecmp calls with the start of their pointer arguments.
+    system.kernel.trace_libc = std::env::var_os("MURAMASA_TRACE_LIBC").is_some();
     // `app0:` is the game's own content: MURAMASA_APP0 lists host directories, a patch before its base.
     if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
         system
@@ -50,6 +58,7 @@ fn main() {
     let bytes = std::fs::read(&eboot).expect("read eboot");
     let module = Module::parse(&bytes).expect("parse eboot");
     let loaded = system.load(&module, false).expect("load eboot");
+
     starts.push(("eboot".to_string(), loaded.start | 1));
 
     let mut total = 0u64;
@@ -123,6 +132,46 @@ fn report(e: &SystemError, cpu: &Cpu, system: &System) {
     }
     for (i, r) in cpu.r.iter().enumerate() {
         print!("r{i}={r:#010x}{}", if i % 4 == 3 { "\n" } else { " " });
+    }
+    // MURAMASA_DUMP="0xaddr:len,sp:len,r6:len" hexdumps guest memory (a register name stands for its value).
+    if let Some(spec) = std::env::var_os("MURAMASA_DUMP") {
+        for item in spec.to_string_lossy().split(',') {
+            let Some((at, len)) = item.split_once(':') else {
+                continue;
+            };
+            let address = match at.strip_prefix('r').and_then(|n| n.parse::<usize>().ok()) {
+                Some(i) if i < 16 => cpu.r[i],
+                _ if at == "sp" => cpu.r[13],
+                _ => u32::from_str_radix(at.trim_start_matches("0x"), 16).unwrap_or(0),
+            };
+            let len: usize = len.parse().unwrap_or(0);
+            match system.memory.read(address, len) {
+                Ok(bytes) => {
+                    for (i, chunk) in bytes.chunks(16).enumerate() {
+                        let text: String = chunk
+                            .iter()
+                            .map(|&b| {
+                                if (32..127).contains(&b) {
+                                    b as char
+                                } else {
+                                    '.'
+                                }
+                            })
+                            .collect();
+                        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+                        println!(
+                            "dump {:#010x}: {:<47} {text}",
+                            address + 16 * i as u32,
+                            hex.join(" ")
+                        );
+                    }
+                }
+                Err(e) => println!("dump {address:#010x}: {e:?}"),
+            }
+        }
+    }
+    for v in system.unbound_variables() {
+        println!("unbound imported variable {:#010x} ({})", v.nid, v.library);
     }
     println!("threads (virtual time {} us):", system.kernel.now_us());
     for (uid, name, priority, state) in system.kernel.thread_summary() {

@@ -1,4 +1,4 @@
-use loader::{relocate, Error, Memory};
+use loader::{bind_variable, relocate, Error, Memory, VariableImport};
 use sce::{Relocation, RelocationKind};
 
 fn reloc(kind: RelocationKind, symbol: u8, target: u8, addend: u32, offset: u32) -> Relocation {
@@ -162,4 +162,61 @@ fn relocations_refuse_bad_targets_and_unknown_segments() {
         ),
         Err(Error::Unmapped(0x1040))
     );
+}
+
+/// A fixup list as the executable stores it: `count << 8 | 0x40`, then a `kind << 8 | 1` word and an offset per record.
+fn fixups(m: &mut Memory, at: u32, records: &[(u32, u32)]) {
+    m.write_u32(at, ((records.len() as u32 / 2) << 8) | 0x40)
+        .unwrap();
+    for (i, &(kind, offset)) in records.iter().enumerate() {
+        m.write_u32(at + 4 + 8 * i as u32, (kind << 8) | 1).unwrap();
+        m.write_u32(at + 8 + 8 * i as u32, offset).unwrap();
+    }
+}
+
+fn variable(list: u32) -> VariableImport {
+    VariableImport {
+        library: "SceLibc".into(),
+        nid: 0x1234_5678,
+        fixups: list,
+        segment: (0x8100_0000, 0x100),
+    }
+}
+
+#[test]
+fn a_variable_import_patches_its_movw_movt_pair_with_the_exported_address() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x100).unwrap();
+    m.map(0x9000_0000, 0x100).unwrap();
+    // `movw r0, #0` and `movt r0, #0` at offsets 0x10 and 0x14.
+    for (at, first) in [(0x8100_0010, 0xf240), (0x8100_0014, 0xf2c0)] {
+        m.write_u16(at, first).unwrap();
+        m.write_u16(at + 2, 0).unwrap();
+    }
+    fixups(&mut m, 0x9000_0000, &[(0x2f, 0x10), (0x30, 0x14)]);
+    bind_variable(&mut m, &variable(0x9000_0000), 0x8234_5678).unwrap();
+    let imm = |at: u32| {
+        let (first, second) = (m.read_u16(at).unwrap(), m.read_u16(at + 2).unwrap());
+        u32::from(first & 0xf) << 12
+            | u32::from(first >> 10 & 1) << 11
+            | u32::from(second >> 12 & 7) << 8
+            | u32::from(second & 0xff)
+    };
+    assert_eq!(imm(0x8100_0010), 0x5678);
+    assert_eq!(imm(0x8100_0014), 0x8234);
+}
+
+#[test]
+fn a_variable_import_with_a_bad_record_changes_nothing() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x100).unwrap();
+    m.map(0x9000_0000, 0x100).unwrap();
+    m.write_u16(0x8100_0010, 0xf240).unwrap();
+    let before = m.read(0x8100_0010, 4).unwrap().to_vec();
+    // The first record is fine, the second points past the segment; then an unknown kind.
+    for records in [[(0x2f, 0x10), (0x30, 0x1000)], [(0x7f, 0x10), (0x30, 0x14)]] {
+        fixups(&mut m, 0x9000_0000, &records);
+        assert!(bind_variable(&mut m, &variable(0x9000_0000), 0x8234_5678).is_err());
+        assert_eq!(m.read(0x8100_0010, 4).unwrap(), before.as_slice());
+    }
 }
