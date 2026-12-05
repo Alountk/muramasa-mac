@@ -28,6 +28,9 @@ fn main() {
     let mut calls = 0u32;
     let stop = loop {
         if let Some(i) = loaded.imports.iter().find(|i| i.stub == cpu.r[15]) {
+            if calls >= max_calls {
+                break "import call limit".to_string();
+            }
             // No system layer yet: log the call, answer 0 and return to the caller.
             let name = names.get(&i.nid).map_or("?", String::as_str);
             println!(
@@ -35,9 +38,6 @@ fn main() {
                 i.library, i.nid, cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]
             );
             calls += 1;
-            if calls == max_calls {
-                break "import call limit".to_string();
-            }
             cpu.r[0] = 0;
             cpu.thumb = cpu.r[14] & 1 != 0;
             cpu.r[15] = cpu.r[14] & !1;
