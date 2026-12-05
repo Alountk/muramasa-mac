@@ -298,7 +298,7 @@ impl Cpu {
                     let nonzero = op >> 11 & 1 != 0;
                     if (self.r[rd] != 0) == nonzero {
                         next = pc.wrapping_add(4).wrapping_add(
-                            (u32::from(op >> 9 & 1) << 6 | u32::from(op >> 3 & 0x1f) << 1),
+                            u32::from(op >> 9 & 1) << 6 | u32::from(op >> 3 & 0x1f) << 1,
                         );
                     }
                 }
