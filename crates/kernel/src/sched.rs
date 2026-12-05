@@ -495,14 +495,20 @@ impl Kernel {
 
     /// Removes an ended thread and returns its exit status.
     pub fn reap_thread(&mut self, uid: u32) -> i32 {
-        let Some(i) = self.thread_index(uid) else {
-            return 0;
-        };
-        let status = self.threads[i].exit_status;
-        self.remove_thread(i);
-        // The host consumed the completion itself: the caller must not see it later as a guest join result.
-        self.cur().joined = None;
-        status
+        // An exit-and-delete child is gone already: its status was handed to this waiter when it ended.
+        let delivered = self
+            .cur()
+            .joined
+            .take()
+            .and_then(|(who, status)| (who == uid).then_some(status));
+        match self.thread_index(uid) {
+            Some(i) => {
+                let status = self.threads[i].exit_status;
+                self.remove_thread(i);
+                status
+            }
+            None => delivered.unwrap_or(0),
+        }
     }
 }
 

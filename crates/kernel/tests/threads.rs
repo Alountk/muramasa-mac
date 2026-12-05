@@ -515,3 +515,19 @@ fn a_retained_join_status_only_answers_for_its_own_thread() {
     let r = h.try_invoke(SCE_KERNEL_WAIT_THREAD_END, [dormant, 0, 0, 0]);
     assert_eq!(r, Err(SystemError::Kernel(Error::Deadlock)));
 }
+
+#[test]
+fn a_start_function_that_exits_and_deletes_itself_still_returns_its_status() {
+    let mut h = Harness::new();
+    // movs r0, #9; ldr r1, [pc, #4]; blx r1; (literal: the ExitDeleteThread stub)
+    h.write_code(CODE, &[0x2009, 0x4901, 0x4788, 0xbf00]);
+    h.system
+        .memory
+        .write_u32(CODE + 8, stub(SCE_KERNEL_EXIT_DELETE_THREAD))
+        .unwrap();
+    let status = h
+        .system
+        .run_thread(&mut h.cpu, CODE | 1, &[], 1000, |_, _| {})
+        .unwrap();
+    assert_eq!(status, 9);
+}
