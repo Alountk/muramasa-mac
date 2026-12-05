@@ -347,15 +347,22 @@ impl Cpu {
                 let list = u32::from(op & 0xff);
                 let load = op >> 11 & 1 != 0;
                 let mut address = self.r[rn];
+                // Loads go through a temporary so a fault part-way leaves every register as it was.
+                let mut loaded = [0u32; 8];
                 for n in (0..8).filter(|n| list >> n & 1 != 0) {
                     if load {
-                        self.r[n] = memory.read_u32(address).map_err(access(address))?;
+                        loaded[n] = memory.read_u32(address).map_err(access(address))?;
                     } else {
                         memory
                             .write_u32(address, self.r[n])
                             .map_err(access(address))?;
                     }
                     address = address.wrapping_add(4);
+                }
+                if load {
+                    for n in (0..8).filter(|n| list >> n & 1 != 0) {
+                        self.r[n] = loaded[n];
+                    }
                 }
                 // The base is written back, except by a load that already has it in its list.
                 if !(load && list >> rn & 1 != 0) {

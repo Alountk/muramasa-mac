@@ -346,3 +346,19 @@ fn a_failed_access_is_an_error_with_the_address() {
     );
     assert_eq!(m.cpu.r[15], BASE, "the instruction did not complete");
 }
+
+#[test]
+fn a_faulting_ldm_leaves_every_register_untouched() {
+    // ldmia r0, {r0, r1}: the first word is the last one mapped, the second faults. Retrying must see the old base.
+    let mut m = machine(&[0xc800 | 0b11]);
+    m.cpu.r[0] = DATA + 0xfc;
+    m.cpu.r[1] = 77;
+    m.mem.write_u32(DATA + 0xfc, 5).unwrap();
+    assert!(
+        matches!(m.cpu.step(&mut m.mem), Err(Error::Access { address, .. }) if address == DATA + 0x100)
+    );
+    assert_eq!(
+        (m.cpu.r[0], m.cpu.r[1], m.cpu.r[15]),
+        (DATA + 0xfc, 77, BASE)
+    );
+}
