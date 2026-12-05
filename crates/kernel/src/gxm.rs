@@ -188,6 +188,7 @@ impl Kernel {
                     handles_mapped: self.gxm.handles_mapped,
                     ..Gxm::default()
                 };
+                self.patchers_reset();
                 return ret(if was { 0 } else { ERR_UNINITIALIZED });
             }
             _ => {}
