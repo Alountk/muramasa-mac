@@ -81,6 +81,23 @@ fn shift(kind: u16, value: u32, amount: u32, carry: bool) -> (u32, bool) {
     }
 }
 
+/// The manual's `ThumbExpandImm_C`: the 12-bit modified immediate and its carry out.
+fn expand_immediate(imm12: u32, carry: bool) -> (u32, bool) {
+    let byte = imm12 & 0xff;
+    if imm12 >> 10 == 0 {
+        let value = match imm12 >> 8 & 3 {
+            0 => byte,
+            1 => byte << 16 | byte,
+            2 => byte << 24 | byte << 8,
+            _ => byte * 0x0101_0101,
+        };
+        (value, carry)
+    } else {
+        let value = (0x80 | (imm12 & 0x7f)).rotate_right(imm12 >> 7);
+        (value, value >> 31 != 0)
+    }
+}
+
 impl Cpu {
     /// A CPU about to run `pc`, in Thumb state, with all registers zero and all flags clear.
     pub fn new(pc: u32) -> Cpu {
@@ -151,6 +168,12 @@ impl Cpu {
             return Err(unimplemented(0));
         }
         let op = memory.read_u16(pc).map_err(Error::Fetch)?;
+        if op >> 11 >= 0b11101 {
+            // First halfword of a 32-bit Thumb-2 instruction.
+            let second = memory.read_u16(pc.wrapping_add(2)).map_err(Error::Fetch)?;
+            self.r[15] = self.step32(op, second)?;
+            return Ok(());
+        }
         let (rd, rm3) = (usize::from(op & 7), usize::from(op >> 3 & 7));
         let mut next = pc.wrapping_add(2);
         match op >> 11 {
@@ -419,6 +442,177 @@ impl Cpu {
             }
         }
         .map_err(fail)
+    }
+
+    /// A 32-bit Thumb-2 instruction (`h` and `l` are its two halfwords); returns the next pc.
+    fn step32(&mut self, h: u16, l: u16) -> Result<u32, Error> {
+        let pc = self.r[15];
+        let unimplemented = Error::Unimplemented { pc, opcode: h };
+        let (h32, l32) = (u32::from(h), u32::from(l));
+        let next = pc.wrapping_add(4);
+        let op1 = h >> 11 & 3;
+        if op1 == 2 && l >> 15 == 1 {
+            return self.branch32(h, l, pc).ok_or(unimplemented);
+        }
+        let (rn, rd) = ((h32 & 0xf) as usize, (l32 >> 8 & 0xf) as usize);
+        let set_flags = h >> 4 & 1 != 0;
+        if op1 == 2 && l >> 15 == 0 && h >> 9 & 1 == 0 {
+            // Data processing, modified immediate.
+            let imm12 = (h32 >> 10 & 1) << 11 | (l32 >> 12 & 7) << 8 | (l32 & 0xff);
+            let (imm, carry) = expand_immediate(imm12, self.c);
+            let a = if rn == 15 { 0 } else { self.r[rn] };
+            let op = h >> 5 & 0xf;
+            // Operations whose destination is the PC with S set are the flag-only forms (tst, teq, cmn, cmp).
+            let test = rd == 15 && set_flags;
+            if (rd == 15 && !test) || rd == 13 && !matches!(op, 8 | 13) {
+                return Err(unimplemented);
+            }
+            if rn == 15 && !matches!(op, 2 | 3) {
+                return Err(unimplemented);
+            }
+            let logical = |this: &mut Cpu, v: u32| {
+                if set_flags {
+                    this.set_nz(v);
+                    this.c = carry;
+                }
+                if !test {
+                    this.r[rd] = v;
+                }
+            };
+            match op {
+                0 => logical(self, a & imm),
+                1 => logical(self, a & !imm),
+                2 => logical(self, if rn == 15 { imm } else { a | imm }),
+                3 => logical(self, if rn == 15 { !imm } else { a | !imm }),
+                4 => logical(self, a ^ imm),
+                8 | 10 | 11 | 13 | 14 => {
+                    let r = match op {
+                        8 => add_with_carry(a, imm, false),
+                        10 => add_with_carry(a, imm, self.c),
+                        11 => add_with_carry(a, !imm, self.c),
+                        13 => add_with_carry(a, !imm, true),
+                        _ => add_with_carry(!a, imm, true),
+                    };
+                    if set_flags {
+                        self.set_flags(r);
+                    }
+                    if !test {
+                        self.r[rd] = r.0;
+                    }
+                }
+                _ => return Err(unimplemented),
+            }
+            return Ok(next);
+        }
+        if op1 == 2 && l >> 15 == 0 {
+            // Data processing, plain binary immediate.
+            let imm12 = (h32 >> 10 & 1) << 11 | (l32 >> 12 & 7) << 8 | (l32 & 0xff);
+            let kind = h >> 4 & 0x1f;
+            match kind {
+                // addw / subw (rn = pc is `adr`, not implemented)
+                0 | 10 if rn != 15 && rd != 15 => {
+                    let a = self.r[rn];
+                    self.r[rd] = if kind == 0 {
+                        a.wrapping_add(imm12)
+                    } else {
+                        a.wrapping_sub(imm12)
+                    };
+                }
+                // movw / movt
+                4 | 12 if rd != 15 && rd != 13 => {
+                    let imm16 = (h32 & 0xf) << 12 | imm12;
+                    self.r[rd] = if kind == 4 {
+                        imm16
+                    } else {
+                        self.r[rd] & 0xffff | imm16 << 16
+                    };
+                }
+                // sbfx / bfi, bfc / ubfx
+                20 | 22 | 28 if rd != 15 && rd != 13 => {
+                    let lsb = (l32 >> 12 & 7) << 2 | (l32 >> 6 & 3);
+                    let top = l32 & 0x1f;
+                    match kind {
+                        22 => {
+                            // bfi rd, rn, #lsb, #width (rn = 15 means bfc)
+                            if top < lsb {
+                                return Err(unimplemented);
+                            }
+                            let width = top - lsb + 1;
+                            let mask = (u32::MAX >> (32 - width)) << lsb;
+                            let source = if rn == 15 { 0 } else { self.r[rn] };
+                            self.r[rd] = self.r[rd] & !mask | (source << lsb) & mask;
+                        }
+                        _ => {
+                            let width = top + 1;
+                            if lsb + width > 32 || rn == 15 || rn == 13 {
+                                return Err(unimplemented);
+                            }
+                            let field = (self.r[rn] >> lsb) & (u32::MAX >> (32 - width));
+                            self.r[rd] = if kind == 28 {
+                                field
+                            } else {
+                                (((field << (32 - width)) as i32) >> (32 - width)) as u32
+                            };
+                        }
+                    }
+                }
+                _ => return Err(unimplemented),
+            }
+            return Ok(next);
+        }
+        Err(unimplemented)
+    }
+
+    /// Branches with a 32-bit encoding (`l` has bit 15 set): `b.w`, conditional `b.w`, `bl`, `blx`. `None` when the
+    /// encoding is something else (hints, `msr`, `udf`, ...).
+    fn branch32(&mut self, h: u16, l: u16, pc: u32) -> Option<u32> {
+        let (h32, l32) = (u32::from(h), u32::from(l));
+        let (s, j1, j2) = (h32 >> 10 & 1, l32 >> 13 & 1, l32 >> 11 & 1);
+        let sign = |value: u32, bits: u32| ((value << (32 - bits)) as i32 >> (32 - bits)) as u32;
+        let base = pc.wrapping_add(4);
+        match (l >> 14 & 1, l >> 12 & 1) {
+            // b<cond>.w
+            (0, 0) => {
+                let cond = h >> 6 & 0xf;
+                if cond >= 0xe {
+                    return None;
+                }
+                let offset = sign(
+                    s << 20 | j2 << 19 | j1 << 18 | (h32 & 0x3f) << 12 | (l32 & 0x7ff) << 1,
+                    21,
+                );
+                Some(if self.condition(cond) {
+                    base.wrapping_add(offset)
+                } else {
+                    base
+                })
+            }
+            // b.w, bl, blx
+            (link, thumb) => {
+                let (i1, i2) = (1 ^ (j1 ^ s), 1 ^ (j2 ^ s));
+                let low = if link == 1 && thumb == 0 {
+                    (l32 & 0x7fe) << 1
+                } else {
+                    (l32 & 0x7ff) << 1
+                };
+                let offset = sign(
+                    s << 24 | i1 << 23 | i2 << 22 | (h32 & 0x3ff) << 12 | low,
+                    25,
+                );
+                // `blx` needs bit 0 of the second halfword clear; refuse before anything is written.
+                if link == 1 && thumb == 0 && l32 & 1 != 0 {
+                    return None;
+                }
+                if link == 1 {
+                    self.r[14] = base | 1;
+                }
+                if thumb == 1 || link == 0 {
+                    return Some(base.wrapping_add(offset));
+                }
+                self.thumb = false;
+                Some((base & !3).wrapping_add(offset))
+            }
+        }
     }
 
     fn alu(&mut self, op: u16, rd: usize, rm: usize) {
