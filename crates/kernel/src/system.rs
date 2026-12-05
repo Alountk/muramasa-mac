@@ -71,7 +71,7 @@ impl Kernel {
     pub(crate) fn system_call(
         &mut self,
         nid: u32,
-        [a0, a1, _, a3]: [u32; 4],
+        [a0, a1, a2, a3]: [u32; 4],
         memory: &mut Memory,
     ) -> Result<Option<Res>, Error> {
         let write = |memory: &mut Memory, at: u32, value: u32| {
@@ -137,8 +137,13 @@ impl Kernel {
                 write(memory, a0, TROPHY_HANDLE)?;
                 Res::Ret(0)
             }
-            // `sceNpTrophyGetTrophyUnlockState(context, handle, flags, uint32_t *count)`: nothing is unlocked.
+            // `sceNpTrophyGetTrophyUnlockState(context, handle, flags, uint32_t *count)`: nothing is unlocked, so
+            // the flag array (128 bits) is clear and the count is 0.
             SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE => {
+                // Both outputs are checked before either is written.
+                memory.read(a2, 16).map_err(Error::Memory)?;
+                memory.read(a3, 4).map_err(Error::Memory)?;
+                memory.write(a2, &[0; 16]).map_err(Error::Memory)?;
                 write(memory, a3, 0)?;
                 Res::Ret(0)
             }

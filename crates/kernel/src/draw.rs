@@ -77,6 +77,9 @@ pub struct ContextState {
     /// The default uniform buffers of the two stages, once reserved.
     pub vertex_uniform_buffer: u32,
     pub fragment_uniform_buffer: u32,
+    /// How many bytes of each buffer `sceGxmSetUniformDataF` has written since it was reserved.
+    pub vertex_uniform_used: u32,
+    pub fragment_uniform_used: u32,
 }
 
 /// One `sceGxmDraw`: the call and the state it ran with.
@@ -87,12 +90,17 @@ pub struct DrawCall {
     pub index_data: u32,
     pub index_count: u32,
     pub state: ContextState,
+    /// What the used part of each default uniform buffer held when the draw was made.
+    pub vertex_uniforms: Vec<u8>,
+    pub fragment_uniforms: Vec<u8>,
 }
 
 #[derive(Debug, Default)]
 pub struct Draws {
     contexts: HashMap<u32, ContextState>,
     uniform_mapped: bool,
+    /// The uniform-buffer slot (0..8) each context that reserved one holds, until it is destroyed.
+    uniform_slots: HashMap<u32, u32>,
     /// The draws of the scene being recorded, and of the last scene that ended.
     pub current: Vec<DrawCall>,
     pub last_scene: Vec<DrawCall>,
@@ -110,6 +118,7 @@ impl Kernel {
     /// Forgets the state of one context (it was destroyed).
     pub(crate) fn draw_forget(&mut self, context: u32) {
         self.draws.contexts.remove(&context);
+        self.draws.uniform_slots.remove(&context);
     }
 
     /// Forgets everything (the library was terminated); the uniform region stays mapped.
@@ -166,6 +175,16 @@ impl Kernel {
                 .map_err(Error::Memory)?
                 .to_vec();
             memory.write(at, &bytes).map_err(Error::Memory)?;
+            // Remember how much of the buffer holds data, for the snapshot a draw takes.
+            let used = at - a0 + 4 * a3;
+            for state in self.draws.contexts.values_mut() {
+                if state.vertex_uniform_buffer == a0 {
+                    state.vertex_uniform_used = state.vertex_uniform_used.max(used);
+                }
+                if state.fragment_uniform_buffer == a0 {
+                    state.fragment_uniform_used = state.fragment_uniform_used.max(used);
+                }
+            }
             return ret(0);
         }
         let known = matches!(
@@ -223,9 +242,23 @@ impl Kernel {
             if state.vertex_program == 0 || state.fragment_program == 0 {
                 return ret(ERR_INVALID_VALUE);
             }
+            let snapshot = |buffer: u32, used: u32| -> Result<Vec<u8>, Error> {
+                if buffer == 0 || used == 0 {
+                    return Ok(Vec::new());
+                }
+                Ok(memory
+                    .read(buffer, used as usize)
+                    .map_err(Error::Memory)?
+                    .to_vec())
+            };
+            let vertex_uniforms = snapshot(state.vertex_uniform_buffer, state.vertex_uniform_used)?;
+            let fragment_uniforms =
+                snapshot(state.fragment_uniform_buffer, state.fragment_uniform_used)?;
             self.draws.total += 1;
             if self.draws.current.len() < MAX_DRAWS {
                 self.draws.current.push(DrawCall {
+                    vertex_uniforms,
+                    fragment_uniforms,
                     primitive: a1,
                     index_format: a2,
                     index_data: a3,
@@ -294,11 +327,13 @@ impl Kernel {
         memory: &mut Memory,
     ) -> Result<Option<Res>, Error> {
         let fragment = nid == SCE_GXM_RESERVE_FRAGMENT_DEFAULT_UNIFORM_BUFFER;
-        let slot = self
-            .gxm
-            .context_slot(context)
-            .ok_or(Error::BadArgument { nid })? as u32
-            % (UNIFORM_SLOTS / 2);
+        // A context keeps its slot until it is destroyed; a new one takes the lowest free slot.
+        let slot = match self.draws.uniform_slots.get(&context) {
+            Some(&slot) => slot,
+            None => (0..UNIFORM_SLOTS / 2)
+                .find(|s| !self.draws.uniform_slots.values().any(|u| u == s))
+                .ok_or(Error::BadArgument { nid })?,
+        };
         let buffer = UNIFORM_REGION + (2 * slot + u32::from(fragment)) * UNIFORM_BUFFER_SIZE;
         let newly_mapped = !self.draws.uniform_mapped;
         if newly_mapped {
@@ -313,11 +348,15 @@ impl Kernel {
             return Err(Error::Memory(e));
         }
         self.draws.uniform_mapped = true;
+        self.draws.uniform_slots.insert(context, slot);
         let state = self.draws.contexts.entry(context).or_default();
+        // Reserving starts a fresh buffer: what was written before is no longer part of the next draw.
         if fragment {
             state.fragment_uniform_buffer = buffer;
+            state.fragment_uniform_used = 0;
         } else {
             state.vertex_uniform_buffer = buffer;
+            state.vertex_uniform_used = 0;
         }
         Ok(Some(Res::Ret(0)))
     }

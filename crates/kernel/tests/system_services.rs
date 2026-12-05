@@ -219,6 +219,7 @@ fn trophies_have_a_handle_and_nothing_unlocked_and_there_is_no_save_slot() {
     assert_eq!(ask(SCE_NP_TROPHY_CREATE_HANDLE, [OUT, 0, 0, 0], &mut m), 0);
     assert_eq!(m.read_u32(OUT).unwrap(), 1);
     m.write_u32(OUT + 8, 99).unwrap();
+    m.write(OUT + 16, &[0xff; 20]).unwrap();
     assert_eq!(
         ask(
             SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE,
@@ -228,6 +229,16 @@ fn trophies_have_a_handle_and_nothing_unlocked_and_there_is_no_save_slot() {
         0
     );
     assert_eq!(m.read_u32(OUT + 8).unwrap(), 0, "no trophy is unlocked");
+    assert_eq!(
+        m.read(OUT + 16, 16).unwrap(),
+        &[0; 16],
+        "the flag array is clear"
+    );
+    assert_eq!(
+        m.read(OUT + 32, 4).unwrap(),
+        &[0xff; 4],
+        "and only 16 bytes of it"
+    );
     assert_eq!(ask(SCE_NP_TROPHY_DESTROY_HANDLE, [1, 0, 0, 0], &mut m), 0);
     assert_eq!(
         ask(

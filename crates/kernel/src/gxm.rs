@@ -89,11 +89,6 @@ impl Gxm {
         self.contexts.contains(&context)
     }
 
-    /// Position of a context among the live ones.
-    pub(crate) fn context_slot(&self, context: u32) -> Option<usize> {
-        self.contexts.iter().position(|&c| c == context)
-    }
-
     /// The context whose scene is being recorded.
     pub(crate) fn scene_context(&self) -> Option<u32> {
         self.scene.as_ref().map(|s| s.context)

@@ -321,3 +321,79 @@ fn a_fragment_texture_is_copied_when_it_is_set() {
     );
     assert_eq!(r.state(), s);
 }
+
+/// Reserves the fragment buffer of `context` and returns its address.
+fn reserve(r: &mut Rig, context: u32) -> u32 {
+    assert_eq!(
+        r.call(
+            SCE_GXM_RESERVE_FRAGMENT_DEFAULT_UNIFORM_BUFFER,
+            [context, OUT, 0, 0],
+            &[],
+            &[]
+        ),
+        0
+    );
+    r.memory.read_u32(OUT).unwrap()
+}
+
+#[test]
+fn a_draw_keeps_the_uniform_data_it_ran_with() {
+    let mut r = Rig::new();
+    let c = r.context;
+    r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, 0x6020_0040, 0, 0], &[], &[]);
+    r.call(
+        SCE_GXM_SET_FRAGMENT_PROGRAM,
+        [c, 0x6020_0080, 0, 0],
+        &[],
+        &[],
+    );
+    let buffer = reserve(&mut r, c);
+    // A parameter at resource index 0, written with one float, then drawn; then the same buffer is reserved again
+    // and written with another value.
+    r.memory.write_u32(DATA + 12, 0).unwrap();
+    for (value, count) in [(1.0f32, 1), (2.0, 1)] {
+        r.memory.write_u32(DATA + 0x100, value.to_bits()).unwrap();
+        assert_eq!(
+            r.call(
+                SCE_GXM_SET_UNIFORM_DATA_F,
+                [buffer, DATA, 0, count],
+                &[DATA + 0x100],
+                &[]
+            ),
+            0
+        );
+        assert_eq!(r.draw(3), 0);
+        assert_eq!(reserve(&mut r, c), buffer, "the same buffer comes back");
+    }
+    let draws = r.kernel.draws().current.clone();
+    assert_eq!(draws[0].fragment_uniforms, 1.0f32.to_bits().to_le_bytes());
+    assert_eq!(draws[1].fragment_uniforms, 2.0f32.to_bits().to_le_bytes());
+    assert!(
+        draws[0].vertex_uniforms.is_empty(),
+        "nothing was written to the vertex buffer"
+    );
+}
+
+#[test]
+fn uniform_buffers_stay_with_their_context_when_others_come_and_go() {
+    let mut r = Rig::new();
+    let make = |r: &mut Rig| {
+        r.memory.write(P, &[0; 0x2c]).unwrap();
+        assert_eq!(
+            r.call(SCE_GXM_CREATE_CONTEXT, [P, OUT + 0x40, 0, 0], &[], &[]),
+            0
+        );
+        r.memory.read_u32(OUT + 0x40).unwrap()
+    };
+    let a = r.context;
+    let b = make(&mut r);
+    let buffer_a = reserve(&mut r, a);
+    let buffer_b = reserve(&mut r, b);
+    assert_ne!(buffer_a, buffer_b);
+    // A goes away and C arrives: C must not get B's buffer.
+    assert_eq!(r.call(SCE_GXM_DESTROY_CONTEXT, [a, 0, 0, 0], &[], &[]), 0);
+    let c = make(&mut r);
+    let buffer_c = reserve(&mut r, c);
+    assert_ne!(buffer_c, buffer_b);
+    assert_eq!(reserve(&mut r, b), buffer_b, "B keeps its own");
+}
