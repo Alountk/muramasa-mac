@@ -192,9 +192,12 @@ fn stacked(base: u32, sizes: &[u32]) -> Option<Vec<u32>> {
 
 /// Maps the segments of `module` into `memory`. With `base` = `None` each segment goes at its own address (the main
 /// executable); with `Some(b)` segment 0 goes at `b` and every later segment on the next page after the previous
-/// one (the layout the relocation records assume), the relocations are applied, and the import stubs, which the
+/// one (the layout the relocation records assume; `b` must be page aligned), the relocations are applied, and the import stubs, which the
 /// file records at `FILE_BASE`-relative addresses, are moved with their segment.
 pub fn load(memory: &mut Memory, module: &Module, base: Option<u32>) -> Result<Loaded, Error> {
+    if base.is_some_and(|b| b & (PAGE - 1) != 0) {
+        return Err(Error::BadRegion); // the segments are laid out on pages, and bit 0 of an address is the Thumb bit
+    }
     let sizes: Vec<u32> = module.segments.iter().map(|s| s.mem_size).collect();
     let bases = match base {
         None => module.segments.iter().map(|s| s.vaddr).collect(),

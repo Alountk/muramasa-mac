@@ -134,6 +134,8 @@ fn exports_are_rebased_and_point_into_mapped_memory() {
             .sum();
         assert!(total > 0, "{name}");
         assert_eq!((a.exports.len(), b.exports.len()), (total, total), "{name}");
+        // A base that is not page aligned is refused (bit 0 of an export is the Thumb bit, and segments sit on pages).
+        assert!(load(&mut Memory::new(), &module, Some(0x9230_0001)).is_err());
         let delta = 0x9230_0000u32 - 0x8100_0000;
         for (x, y) in a.exports.iter().zip(&b.exports) {
             assert_eq!(x.0, y.0, "{name}: same symbol order");
