@@ -1,6 +1,6 @@
 # 0001: How to execute the game's CPU code
 
-Status: **proposed** (waiting for the owner's decision). Date: 2026-12-05.
+Status: **accepted** by the owner on 2026-12-05 (interpreter first; the rest stays a recommendation). Date: 2026-12-05.
 
 ## Question
 

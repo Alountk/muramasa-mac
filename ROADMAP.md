@@ -16,7 +16,7 @@ firmware or anyone's GPL code enters the repository.
 | GXP shader behaviour | Round 23 of `docs/gxp-programs.md`. The game has 64 small fragment/vertex programs. The common vertex programs and fragment variants V0, V1, V2 and V5 are fitted against per-draw reference output, each pinned by a test in `crates/bench/tests/`. V3 and V4 have never appeared in a draw. Instruction encoding is **not** decoded. |
 | `sceGxm` surface | Inventoried (67 functions, `docs/game-gxm-imports.md`). Nothing implemented. |
 | Other system libraries | All 299 imported symbols (295 functions, 4 variables, 33 libraries) are named in `docs/imports.md`, from the `sce` crate's reading of the import table and the public vitasdk NID database. Biggest: SceGxm 67, SceLibc 33 (+3 variables), SceNgs 32, SceLibKernel 24, SceCommonDialog 19, SceNetCtl 12, SceLibm 11. |
-| CPU, loader, kernel layer | Not started. The executable's header has been read: ARM 32-bit, mostly Thumb-2, two loadable segments (see Phases 2 and 3). |
+| CPU, loader, kernel layer | Loader started (`crates/loader`): guest memory, segment mapping, relocation of the five modules and the list of import stubs. CPU and kernel layer not started. The CPU strategy is decided (interpreter first, `docs/decisions/0001-cpu-execution.md`). |
 | The game running | No. The running game is used only as a black-box oracle (Project Nativ, GPL-2.0, never read or copied). |
 
 Crates: `gxp` (program reader, 129 lines) and `bench` (headless wgpu shader bench, 244 lines). The repository holds
@@ -69,8 +69,8 @@ the plan (threads, memory, file access, display, audio).
 
 ### Phase 2: decide how to execute the game's CPU code
 
-**Decision record:** `docs/decisions/0001-cpu-execution.md` (proposed: interpreter first as the reference, JIT if
-measurement asks for it, ahead-of-time translation deferred; waiting for the owner's decision).
+**Decision record:** `docs/decisions/0001-cpu-execution.md` (accepted 2026-12-05: interpreter first as the reference, JIT if
+measurement asks for it, ahead-of-time translation deferred).
 
 The game's executable is a 32-bit little-endian ELF for ARM (machine 40, EABI version 5; measured 2026-12-04 from
 `eboot.bin.elf` with a throwaway header reader). A survey of its code segment (about 4.1 MB) reads mostly as Thumb-2
@@ -144,7 +144,7 @@ reason, and a spike that runs one real function of the game and checks its resul
   The file is stored as if loaded with segment 0 at `0x81000000` and segment 1 on the next 4 KiB page; a record means
   "write `base[symbol_segment] + addend` at `offset` of `target_segment`". All 9,006 + 4,661 + 950 + 10,993 + 6,021
   records of the five modules (31,631) agree with the value already stored in the file, so the model is confirmed, not
-  assumed. The `sce` crate reads them (`Module::relocations`); applying them is the loader's job. Their imports are
+  assumed. The `sce` crate reads them (`Module::relocations`); the `loader` crate applies them (loading a module at the base its file was stored for leaves it byte-identical, which checks the encoder on all 31,631 records). Their imports are
   read as in the executable (for example libsmart imports 30 `SceLibc` functions, 24 `SceLibm`, 10 `SceLibstdcxx` and
   8 `SceLibKernel`; libc imports from `SceFios2` and the kernel libraries).
 - **No relocations in the executable.** The ELF has no relocation segment and no section headers, and it is loaded at a fixed address:
