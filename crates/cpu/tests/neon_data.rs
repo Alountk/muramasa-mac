@@ -666,3 +666,16 @@ fn zero_times_infinity_in_the_newton_steps() {
         [1.5; 2]
     ); // vrsqrts
 }
+
+#[test]
+fn extrema_of_signed_zeros() {
+    let (pz, nz) = (0.0f32, -0.0f32);
+    assert_eq!(
+        float_op(0, 0, 15, 0, [1.0; 2], [pz, nz], [nz, pz]).map(f32::to_bits),
+        [0, 0]
+    ); // vmax: +0
+    assert_eq!(
+        float_op(0, 2, 15, 0, [1.0; 2], [pz, nz], [nz, pz]).map(f32::to_bits),
+        [0x8000_0000; 2]
+    ); // vmin: -0
+}

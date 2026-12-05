@@ -1530,7 +1530,7 @@ impl Cpu {
             return Err(unimplemented);
         }
         // The register-offset form is `0000 00 imm2 Rm` in the second halfword; Rm = sp or pc is unpredictable.
-        let register_form = !imm12_form && l >> 6 & 0x3f == 0;
+        let register_form = rn != 15 && !imm12_form && l >> 6 & 0x3f == 0;
         let rm_unsupported = register_form && matches!(l & 0xf, 13 | 15);
         if rt == 15 && load && size <= 1 && !rm_unsupported {
             // `pld`, `pldw`, `pli` and the unallocated hints beside them: no architectural effect, never fault.

@@ -743,7 +743,9 @@ fn mask(hit: bool) -> u32 {
 /// NEON `vmax`/`vmin` on floats: a NaN operand gives the default NaN.
 fn fmax(a: f32, b: f32) -> u32 {
     if a.is_nan() || b.is_nan() {
-        0x7fc0_0000
+        DEFAULT_NAN
+    } else if a == 0.0 && b == 0.0 {
+        a.to_bits() & b.to_bits() // +0 wins over -0
     } else {
         (if a > b { a } else { b }).to_bits()
     }
@@ -751,7 +753,9 @@ fn fmax(a: f32, b: f32) -> u32 {
 
 fn fmin(a: f32, b: f32) -> u32 {
     if a.is_nan() || b.is_nan() {
-        0x7fc0_0000
+        DEFAULT_NAN
+    } else if a == 0.0 && b == 0.0 {
+        a.to_bits() | b.to_bits() // -0 wins over +0
     } else {
         (if a < b { a } else { b }).to_bits()
     }

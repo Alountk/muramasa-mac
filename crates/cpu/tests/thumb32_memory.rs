@@ -284,6 +284,10 @@ fn a_preload_hint_does_nothing_and_never_faults() {
             assert_eq!(m.cpu.r[15], BASE);
         }
     }
+    // A literal hint (`pld [pc, #-13]`, F81F F00D) is not a register-offset hint, whatever its low nibble.
+    let mut m = machine((0xf81f, 0xf00d), BASE);
+    m.step().unwrap();
+    assert_eq!(m.cpu.r[15], BASE + 4);
     // A store with Rt = pc stays refused.
     let mut m = machine(imm12(STR, 1, 15, 0), BASE);
     m.cpu.r[1] = 0x4000_0000;
