@@ -602,6 +602,9 @@ impl Cpu {
     fn step32(&mut self, memory: &mut Memory, h: u16, l: u16) -> Result<u32, Error> {
         let pc = self.r[15];
         let unimplemented = Error::Unimplemented { pc, opcode: h };
+        if h & 0xff90 == 0xf900 {
+            return self.neon_load_store(memory, h, l);
+        }
         if h & 0xfe00 == 0xf800 {
             return self.load_store32(memory, h, l);
         }
@@ -890,6 +893,61 @@ impl Cpu {
         };
         if h & 0xff00 == 0xee00 {
             let rt = usize::from(l >> 12);
+            if h & 0xff90 == 0xee80 && l & 0x0f5f == 0x0b10 {
+                // vdup.8/.16/.32 Dd or Qd, Rt: the core register's low byte, halfword or word in every lane.
+                let (b, e, q) = (h >> 6 & 1, l >> 5 & 1, h >> 5 & 1);
+                let reg = usize::from(l >> 7 & 1) << 4 | usize::from(h & 0xf);
+                if matches!(rt, 13 | 15) || (b == 1 && e == 1) || (q == 1 && reg & 1 != 0) {
+                    return Err(unimplemented);
+                }
+                let v = self.r[rt];
+                let word = match (b, e) {
+                    (1, 0) => (v & 0xff) * 0x0101_0101,
+                    (0, 1) => (v & 0xffff) * 0x0001_0001,
+                    _ => v,
+                };
+                let words = if q == 1 { 4 } else { 2 };
+                self.s[reg * 2..reg * 2 + words].fill(word);
+                return Ok(next);
+            }
+            if l & 0x0f1f == 0x0b10 {
+                // vmov Dd[x], Rt (bit 20 clear) / vmov Rt, Dn[x] (bit 20 set): one lane of a doubleword register.
+                let from_scalar = h >> 4 & 1 != 0;
+                let (opc1, opc2) = (h >> 5 & 3, l >> 5 & 3);
+                let reg = usize::from(l >> 7 & 1) << 4 | usize::from(h & 0xf);
+                // (lane size in bits, lane index)
+                let (bits, lane) = match (opc1 >> 1, opc2) {
+                    (1, _) => (8usize, usize::from(opc1 & 1) << 2 | usize::from(opc2)),
+                    (0, 1 | 3) => (16, usize::from(opc1 & 1) << 1 | usize::from(opc2 >> 1)),
+                    (0, 0) => (32, usize::from(opc1 & 1)),
+                    _ => return Err(unimplemented),
+                };
+                let unsigned = h >> 7 & 1 != 0;
+                if matches!(rt, 13 | 15)
+                    || (from_scalar && bits == 32 && unsigned)
+                    || (!from_scalar && h >> 7 & 1 != 0)
+                {
+                    return Err(unimplemented);
+                }
+                let word = reg * 2 + lane * bits / 32;
+                let shift = (lane * bits % 32) as u32;
+                let mask = if bits == 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << bits) - 1
+                };
+                if from_scalar {
+                    let field = self.s[word] >> shift & mask;
+                    self.r[rt] = match (bits, unsigned) {
+                        (8, false) => field as u8 as i8 as i32 as u32,
+                        (16, false) => field as u16 as i16 as i32 as u32,
+                        _ => field,
+                    };
+                } else {
+                    self.s[word] = self.s[word] & !(mask << shift) | (self.r[rt] & mask) << shift;
+                }
+                return Ok(next);
+            }
             if l & 0x0f7f == 0x0a10 && h & 0xffe0 == 0xee00 {
                 // vmov Sn, Rt / vmov Rt, Sn
                 let sn = usize::from(h & 0xf) << 1 | usize::from(l >> 7 & 1);
@@ -926,6 +984,30 @@ impl Cpu {
                 return Ok(next);
             }
             return Err(unimplemented);
+        }
+        if h & 0xffe0 == 0xec40 && l & 0x00d0 == 0x0010 {
+            // vmov Rt, Rt2, Dm / vmov Dm, Rt, Rt2 (and the two-singles form): a doubleword in two core registers.
+            let (rt, rt2) = (usize::from(l >> 12), rn);
+            if matches!(rt, 13 | 15) || matches!(rt2, 13 | 15) || (load && rt == rt2) {
+                return Err(unimplemented);
+            }
+            let m = usize::from(l >> 5 & 1);
+            let first = if double {
+                (m << 4 | usize::from(l & 0xf)) * 2
+            } else {
+                usize::from(l & 0xf) << 1 | m
+            };
+            if first + 2 > 64 {
+                return Err(unimplemented);
+            }
+            if load {
+                self.r[rt] = self.s[first];
+                self.r[rt2] = self.s[first + 1];
+            } else {
+                self.s[first] = self.r[rt];
+                self.s[first + 1] = self.r[rt2];
+            }
+            return Ok(next);
         }
         let (p, u, w) = (h >> 8 & 1 != 0, h >> 7 & 1 != 0, h >> 5 & 1 != 0);
         let imm = u32::from(l & 0xff);
@@ -1288,6 +1370,48 @@ impl Cpu {
             _ => return None,
         }
         Some(next)
+    }
+
+    /// NEON `vld1`/`vst1` of whole registers (one to four doublewords), with optional write-back. The element size and
+    /// the alignment hint do not matter for these: memory order is register byte order. The structure forms
+    /// (`vld2` .. `vld4`) and the single-lane forms are not implemented. Returns the next pc.
+    fn neon_load_store(&mut self, memory: &mut Memory, h: u16, l: u16) -> Result<u32, Error> {
+        let pc = self.r[15];
+        let unimplemented = Error::Unimplemented { pc, opcode: h };
+        let access = |address: u32| move |_| Error::Access { pc, address };
+        let (rn, rm) = (usize::from(h & 0xf), usize::from(l & 0xf));
+        let load = h >> 5 & 1 != 0;
+        let regs = match l >> 8 & 0xf {
+            7 => 1,
+            10 => 2,
+            6 => 3,
+            2 => 4,
+            _ => return Err(unimplemented),
+        };
+        let first = usize::from(h >> 6 & 1) << 4 | usize::from(l >> 12);
+        if rn == 15 || first + regs > 32 || (rm != 15 && rm != 13 && rm == rn) {
+            return Err(unimplemented);
+        }
+        let base = self.r[rn];
+        let mut loaded = [0u32; 8];
+        for (k, slot) in loaded.iter_mut().take(regs * 2).enumerate() {
+            let at = base.wrapping_add(4 * k as u32);
+            if load {
+                *slot = memory.read_u32(at).map_err(access(at))?;
+            } else {
+                memory
+                    .write_u32(at, self.s[first * 2 + k])
+                    .map_err(access(at))?;
+            }
+        }
+        if load {
+            self.s[first * 2..first * 2 + regs * 2].copy_from_slice(&loaded[..regs * 2]);
+        }
+        let size = 8 * regs as u32;
+        if rm != 15 {
+            self.r[rn] = base.wrapping_add(if rm == 13 { size } else { self.r[rm] });
+        }
+        Ok(pc.wrapping_add(4))
     }
 
     /// Single loads and stores with a 32-bit encoding (`ldr`/`str`, `ldrh`/`strh`, `ldrb`/`strb`, `ldrsh`, `ldrsb`)

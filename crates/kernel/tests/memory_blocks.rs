@@ -126,3 +126,72 @@ fn gxm_map_memory_succeeds() {
         .unwrap();
     assert_eq!(cpu.r[0], 0);
 }
+
+#[test]
+fn tls_areas_are_per_key_zeroed_and_stable() {
+    let (mut k, mut cpu, mut m) = setup();
+    let mut tls = |key: u32| {
+        cpu.r[0] = key;
+        k.call(kernel::SCE_KERNEL_GET_TLS_ADDR, &mut cpu, &mut m)
+            .unwrap();
+        cpu.r[0]
+    };
+    let (a, b) = (tls(0), tls(1));
+    assert_ne!(a, b);
+    assert_eq!(tls(0), a);
+    assert_eq!(m.read_u32(a).unwrap(), 0);
+}
+
+#[test]
+fn lightweight_mutexes_count_and_unknown_ones_are_refused() {
+    let (mut k, mut cpu, mut m) = setup();
+    let mut call = |nid: u32, r: [u32; 4]| {
+        cpu.r[..4].copy_from_slice(&r);
+        k.call(nid, &mut cpu, &mut m).map(|()| cpu.r[0])
+    };
+    let work = STACK + 0x40;
+    assert_eq!(
+        call(kernel::SCE_KERNEL_LOCK_LW_MUTEX, [work, 1, 0, 0]),
+        Err(Error::BadArgument {
+            nid: kernel::SCE_KERNEL_LOCK_LW_MUTEX
+        })
+    );
+    assert_eq!(
+        call(kernel::SCE_KERNEL_CREATE_LW_MUTEX, [work, 0, 0, 0]),
+        Ok(0)
+    );
+    assert_eq!(
+        call(kernel::SCE_KERNEL_LOCK_LW_MUTEX, [work, 1, 0, 0]),
+        Ok(0)
+    );
+    assert_eq!(
+        call(kernel::SCE_KERNEL_TRY_LOCK_LW_MUTEX, [work, 1, 0, 0]),
+        Ok(0)
+    );
+    assert_eq!(
+        call(kernel::SCE_KERNEL_UNLOCK_LW_MUTEX, [work, 2, 0, 0]),
+        Ok(0)
+    );
+    assert_eq!(
+        call(kernel::SCE_KERNEL_DELETE_LW_MUTEX, [work, 0, 0, 0]),
+        Ok(0)
+    );
+    assert!(call(kernel::SCE_KERNEL_UNLOCK_LW_MUTEX, [work, 1, 0, 0]).is_err());
+}
+
+#[test]
+fn the_main_thread_has_an_id_and_conditions_signal_nobody() {
+    let (mut k, mut cpu, mut m) = setup();
+    k.call(kernel::SCE_KERNEL_GET_THREAD_ID, &mut cpu, &mut m)
+        .unwrap();
+    assert_ne!(cpu.r[0], 0);
+    for nid in [
+        kernel::SCE_KERNEL_CREATE_LW_COND,
+        kernel::SCE_KERNEL_SIGNAL_LW_COND,
+        kernel::SCE_KERNEL_SIGNAL_LW_COND_ALL,
+        kernel::SCE_KERNEL_DELETE_LW_COND,
+    ] {
+        k.call(nid, &mut cpu, &mut m).unwrap();
+        assert_eq!(cpu.r[0], 0);
+    }
+}
