@@ -241,9 +241,18 @@ pub enum Event {
     /// One instruction ran.
     Executed,
     /// The code called an import (now answered by the kernel or redirected into the module that exports it).
-    Called { library: String, nid: u32 },
+    /// `args` are `r0`-`r3` as the caller left them, before the call changed anything.
+    Called {
+        library: String,
+        nid: u32,
+        args: [u32; 4],
+    },
     /// Only with [`System::lenient`]: an import the kernel does not implement was answered with 0.
-    Unhandled { library: String, nid: u32 },
+    Unhandled {
+        library: String,
+        nid: u32,
+        args: [u32; 4],
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -318,13 +327,14 @@ impl System {
     pub fn step(&mut self, cpu: &mut Cpu) -> Result<Event, SystemError> {
         if let Some(import) = self.stubs.get(&cpu.r[15]) {
             let (library, nid) = (import.library.clone(), import.nid);
+            let args = [cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]];
             return match self.kernel.call(nid, cpu, &mut self.memory) {
-                Ok(()) => Ok(Event::Called { library, nid }),
+                Ok(()) => Ok(Event::Called { library, nid, args }),
                 Err(Error::Unhandled { .. }) if self.lenient => {
                     cpu.r[0] = 0;
                     cpu.thumb = cpu.r[14] & 1 != 0;
                     cpu.r[15] = cpu.r[14] & !1;
-                    Ok(Event::Unhandled { library, nid })
+                    Ok(Event::Unhandled { library, nid, args })
                 }
                 Err(e) => Err(SystemError::Kernel(e)),
             };
@@ -334,7 +344,7 @@ impl System {
     }
 
     /// Calls the function at `address` (Thumb bit included) with up to four arguments and runs until it returns,
-    /// for at most `max_steps` steps; `cpu` keeps its stack pointer. Returns `r0`. `on_event` sees every step.
+    /// for at most `max_steps` steps; `cpu` keeps its stack pointer; its pc, lr, Thumb state, IT state and flags are restored when the function returns. On an error nothing is restored: the CPU stays where the callee stopped, so the failure can be inspected. Returns `r0`. `on_event` sees every step.
     pub fn call(
         &mut self,
         cpu: &mut Cpu,
@@ -343,7 +353,14 @@ impl System {
         max_steps: u64,
         mut on_event: impl FnMut(&Cpu, &Event),
     ) -> Result<u32, SystemError> {
-        let (saved_lr, saved_pc, saved_thumb) = (cpu.r[14], cpu.r[15], cpu.thumb);
+        let saved = (
+            cpu.r[14],
+            cpu.r[15],
+            cpu.thumb,
+            cpu.it,
+            [cpu.n, cpu.z, cpu.c, cpu.v],
+        );
+        cpu.it = 0; // the callee starts outside any IT block
         for (i, a) in args.iter().take(4).enumerate() {
             cpu.r[i] = *a;
         }
@@ -359,7 +376,10 @@ impl System {
             on_event(cpu, &event);
             steps += 1;
         }
-        (cpu.r[14], cpu.r[15], cpu.thumb) = (saved_lr, saved_pc, saved_thumb);
-        Ok(cpu.r[0])
+        let result = cpu.r[0];
+        let (lr, pc, thumb, it, flags) = saved;
+        (cpu.r[14], cpu.r[15], cpu.thumb, cpu.it) = (lr, pc, thumb, it);
+        [cpu.n, cpu.z, cpu.c, cpu.v] = flags;
+        Ok(result)
     }
 }

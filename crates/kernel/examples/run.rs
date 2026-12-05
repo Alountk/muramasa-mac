@@ -50,9 +50,11 @@ fn main() {
     let mut calls = 0u32;
     for (name, start) in starts {
         let mut stop = None;
-        let result = system.call(&mut cpu, start, &[0, 0], max_steps, |cpu, event| {
+        let result = system.call(&mut cpu, start, &[0, 0], max_steps, |_cpu, event| {
             total += 1;
-            if let Event::Called { library, nid } | Event::Unhandled { library, nid } = event {
+            if let Event::Called { library, nid, args } | Event::Unhandled { library, nid, args } =
+                event
+            {
                 let marker = if matches!(event, Event::Unhandled { .. }) {
                     "UNHANDLED "
                 } else {
@@ -61,7 +63,7 @@ fn main() {
                 let label = names.get(nid).map_or("?", String::as_str);
                 println!(
                     "{total:>9}: {marker}{library}::{label} ({nid:#x}) r0={:#x} r1={:#x} r2={:#x}",
-                    cpu.r[0], cpu.r[1], cpu.r[2]
+                    args[0], args[1], args[2]
                 );
                 calls += 1;
                 if calls >= max_calls && stop.is_none() {

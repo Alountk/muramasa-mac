@@ -111,6 +111,14 @@ fn two_core_registers_move_a_doubleword_or_two_singles() {
         c.r[1] = 22;
     });
     assert_eq!((c.s[2], c.s[3]), (21, 22));
+    // A pair of singles may not start at s31, a doubleword may be d31.
+    let (_, _, r) = try_run([0xec41, 0x0a3f], |_, _| {});
+    assert!(matches!(r, Err(Error::Unimplemented { .. })));
+    let (c, _) = run([0xec43, 0x2b3f], |_, c| {
+        c.r[2] = 1;
+        c.r[3] = 2;
+    });
+    assert_eq!((c.s[62], c.s[63]), (1, 2));
     // The same register twice on a load, and sp, are refused.
     for code in [[0xec54, 0x4b11], [0xec4d, 0x2b11]] {
         let (_, _, r) = try_run(code, |_, _| {});
@@ -165,4 +173,25 @@ fn structure_loads_are_not_implemented() {
     let (c, _, r) = try_run([0xf921, 0x080f], |_, _| {});
     assert!(matches!(r, Err(Error::Unimplemented { .. })));
     assert_eq!(c.r[15], BASE);
+}
+
+#[test]
+fn the_alignment_hint_is_checked_and_the_post_index_may_be_the_base() {
+    // vld1.8 {d0}, [r1:64]: faults when r1 is not 8-byte aligned, works when it is.
+    let prepare = |at: u32| move |_: &mut Memory, c: &mut Cpu| c.r[1] = at;
+    let (c, _, r) = try_run([0xf921, 0x071f], prepare(BASE + 0x101));
+    assert!(matches!(r, Err(Error::Access { address, .. }) if address == BASE + 0x101));
+    assert_eq!((c.r[15], c.s[0]), (BASE, 0));
+    run([0xf921, 0x071f], prepare(BASE + 0x108));
+    // :128 and :256 are only for two and four registers; :128 on one register is undefined.
+    let (_, _, r) = try_run([0xf921, 0x072f], prepare(BASE + 0x100));
+    assert!(matches!(r, Err(Error::Unimplemented { .. })));
+    run([0xf921, 0x0a2f], prepare(BASE + 0x110));
+    // Two registers have no :256 hint (it is reserved), four do.
+    let (_, _, r) = try_run([0xf921, 0x0a3f], prepare(BASE + 0x120));
+    assert!(matches!(r, Err(Error::Unimplemented { .. })));
+    run([0xf921, 0x023f], prepare(BASE + 0x120));
+    // vld1.8 {d0}, [r1], r1: the write-back adds the original value to itself.
+    let (c, _) = run([0xf921, 0x0701], prepare(BASE + 0x200));
+    assert_eq!(c.r[1], (BASE + 0x200).wrapping_mul(2));
 }
