@@ -60,7 +60,7 @@ fn relocations_write_words_and_both_halves_of_an_address() {
         &[0x40, 0xf2, 0x00, 0x00, 0xc0, 0xf2, 0x00, 0x00],
     )
     .unwrap();
-    let bases = [0x9000_0000, 0x9001_0000];
+    let bases = [(0x9000_0000, 0x100), (0x9001_0000, 0x100)];
     let records = [
         reloc(RelocationKind::Abs32, 1, 0, 0x2c, 0x4),
         reloc(RelocationKind::ThumbMovw, 1, 0, 0xfaa5, 0x10),
@@ -74,26 +74,83 @@ fn relocations_write_words_and_both_halves_of_an_address() {
 }
 
 #[test]
+fn a_region_may_end_at_the_last_guest_byte() {
+    let mut m = Memory::new();
+    m.map(0xffff_f000, 0x1000).unwrap();
+    m.write_u32(0xffff_fffc, 9).unwrap();
+    assert_eq!(m.read_u32(0xffff_fffc).unwrap(), 9);
+    assert_eq!(m.map(0xffff_f000, 1), Err(Error::BadRegion));
+    assert_eq!(
+        Memory::new().map(0xffff_f000, 0x1001),
+        Err(Error::BadRegion)
+    );
+}
+
+#[test]
+fn a_relocation_cannot_reach_past_its_segment_into_a_neighbour() {
+    let mut m = Memory::new();
+    m.map(0x1000, 0x1000).unwrap();
+    m.map(0x2000, 0x1000).unwrap(); // mapped right after segment 0
+    let placed = [(0x1000, 0x1000), (0x2000, 0x1000)];
+    let records = [reloc(RelocationKind::Abs32, 0, 0, 0, 0x1000)];
+    assert_eq!(
+        relocate(&mut m, &records, &placed),
+        Err(Error::Unmapped(0x2000))
+    );
+    assert_eq!(m.read_u32(0x2000).unwrap(), 0, "the neighbour is untouched");
+    // The last word of the segment is fine; a word straddling its end is not.
+    assert!(relocate(
+        &mut m,
+        &[reloc(RelocationKind::Abs32, 0, 0, 0, 0xffc)],
+        &placed
+    )
+    .is_ok());
+    assert!(relocate(
+        &mut m,
+        &[reloc(RelocationKind::Abs32, 0, 0, 0, 0xffe)],
+        &placed
+    )
+    .is_err());
+}
+
+#[test]
+fn an_instruction_split_across_two_regions_is_refused_untouched() {
+    let mut m = Memory::new();
+    m.map(0x1000, 0x1000).unwrap();
+    m.map(0x2000, 0x1000).unwrap();
+    m.write_u16(0x1ffe, 0xf240).unwrap(); // a `movw` whose second halfword is in the next region
+                                          // Declared sizes let the record through; the memory contract still refuses the split access.
+    let placed = [(0x1000, 0x2000)];
+    let records = [reloc(RelocationKind::ThumbMovw, 0, 0, 0x1234, 0xffe)];
+    assert_eq!(
+        relocate(&mut m, &records, &placed),
+        Err(Error::Unmapped(0x1ffe))
+    );
+    assert_eq!(m.read_u16(0x1ffe).unwrap(), 0xf240);
+    assert_eq!(m.read_u16(0x2000).unwrap(), 0);
+}
+
+#[test]
 fn relocations_refuse_bad_targets_and_unknown_segments() {
     let mut m = Memory::new();
     m.map(0x1000, 0x20).unwrap();
     let movw = [reloc(RelocationKind::ThumbMovw, 0, 0, 0, 0)];
     // Zeroed memory is not a `movw`.
     assert_eq!(
-        relocate(&mut m, &movw, &[0x1000]),
+        relocate(&mut m, &movw, &[(0x1000, 0x20)]),
         Err(Error::NotAnInstruction(0x1000))
     );
     // A `movt` opcode where a `movw` is expected.
     m.write(0x1000, &[0xc0, 0xf2, 0, 0]).unwrap();
     assert_eq!(
-        relocate(&mut m, &movw, &[0x1000]),
+        relocate(&mut m, &movw, &[(0x1000, 0x20)]),
         Err(Error::NotAnInstruction(0x1000))
     );
     assert_eq!(
         relocate(
             &mut m,
             &[reloc(RelocationKind::Abs32, 1, 0, 0, 0)],
-            &[0x1000]
+            &[(0x1000, 0x20)]
         ),
         Err(Error::NoBase(1))
     );
@@ -101,7 +158,7 @@ fn relocations_refuse_bad_targets_and_unknown_segments() {
         relocate(
             &mut m,
             &[reloc(RelocationKind::Abs32, 0, 0, 0, 0x40)],
-            &[0x1000]
+            &[(0x1000, 0x20)]
         ),
         Err(Error::Unmapped(0x1040))
     );

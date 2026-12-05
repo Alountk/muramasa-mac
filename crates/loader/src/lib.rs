@@ -36,11 +36,12 @@ impl Memory {
 
     /// Maps `size` zero bytes at `base`.
     pub fn map(&mut self, base: u32, size: u32) -> Result<(), Error> {
-        let end = base.checked_add(size).ok_or(Error::BadRegion)?;
-        if self
-            .regions
-            .iter()
-            .any(|r| u64::from(base) < u64::from(r.base) + r.data.len() as u64 && r.base < end)
+        // The exclusive end needs 33 bits: a region may include the last guest byte.
+        let end = u64::from(base) + u64::from(size);
+        if end > 1 << 32
+            || self.regions.iter().any(|r| {
+                u64::from(base) < u64::from(r.base) + r.data.len() as u64 && u64::from(r.base) < end
+            })
         {
             return Err(Error::BadRegion);
         }
@@ -90,23 +91,37 @@ impl Memory {
     }
 }
 
-/// Applies relocation records. `bases[i]` is where segment `i` was mapped.
-pub fn relocate(memory: &mut Memory, records: &[Relocation], bases: &[u32]) -> Result<(), Error> {
+/// Applies relocation records. `placed[i]` is `(base, size)` of segment `i` as mapped; a record may only touch bytes
+/// inside its target segment.
+pub fn relocate(
+    memory: &mut Memory,
+    records: &[Relocation],
+    placed: &[(u32, u32)],
+) -> Result<(), Error> {
     for r in records {
         let base_of = |segment: u8| {
-            bases
+            placed
                 .get(usize::from(segment))
-                .copied()
+                .map(|p| p.0)
                 .ok_or(Error::NoBase(segment))
         };
-        let at = base_of(r.target_segment)?.wrapping_add(r.offset);
+        let (target_base, target_size) = placed
+            .get(usize::from(r.target_segment))
+            .copied()
+            .ok_or(Error::NoBase(r.target_segment))?;
+        if u64::from(r.offset) + 4 > u64::from(target_size) {
+            return Err(Error::Unmapped(target_base.wrapping_add(r.offset)));
+        }
+        let at = target_base + r.offset;
         let value = r.value(base_of(r.symbol_segment)?);
         match r.kind {
             RelocationKind::Abs32 => memory.write_u32(at, value)?,
             RelocationKind::ThumbMovw | RelocationKind::ThumbMovt => {
                 // Encoding T3: first halfword `11110 i 10 0 1 0 0 imm4` (`movw`) or `... 1 1 0 0 imm4` (`movt`);
                 // second halfword `0 imm3 Rd imm8`.
-                let (first, second) = (memory.read_u16(at)?, memory.read_u16(at.wrapping_add(2))?);
+                // All four bytes must lie in one region before either halfword is patched.
+                memory.read(at, 4)?;
+                let (first, second) = (memory.read_u16(at)?, memory.read_u16(at + 2)?);
                 let opcode = if r.kind == RelocationKind::ThumbMovw {
                     0xf240
                 } else {
@@ -120,7 +135,7 @@ pub fn relocate(memory: &mut Memory, records: &[Relocation], bases: &[u32]) -> R
                 let second =
                     (second & 0x8f00) | ((imm >> 8 & 7) << 12) as u16 | (imm & 0xff) as u16;
                 memory.write_u16(at, first)?;
-                memory.write_u16(at.wrapping_add(2), second)?;
+                memory.write_u16(at + 2, second)?;
             }
         }
     }
@@ -148,36 +163,65 @@ pub struct Loaded {
 /// Page size used to place a relocatable module's later segments.
 pub const PAGE: u32 = 0x1000;
 
+/// Where a relocatable module's file was laid out: segment 0 here, each later segment on the next page.
+pub const FILE_BASE: u32 = 0x8100_0000;
+
+/// Bases of `sizes` laid out from `base`, each segment on the page after the previous one; `None` on overflow.
+fn stacked(base: u32, sizes: &[u32]) -> Option<Vec<u32>> {
+    let mut out = Vec::new();
+    let mut next = Some(u64::from(base));
+    for &size in sizes {
+        let at = next?;
+        out.push(u32::try_from(at).ok()?);
+        let end = at + u64::from(size);
+        next = Some((end + u64::from(PAGE) - 1) & !(u64::from(PAGE) - 1));
+    }
+    Some(out)
+}
+
 /// Maps the segments of `module` into `memory`. With `base` = `None` each segment goes at its own address (the main
 /// executable); with `Some(b)` segment 0 goes at `b` and every later segment on the next page after the previous
-/// one (the layout the relocation records assume), and the relocations are applied.
+/// one (the layout the relocation records assume), the relocations are applied, and the import stubs, which the
+/// file records at `FILE_BASE`-relative addresses, are moved with their segment.
 pub fn load(memory: &mut Memory, module: &Module, base: Option<u32>) -> Result<Loaded, Error> {
-    let mut bases = Vec::new();
-    let mut next = base;
-    for s in &module.segments {
-        let at = match next {
-            None => s.vaddr,
-            Some(b) => b,
-        };
+    let sizes: Vec<u32> = module.segments.iter().map(|s| s.mem_size).collect();
+    let bases = match base {
+        None => module.segments.iter().map(|s| s.vaddr).collect(),
+        Some(b) => stacked(b, &sizes).ok_or(Error::BadRegion)?,
+    };
+    for (s, &at) in module.segments.iter().zip(&bases) {
         memory.map(at, s.mem_size)?;
         memory.write(at, s.data)?;
-        bases.push(at);
-        next = next.map(|b| (b.wrapping_add(s.mem_size).wrapping_add(PAGE - 1)) & !(PAGE - 1));
     }
+    // Import stubs are recorded in file space; for a relocated module they move with their segment.
+    let file_bases = match base {
+        Some(_) => Some(stacked(FILE_BASE, &sizes).ok_or(Error::BadRegion)?),
+        None => None,
+    };
     if base.is_some() {
-        relocate(memory, &module.relocations, &bases)?;
+        let placed: Vec<(u32, u32)> = bases.iter().copied().zip(sizes.iter().copied()).collect();
+        relocate(memory, &module.relocations, &placed)?;
     }
-    let imports = module
-        .libraries
-        .iter()
-        .flat_map(|l| {
-            l.functions.iter().map(|&(nid, stub)| Import {
+    let mut imports = Vec::new();
+    for l in &module.libraries {
+        for &(nid, stub) in &l.functions {
+            let stub = match &file_bases {
+                None => stub,
+                Some(f) => f
+                    .iter()
+                    .zip(&sizes)
+                    .zip(&bases)
+                    .find(|((&from, &n), _)| stub >= from && stub - from < n)
+                    .map(|((&from, _), &to)| to + (stub - from))
+                    .ok_or(Error::Unmapped(stub))?,
+            };
+            imports.push(Import {
                 library: l.name.clone(),
                 nid,
                 stub,
-            })
-        })
-        .collect();
+            });
+        }
+    }
     Ok(Loaded {
         start: bases
             .first()
@@ -187,4 +231,25 @@ pub fn load(memory: &mut Memory, module: &Module, base: Option<u32>) -> Result<L
         bases,
         imports,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stacked;
+
+    #[test]
+    fn segments_stack_on_the_next_page() {
+        assert_eq!(
+            stacked(0x8100_0000, &[0x1001, 0x10]),
+            Some(vec![0x8100_0000, 0x8100_2000])
+        );
+        assert_eq!(stacked(0x8100_0000, &[]), Some(vec![]));
+    }
+
+    #[test]
+    fn placement_that_would_wrap_past_the_address_space_fails() {
+        // The first segment fits, the page after it is address 0x1_0000_0000: no later segment can go there.
+        assert_eq!(stacked(0xffff_e000, &[0x1001, 0x100]), None);
+        assert_eq!(stacked(0xffff_e000, &[0x1001]), Some(vec![0xffff_e000]));
+    }
 }

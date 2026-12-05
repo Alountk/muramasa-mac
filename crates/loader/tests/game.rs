@@ -92,6 +92,13 @@ fn relocating_a_module_moves_exactly_its_targets() {
                 }
             }
         }
+        // Import stubs moved with their segment: same set, each shifted by the difference of the bases, all mapped.
+        assert_eq!(a.imports.len(), b.imports.len());
+        for (x, y) in a.imports.iter().zip(&b.imports) {
+            assert_eq!((&x.library, x.nid), (&y.library, y.nid), "{name}");
+            assert_eq!(y.stub.wrapping_sub(x.stub), delta, "{name}: {x:?}");
+            assert!(moved.read(y.stub, 4).is_ok(), "{name}: {y:?}");
+        }
         // Spot check a word relocation: it moved by the difference of the bases.
         let w = module
             .relocations
