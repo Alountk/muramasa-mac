@@ -353,6 +353,9 @@ impl Cpu {
                         loaded[n] = memory.read_u32(address).map_err(access(address))?;
                         address = address.wrapping_add(4);
                     }
+                    if list >> 15 & 1 != 0 && loaded[15] & 3 == 2 {
+                        return Err(unimplemented(op)); // an ARM-state target must be word aligned
+                    }
                     for n in (0..15).filter(|n| list >> n & 1 != 0) {
                         self.r[n] = loaded[n];
                     }
@@ -634,6 +637,9 @@ impl Cpu {
                 address = address.wrapping_add(4);
             }
             let mut next = next;
+            if load && list >> 15 & 1 != 0 && loaded[15] & 3 == 2 {
+                return Err(unimplemented); // an ARM-state target must be word aligned
+            }
             if load {
                 for n in (0..15).filter(|n| list >> n & 1 != 0) {
                     self.r[n] = loaded[n];
@@ -689,7 +695,7 @@ impl Cpu {
         if h & 0xfff0 == 0xe8d0 && l & 0xffe0 == 0xf000 {
             // tbb / tbh: a branch forward by a table entry.
             let rm = usize::from(l & 0xf);
-            if rm == 13 || rm == 15 {
+            if rn == 13 || rm == 13 || rm == 15 {
                 return Err(unimplemented);
             }
             let base = self.read(rn);

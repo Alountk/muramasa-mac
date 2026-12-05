@@ -213,3 +213,19 @@ fn exclusive_accesses_are_not_implemented() {
     assert!(matches!(r, Err(Error::Unimplemented { .. })));
     assert_eq!(c.r[15], BASE);
 }
+
+#[test]
+fn a_misaligned_arm_target_and_an_sp_table_base_are_refused_without_effect() {
+    // pop.w {r4, pc} whose loaded pc has bits [1:0] = 10.
+    let (c, _, r) = try_run(multiple(true, true, true, 13, 1 << 4 | 1 << 15), |m, c| {
+        c.r[13] = BASE + 0xf4;
+        m.write_u32(BASE + 0xf4, 7).unwrap();
+        m.write_u32(BASE + 0xf8, BASE + 0x202).unwrap();
+    });
+    assert!(matches!(r, Err(Error::Unimplemented { .. })));
+    assert_eq!((c.r[4], c.r[13], c.r[15]), (0, BASE + 0xf4, BASE));
+    // tbb [sp, r0]
+    let (c, _, r) = try_run([0xe8dd, 0xf000], |_, c| c.r[13] = BASE + 0x100);
+    assert!(matches!(r, Err(Error::Unimplemented { .. })));
+    assert_eq!(c.r[15], BASE);
+}
