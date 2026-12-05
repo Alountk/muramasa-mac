@@ -163,6 +163,9 @@ pub struct Loaded {
     /// Where each segment of the module was mapped.
     pub bases: Vec<u32>,
     pub imports: Vec<Import>,
+    /// Every exported function and variable as (NID, guest address), rebased like the stubs; a function's Thumb bit
+    /// is kept. Thread-local variables are not addresses and are left out.
+    pub exports: Vec<(u32, u32)>,
     /// The start routine's address (module information `+0x44`, a segment-0 offset, plus the load base). The Thumb bit
     /// is not included: the export table gives the same routine with it set.
     pub start: u32,
@@ -189,9 +192,12 @@ fn stacked(base: u32, sizes: &[u32]) -> Option<Vec<u32>> {
 
 /// Maps the segments of `module` into `memory`. With `base` = `None` each segment goes at its own address (the main
 /// executable); with `Some(b)` segment 0 goes at `b` and every later segment on the next page after the previous
-/// one (the layout the relocation records assume), the relocations are applied, and the import stubs, which the
+/// one (the layout the relocation records assume; `b` must be page aligned), the relocations are applied, and the import stubs, which the
 /// file records at `FILE_BASE`-relative addresses, are moved with their segment.
 pub fn load(memory: &mut Memory, module: &Module, base: Option<u32>) -> Result<Loaded, Error> {
+    if base.is_some_and(|b| b & (PAGE - 1) != 0) {
+        return Err(Error::BadRegion); // the segments are laid out on pages, and bit 0 of an address is the Thumb bit
+    }
     let sizes: Vec<u32> = module.segments.iter().map(|s| s.mem_size).collect();
     let bases = match base {
         None => module.segments.iter().map(|s| s.vaddr).collect(),
@@ -210,19 +216,23 @@ pub fn load(memory: &mut Memory, module: &Module, base: Option<u32>) -> Result<L
         let placed: Vec<(u32, u32)> = bases.iter().copied().zip(sizes.iter().copied()).collect();
         relocate(memory, &module.relocations, &placed)?;
     }
+    // File-space addresses (stubs, exports) move with their segment for a relocated module.
+    let rebase = |address: u32| -> Result<u32, Error> {
+        match &file_bases {
+            None => Ok(address),
+            Some(f) => f
+                .iter()
+                .zip(&sizes)
+                .zip(&bases)
+                .find(|((&from, &n), _)| address >= from && address - from < n)
+                .map(|((&from, _), &to)| to + (address - from))
+                .ok_or(Error::Unmapped(address)),
+        }
+    };
     let mut imports = Vec::new();
     for l in &module.libraries {
         for &(nid, stub) in &l.functions {
-            let stub = match &file_bases {
-                None => stub,
-                Some(f) => f
-                    .iter()
-                    .zip(&sizes)
-                    .zip(&bases)
-                    .find(|((&from, &n), _)| stub >= from && stub - from < n)
-                    .map(|((&from, _), &to)| to + (stub - from))
-                    .ok_or(Error::Unmapped(stub))?,
-            };
+            let stub = rebase(stub)?;
             imports.push(Import {
                 library: l.name.clone(),
                 nid,
@@ -230,7 +240,18 @@ pub fn load(memory: &mut Memory, module: &Module, base: Option<u32>) -> Result<L
             });
         }
     }
+    let mut exports = Vec::new();
+    for e in &module.exports {
+        // The functions and variables are addresses; the thread-local variables that follow them are not.
+        let placed = usize::from(e.functions) + e.variables as usize;
+        for &(nid, address) in e.symbols.iter().take(placed) {
+            // The Thumb bit is not part of the address: it must not decide which segment holds the symbol.
+            let moved = rebase(address & !1)? | (address & 1);
+            exports.push((nid, moved));
+        }
+    }
     Ok(Loaded {
+        exports,
         start: bases
             .first()
             .copied()

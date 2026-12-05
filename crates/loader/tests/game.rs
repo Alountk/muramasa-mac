@@ -115,3 +115,46 @@ fn relocating_a_module_moves_exactly_its_targets() {
         assert_eq!(y.wrapping_sub(x), delta, "{name}");
     }
 }
+
+/// Exported symbols move with their segment (the Thumb bit stays), and every function lands on readable code.
+#[test]
+fn exports_are_rebased_and_point_into_mapped_memory() {
+    for name in ["libult", "libface", "libc", "libsmart", "libfios2"] {
+        let Some(bytes) = read(module_path(&format!("{name}.suprx.elf"))) else {
+            return;
+        };
+        let module = Module::parse(&bytes).unwrap();
+        let (mut home, mut moved) = (Memory::new(), Memory::new());
+        let a = load(&mut home, &module, Some(0x8100_0000)).unwrap();
+        let b = load(&mut moved, &module, Some(0x9230_0000)).unwrap();
+        let total: usize = module
+            .exports
+            .iter()
+            .map(|e| usize::from(e.functions) + e.variables as usize)
+            .sum();
+        assert!(total > 0, "{name}");
+        assert_eq!((a.exports.len(), b.exports.len()), (total, total), "{name}");
+        // A base that is not page aligned is refused (bit 0 of an export is the Thumb bit, and segments sit on pages).
+        assert!(load(&mut Memory::new(), &module, Some(0x9230_0001)).is_err());
+        let delta = 0x9230_0000u32 - 0x8100_0000;
+        for (x, y) in a.exports.iter().zip(&b.exports) {
+            assert_eq!(x.0, y.0, "{name}: same symbol order");
+            assert_eq!(y.1.wrapping_sub(x.1), delta, "{name}: {x:?}");
+            assert!(moved.read_u8(y.1 & !1).is_ok(), "{name}: {y:?}");
+        }
+    }
+}
+
+/// The executable's exports stay where the file says (it is not relocated).
+#[test]
+fn the_executable_exports_its_start_function() {
+    let path = match std::env::var_os("MURAMASA_EBOOT") {
+        Some(p) => PathBuf::from(p),
+        None => root().join("eboot.bin.elf"),
+    };
+    let Some(bytes) = read(path) else { return };
+    let module = Module::parse(&bytes).unwrap();
+    let mut memory = Memory::new();
+    let loaded = load(&mut memory, &module, None).unwrap();
+    assert!(loaded.exports.iter().any(|&(_, a)| a == 0x8121_2dd1));
+}
