@@ -28,6 +28,12 @@ fn main() {
 
     let mut system = System::new();
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
+    // `app0:` is the game's own content: MURAMASA_APP0 lists host directories, a patch before its base.
+    if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
+        system
+            .kernel
+            .mount("app0", std::env::split_paths(&dirs).collect());
+    }
     let mut cpu = Cpu::new(0);
     let (stack_base, stack_size) = (0x7000_0000u32, 0x10_0000u32);
     system.memory.map(stack_base, stack_size).expect("stack");
