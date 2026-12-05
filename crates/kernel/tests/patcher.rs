@@ -387,3 +387,25 @@ fn an_unreadable_blend_description_is_refused_and_a_null_one_is_fine() {
     assert_eq!(make(&mut r, 0), 0, "no blending");
     assert_eq!(make(&mut r, ATTRS), 0, "a readable description");
 }
+
+#[test]
+fn a_region_that_cannot_be_mapped_fails_before_the_output_is_written() {
+    let mut r = Rig::new();
+    // Something already covers the handle region: mapping it fails.
+    r.memory.map(0x6020_0000, 0x1000).unwrap();
+    r.memory.write_u32(OUT, 0x1234_5678).unwrap();
+    let mut cpu = Cpu::new(0);
+    cpu.r[..4].copy_from_slice(&[PARAMS, OUT, 0, 0]);
+    cpu.r[13] = SP;
+    cpu.r[14] = 0x8100_0101;
+    assert!(r
+        .kernel
+        .call(SCE_GXM_SHADER_PATCHER_CREATE, &mut cpu, &mut r.memory)
+        .is_err());
+    assert_eq!(
+        r.memory.read_u32(OUT).unwrap(),
+        0x1234_5678,
+        "the output is untouched"
+    );
+    assert_eq!(r.kernel.patchers().live_objects(), 0);
+}

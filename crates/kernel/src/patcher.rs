@@ -78,13 +78,21 @@ impl Kernel {
         Some(REGION + slot * STRIDE)
     }
 
-    /// Takes the handle `patcher_next_handle` offered, once the guest write that publishes it has succeeded. The
-    /// region is mapped here, so a failed publication leaves nothing behind.
-    fn patcher_take_handle(&mut self, memory: &mut Memory) -> Result<(), Error> {
-        if !self.patchers.mapped {
+    /// Publishes the handle `patcher_next_handle` offered at the guest address `out` and takes it. The handle
+    /// region is mapped first (an unmappable region fails before anything is written), and a mapping made by
+    /// this call is undone if the write fails, so an error leaves nothing behind.
+    fn patcher_publish(&mut self, memory: &mut Memory, handle: u32, out: u32) -> Result<(), Error> {
+        let newly_mapped = !self.patchers.mapped;
+        if newly_mapped {
             memory.map(REGION, REGION_SIZE).map_err(Error::Memory)?;
-            self.patchers.mapped = true;
         }
+        if let Err(e) = memory.write_u32(out, handle) {
+            if newly_mapped {
+                memory.unmap(REGION);
+            }
+            return Err(Error::Memory(e));
+        }
+        self.patchers.mapped = true;
         if self.patchers.free_slots.pop().is_none() {
             self.patchers.slots_used += 1;
         }
@@ -159,8 +167,7 @@ impl Kernel {
                 let Some(handle) = self.patcher_next_handle() else {
                     return ret(ERR_INVALID_VALUE);
                 };
-                memory.write_u32(a1, handle).map_err(Error::Memory)?;
-                self.patcher_take_handle(memory)?;
+                self.patcher_publish(memory, handle, a1)?;
                 self.patchers.patchers.push(handle);
                 ret(0)
             }
@@ -196,8 +203,7 @@ impl Kernel {
                 let Some(handle) = self.patcher_next_handle() else {
                     return ret(ERR_INVALID_VALUE);
                 };
-                memory.write_u32(a2, handle).map_err(Error::Memory)?;
-                self.patcher_take_handle(memory)?;
+                self.patcher_publish(memory, handle, a2)?;
                 self.patchers.registered.insert(handle, (a0, a1));
                 ret(0)
             }
@@ -292,8 +298,7 @@ impl Kernel {
         let Some(handle) = self.patcher_next_handle() else {
             return Ok(Some(Res::Ret(ERR_INVALID_VALUE)));
         };
-        memory.write_u32(out, handle).map_err(Error::Memory)?;
-        self.patcher_take_handle(memory)?;
+        self.patcher_publish(memory, handle, out)?;
         self.patchers.built.insert(
             handle,
             Built {
