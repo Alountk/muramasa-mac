@@ -105,7 +105,7 @@ impl Cpu {
         if a & 0b10000 != 0 && a & 0b10110 != 0b10110 && c & 0b0101 == 0b0100 {
             return self.neon_by_scalar(h, l);
         }
-        if a & 0b10000 != 0 && a & 0b00111 != 0 && c & 1 == 1 {
+        if a & 0b10000 != 0 && (a & 0b00111 != 0 || l >> 7 & 1 == 1) && c & 1 == 1 {
             return self.neon_shift_immediate(h, l);
         }
         if a & 0b10110 == 0b10110 && b == 12 && c & 0b1001 == 0 && u == 1 {
@@ -164,6 +164,10 @@ impl Cpu {
             self.vreg(rd, quad),
         );
         let bits = 8u32 << size;
+        // Only the integer add/subtract (and their 64-bit forms) accept size 3; the other integer groups are UNDEFINED.
+        if size == 3 && matches!((b, c & 1), (3 | 6 | 9, _) | (8, 1)) {
+            return None;
+        }
         let result = match (b, c & 1) {
             // vadd / vsub
             (8, 0) => lanes(x, y, bits, quad, |a, b| {
@@ -220,7 +224,7 @@ impl Cpu {
                         return None;
                     }
                     let pair = |p: f32, q: f32| match (b, sub) {
-                        (13, _) => (p + q).to_bits(),
+                        (13, _) => std_bits(p + q),
                         (_, false) => fmax(p, q),
                         (_, true) => fmin(p, q),
                     };
@@ -232,11 +236,14 @@ impl Cpu {
                 let count = if quad { 4 } else { 2 };
                 for i in 0..count {
                     let (p, q, r) = (lhs[i], rhs[i], accum[i]);
-                    let bits_of = |v: f32| v.to_bits();
+                    let bits_of = std_bits;
                     out[i] = match (b, c & 1, u) {
                         (13, 0, 0) => bits_of(if sub { p - q } else { p + q }),
                         (13, 0, 1) if sub => bits_of((p - q).abs()),
-                        (13, 1, 0) => bits_of(if sub { r - p * q } else { r + p * q }),
+                        (13, 1, 0) => {
+                            let product = fz(p * q);
+                            bits_of(if sub { r - product } else { r + product })
+                        }
                         (13, 1, 1) if !sub => bits_of(p * q),
                         (14, 0, 0) if !sub => mask(p == q),
                         (14, 0, 1) => mask(if sub { p > q } else { p >= q }),
@@ -245,9 +252,13 @@ impl Cpu {
                             let zero_inf =
                                 p.is_infinite() && q == 0.0 || q.is_infinite() && p == 0.0;
                             if sub {
-                                (if zero_inf { 1.0 } else { (3.0 - p * q) / 2.0 }).to_bits()
+                                std_bits(if zero_inf {
+                                    1.5
+                                } else {
+                                    (3.0 - fz(p * q)) / 2.0
+                                })
                             } else {
-                                (if zero_inf { 2.0 } else { 2.0 - p * q }).to_bits()
+                                std_bits(if zero_inf { 2.0 } else { 2.0 - fz(p * q) })
                             }
                         }
                         (15, 0, 0) => {
@@ -298,6 +309,9 @@ impl Cpu {
                 return Err(unimplemented);
             }
             size_bytes = 1u32 << size;
+            if l >> 4 & 1 == 1 && base & (size_bytes - 1) != 0 {
+                return Err(Error::Access { pc, address: base }); // `:16` / `:32` on a misaligned address
+            }
             let value = match size_bytes {
                 1 => u64::from(memory.read_u8(base).map_err(access(base))?) * 0x0101_0101_0101_0101,
                 2 => {
@@ -323,6 +337,15 @@ impl Cpu {
                 return Err(unimplemented);
             }
             size_bytes = 1u32 << size;
+            // An explicit alignment (`:16`, `:32`) faults when the address is not aligned that much.
+            let aligned = match size {
+                1 => l >> 4 & 1 == 1,
+                2 => l >> 4 & 3 == 3,
+                _ => false,
+            };
+            if aligned && base & (size_bytes - 1) != 0 {
+                return Err(Error::Access { pc, address: base });
+            }
             let bits = 8 * size_bytes;
             let shift = (index as u32) * bits;
             let lane_mask = if bits == 64 {
@@ -478,15 +501,15 @@ impl Cpu {
         let lane = self.dreg(scalar_reg) >> (index as u32 * bits) & ((1u64 << bits) - 1);
         let (x, acc) = (self.vreg(rn, quad), self.vreg(rd, quad));
         let result = if float {
-            let scalar = f32::from_bits(lane as u32);
+            let scalar = fz(f32::from_bits(lane as u32));
             let (inputs, accum) = (f32_lanes(x), f32_lanes(acc));
             let mut out = [0u32; 4];
             for i in 0..(if quad { 4 } else { 2 }) {
-                let product = inputs[i] * scalar;
+                let product = fz(inputs[i] * scalar);
                 out[i] = match opcode >> 2 {
-                    0 => (accum[i] + product).to_bits(),
-                    1 => (accum[i] - product).to_bits(),
-                    _ => product.to_bits(),
+                    0 => std_bits(accum[i] + product),
+                    1 => std_bits(accum[i] - product),
+                    _ => std_bits(product),
                 };
             }
             from_f32_lanes(out, quad)
@@ -655,19 +678,20 @@ impl Cpu {
             let op = opc2 & 7;
             let result = if float {
                 let mut out = [0u32; 4];
-                for (slot, v) in out
+                for (slot, raw) in out
                     .iter_mut()
-                    .zip(f32_lanes(x))
+                    .zip([0, 32, 64, 96].map(|s| (x >> s) as u32))
                     .take(if quad { 4 } else { 2 })
                 {
+                    let v = fz(f32::from_bits(raw));
                     *slot = match op {
                         0 => mask(v > 0.0),
                         1 => mask(v >= 0.0),
                         2 => mask(v == 0.0),
                         3 => mask(v <= 0.0),
                         4 => mask(v < 0.0),
-                        6 => v.to_bits() & 0x7fff_ffff,
-                        7 => v.to_bits() ^ 0x8000_0000,
+                        6 => raw & 0x7fff_ffff,
+                        7 => raw ^ 0x8000_0000,
                         _ => return None,
                     };
                 }
@@ -733,8 +757,28 @@ fn fmin(a: f32, b: f32) -> u32 {
     }
 }
 
+/// The four single-precision lanes of `v` with denormal inputs flushed to zero: Advanced SIMD always runs with the
+/// standard FPSCR value (FZ = 1, DN = 1, round to nearest), whatever the guest put in FPSCR.
 fn f32_lanes(v: u128) -> [f32; 4] {
-    [0, 32, 64, 96].map(|s| f32::from_bits((v >> s) as u32))
+    [0, 32, 64, 96].map(|s| fz(f32::from_bits((v >> s) as u32)))
+}
+
+/// Flushes a denormal to a zero of the same sign.
+fn fz(v: f32) -> f32 {
+    if v.is_subnormal() {
+        f32::from_bits(v.to_bits() & 0x8000_0000)
+    } else {
+        v
+    }
+}
+
+/// The bits of a result under the standard FPSCR value: denormals flushed, any NaN the default NaN.
+fn std_bits(v: f32) -> u32 {
+    if v.is_nan() {
+        DEFAULT_NAN
+    } else {
+        fz(v).to_bits()
+    }
 }
 
 fn from_f32_lanes(bits: [u32; 4], quad: bool) -> u128 {
@@ -815,7 +859,8 @@ fn rsqrt_estimate(input: u32) -> u32 {
 
 const DEFAULT_NAN: u32 = 0x7fc0_0000;
 
-/// `FPRecipEstimate` for a single, round-to-nearest, no flush to zero, bits in and out.
+/// `FPRecipEstimate` for a single, bits in and out. Denormal inputs are flushed by the caller (Advanced SIMD runs
+/// with FZ = 1), so a denormal never reaches it here.
 fn recip_estimate_f32(bits: u32) -> u32 {
     let (sign, exp, frac) = (
         bits & 0x8000_0000,

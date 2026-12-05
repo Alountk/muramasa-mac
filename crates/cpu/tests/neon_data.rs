@@ -557,11 +557,112 @@ fn single_element_to_all_lanes() {
     });
     assert_eq!(d(&c, 0), 0xbeef_beef_beef_beef);
     // pc as the base, and the vld2 .. vld4 forms, stay unimplemented.
-    for l in [0x0c8f | 0xf0, 0x0100 | 0x0880] {
-        let (_, _, r) = try_run(
-            [0xf9a0 | if l == 0x0c8f | 0xf0 { 0xf } else { 0 }, l],
-            |_, c| c.r[0] = DATA,
-        );
-        assert!(matches!(r, Err(Error::Unimplemented { .. })), "{l:#x}");
+    for code in [[0xf9af, 0x0c8f], [0xf9a0, 0x0d8f]] {
+        let (_, _, r) = try_run(code, |_, c| c.r[0] = DATA);
+        assert!(matches!(r, Err(Error::Unimplemented { .. })), "{code:x?}");
     }
+}
+
+#[test]
+fn explicit_alignment_faults_on_a_misaligned_address() {
+    // vld1.16 {d0[1]}, [r0:16] and vld1.32 {d0[]}, [r0:32] at odd and half-aligned addresses.
+    for (code, address) in [
+        ([0xf9a0, 0x0410 | 1 << 6 | 0xf], DATA + 1),
+        ([0xf9a0, 0x0c9f], DATA + 2),
+    ] {
+        let (c, _, r) = try_run(code, |_, c| {
+            c.r[0] = address;
+            set(c, 0, 5);
+        });
+        assert!(
+            matches!(r, Err(Error::Access { address: a, .. }) if a == address),
+            "{code:x?}"
+        );
+        assert_eq!((d(&c, 0), c.r[0], c.r[15]), (5, address, BASE));
+    }
+    // The same encodings are fine when aligned.
+    run([0xf9a0, 0x0410 | 1 << 6 | 0xf], |_, c| c.r[0] = DATA + 2);
+}
+
+#[test]
+fn sixty_four_bit_shifts_with_a_small_immediate() {
+    // vshr.u64 d0, d1, #64: L = 1, imm6 = 0, the result is zero.
+    assert_eq!(
+        on_d(shift_l(1, 0, 0, (0, 1)), 7, 0xffff_ffff_ffff_ffff, 0),
+        0
+    );
+    // vshr.u64 #63 keeps the top bit.
+    assert_eq!(on_d(shift_l(1, 1, 0, (0, 1)), 7, 1 << 63, 0), 1);
+}
+
+fn shift_l(u: u16, imm6: u16, opcode: u16, (vd, vm): (u16, u16)) -> [u16; 2] {
+    let mut code = shift(u, imm6, opcode, 0, (vd, vm));
+    code[1] |= 1 << 7;
+    code
+}
+
+#[test]
+fn integer_groups_that_are_undefined_for_64_bit_lanes_are_refused() {
+    // vmla.i64 (size 3), vmul, vmax, vcgt and vceq with size 3.
+    for code in [
+        three(0, 3, 9, 0, 0, REGS),
+        three(0, 3, 9, 1, 0, REGS),
+        three(0, 3, 6, 0, 0, REGS),
+        three(0, 3, 3, 0, 0, REGS),
+        three(1, 3, 8, 1, 0, REGS),
+    ] {
+        let (c, _, r) = try_run(code, |_, c| set(c, 0, 9));
+        assert!(matches!(r, Err(Error::Unimplemented { .. })), "{code:x?}");
+        assert_eq!((d(&c, 0), c.r[15]), (9, BASE));
+    }
+    // vadd.i64 is defined.
+    assert_eq!(on_d(three(0, 3, 8, 0, 0, REGS), 0, 1, 2), 3);
+}
+
+#[test]
+fn advanced_simd_flushes_denormals_and_uses_the_default_nan() {
+    let tiny = f32::from_bits(1);
+    // vadd.f32: a denormal input is flushed to zero.
+    let (c, _) = run(three(0, 0, 13, 0, 0, REGS), |_, c| {
+        setf(c, 1, [tiny, 1.0]);
+        setf(c, 2, [0.0, 1.0]);
+    });
+    assert_eq!((c.s[0], c.s[1]), (0, 2.0f32.to_bits()));
+    // vceq.f32 of a denormal against zero is true.
+    let (c, _) = run(three(0, 0, 14, 0, 0, REGS), |_, c| {
+        setf(c, 1, [tiny, 1.0]);
+        setf(c, 2, [0.0, 1.0]);
+    });
+    assert_eq!((c.s[0], c.s[1]), (u32::MAX, u32::MAX));
+    // A NaN operand gives the default NaN, whatever its payload.
+    let (c, _) = run(three(0, 0, 13, 0, 0, REGS), |_, c| {
+        c.s[2] = 0x7fc1_2345;
+        c.s[3] = 0;
+        setf(c, 2, [f32::from_bits(0x7fc1_2345), 0.0]);
+        setf(c, 1, [1.0, 0.0]);
+    });
+    assert_eq!(c.s[0], 0x7fc0_0000);
+    // vrecpe.f32 of a denormal flushes it, so the result is infinity.
+    let (c, _) = run(misc(2, 3, 0b1010, 0, (0, 1)), |_, c| {
+        setf(c, 1, [f32::from_bits(0x0040_0000); 2])
+    });
+    assert_eq!(c.s[0], 0x7f80_0000);
+    // vabs.f32 is a bit operation and keeps a denormal's magnitude.
+    let (c, _) = run(misc(2, 1, 0b1110, 0, (0, 1)), |_, c| {
+        setf(c, 1, [f32::from_bits(0x8000_0001); 2])
+    });
+    assert_eq!(c.s[0], 1);
+}
+
+#[test]
+fn zero_times_infinity_in_the_newton_steps() {
+    let inf = f32::INFINITY;
+    assert_eq!(
+        float_op(0, 0, 15, 1, [0.0; 2], [0.0, inf], [inf, 0.0]),
+        [2.0; 2]
+    ); // vrecps
+    assert_eq!(
+        float_op(0, 2, 15, 1, [0.0; 2], [0.0, inf], [inf, 0.0]),
+        [1.5; 2]
+    ); // vrsqrts
 }

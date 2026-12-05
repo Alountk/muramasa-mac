@@ -1529,8 +1529,11 @@ impl Cpu {
         if size == 3 || (signed && (!load || size == 2)) {
             return Err(unimplemented);
         }
-        if rt == 15 && load && size == 0 {
-            // `pld`, `pldw` and `pli`: preload hints. They have no architectural effect and never fault.
+        // The register-offset form is `0000 00 imm2 Rm` in the second halfword; Rm = sp or pc is unpredictable.
+        let register_form = !imm12_form && l >> 6 & 0x3f == 0;
+        let rm_unsupported = register_form && matches!(l & 0xf, 13 | 15);
+        if rt == 15 && load && size <= 1 && !rm_unsupported {
+            // `pld`, `pldw`, `pli` and the unallocated hints beside them: no architectural effect, never fault.
             return Ok(pc.wrapping_add(4));
         }
         if rt == 15 && (!load || size != 2) {
