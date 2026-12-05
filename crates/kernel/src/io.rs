@@ -4,7 +4,6 @@ use crate::{Error, Kernel, Res};
 use loader::Memory;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -51,11 +50,12 @@ impl Vfs {
                 _ => return None,
             }
         }
-        self.mounts
-            .get(device)?
-            .iter()
-            .map(|root| root.join(&relative))
-            .find(|p| p.exists())
+        self.mounts.get(device)?.iter().find_map(|root| {
+            // Symbolic links must not lead out of the mounted directory.
+            let root = root.canonicalize().ok()?;
+            let found = root.join(&relative).canonicalize().ok()?;
+            found.starts_with(&root).then_some(found)
+        })
     }
 }
 
@@ -188,10 +188,8 @@ impl Kernel {
             return Ok(Res::Ret(ERR_BADF));
         };
         let mut data = vec![0u8; size.min(1 << 24) as usize];
-        let read = match at {
-            Some(offset) => open.file.read_at(&mut data, offset),
-            None => open.file.read(&mut data),
-        };
+        // The position is ours, not the host file's: nothing moves until the guest has its bytes.
+        let read = open.file.read_at(&mut data, at.unwrap_or(open.position));
         let Ok(n) = read else {
             return Ok(Res::Ret(ERR_INVAL));
         };
@@ -214,16 +212,15 @@ impl Kernel {
                 .and_then(|p| p.checked_add(offset)),
             2 => open
                 .file
-                .seek(SeekFrom::End(0))
+                .metadata()
                 .ok()
-                .and_then(|end| i64::try_from(end).ok())
+                .and_then(|m| i64::try_from(m.len()).ok())
                 .and_then(|end| end.checked_add(offset)),
             _ => None,
         };
         match target.and_then(|t| u64::try_from(t).ok()) {
             Some(position) => {
                 open.position = position;
-                let _ = open.file.seek(SeekFrom::Start(position));
                 Res::Ret64(position)
             }
             None => Res::Ret64(u64::from(ERR_INVAL) | 0xffff_ffff_0000_0000),

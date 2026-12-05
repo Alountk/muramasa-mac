@@ -183,3 +183,34 @@ fn getstat_fills_the_stat_block() {
         0x8001_0002
     );
 }
+
+#[test]
+fn a_symbolic_link_cannot_lead_out_of_the_mounted_directory() {
+    let mut r = Rig::new("symlink");
+    std::os::unix::fs::symlink(r.dir.join("secret.txt"), r.dir.join("app/leak")).unwrap();
+    std::os::unix::fs::symlink(r.dir.join("app/a.bin"), r.dir.join("app/inside")).unwrap();
+    assert_eq!(r.open("app0:/leak", 1), 0x8001_0002);
+    // A link that stays inside the directory is fine.
+    let fd = r.open("app0:/inside", 1);
+    assert_eq!(r.call(SCE_IO_READ, [fd, BUF, 2, 0], &[]).0, 2);
+}
+
+#[test]
+fn failed_calls_leave_the_file_position_where_it_was() {
+    let mut r = Rig::new("position");
+    let fd = r.open("app0:/a.bin", 1);
+    assert_eq!(r.call(SCE_IO_LSEEK, [fd, 0, 2, 0], &[0]), (2, 0));
+    // A read into unmapped memory fails without consuming the file.
+    r.cpu.r[..4].copy_from_slice(&[fd, 0xdead_0000, 4, 0]);
+    assert!(r
+        .kernel
+        .call(SCE_IO_READ, &mut r.cpu, &mut r.memory)
+        .is_err());
+    // A seek before the start (end-relative, -11 on a ten-byte file) is rejected and moves nothing.
+    assert_eq!(
+        r.call(SCE_IO_LSEEK, [fd, 0, 0xffff_fff5, 0xffff_ffff], &[2]),
+        (0x8001_0016, 0xffff_ffff)
+    );
+    assert_eq!(r.call(SCE_IO_READ, [fd, BUF, 2, 0], &[]).0, 2);
+    assert_eq!(r.text(2), b"23");
+}
