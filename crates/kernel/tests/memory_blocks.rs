@@ -44,6 +44,20 @@ fn sizes_round_up_and_blocks_never_overlap() {
 }
 
 #[test]
+fn a_default_kernel_is_a_new_one_and_options_are_refused() {
+    let (_, mut cpu, mut m) = setup();
+    let mut k = Kernel::default();
+    let uid = alloc(&mut k, &mut cpu, &mut m, 0x1000).unwrap();
+    assert_ne!((uid, k.block(uid).unwrap().base), (0, 0));
+    cpu.r[2] = 0x1000;
+    cpu.r[3] = 0x6000_0000; // a non-null options pointer
+    assert!(matches!(
+        k.call(kernel::SCE_KERNEL_ALLOC_MEM_BLOCK, &mut cpu, &mut m),
+        Err(Error::BadArgument { .. })
+    ));
+}
+
+#[test]
 fn the_base_is_stored_through_the_pointer() {
     let (mut k, mut cpu, mut m) = setup();
     let uid = alloc(&mut k, &mut cpu, &mut m, 0x1000).unwrap();

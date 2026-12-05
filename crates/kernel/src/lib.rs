@@ -35,11 +35,17 @@ pub struct Block {
     pub size: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Kernel {
     blocks: HashMap<u32, Block>,
     next_uid: u32,
     next_base: u32,
+}
+
+impl Default for Kernel {
+    fn default() -> Kernel {
+        Kernel::new()
+    }
 }
 
 impl Kernel {
@@ -60,7 +66,7 @@ impl Kernel {
     /// stack), the result goes to `r0`, and execution resumes at the caller (`lr`). On error nothing has changed.
     pub fn call(&mut self, nid: u32, cpu: &mut Cpu, memory: &mut Memory) -> Result<(), Error> {
         let result = match nid {
-            SCE_KERNEL_ALLOC_MEM_BLOCK => self.alloc_mem_block(nid, cpu.r[2], memory)?,
+            SCE_KERNEL_ALLOC_MEM_BLOCK => self.alloc_mem_block(nid, cpu.r[2], cpu.r[3], memory)?,
             SCE_KERNEL_GET_MEM_BLOCK_BASE => {
                 self.get_mem_block_base(nid, cpu.r[0], cpu.r[1], memory)?
             }
@@ -75,8 +81,18 @@ impl Kernel {
     }
 
     /// `SceUID sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceSize size, opt)`: maps a
-    /// fresh zeroed block of `size` bytes (rounded up to 4 KiB) and returns its uid. The type is not consulted.
-    fn alloc_mem_block(&mut self, nid: u32, size: u32, memory: &mut Memory) -> Result<u32, Error> {
+    /// fresh zeroed block of `size` bytes (rounded up to 4 KiB) and returns its uid. The type is not consulted and a
+    /// non-null `opt` is refused.
+    fn alloc_mem_block(
+        &mut self,
+        nid: u32,
+        size: u32,
+        options: u32,
+        memory: &mut Memory,
+    ) -> Result<u32, Error> {
+        if options != 0 {
+            return Err(Error::BadArgument { nid }); // the options (a fixed address, alignment) are not supported
+        }
         let size = size
             .checked_add(0xfff)
             .map(|s| s & !0xfff)
