@@ -1,7 +1,8 @@
 //! Runs the user's own executable from its entry point until the interpreter meets something it does not model
-//! yet. Calls into imported functions are logged and answered with 0 (there is no system layer yet). Usage:
-//! `cargo run --release -p cpu --example run -- game/eboot.bin.elf [max-steps]`
+//! yet. Calls into imported functions go to the `kernel` crate; the run stops at the first one it does not implement. Usage:
+//! `cargo run --release -p kernel --example run -- game/eboot.bin.elf [max-steps]`
 use cpu::Cpu;
+use kernel::Kernel;
 use loader::{load, Memory};
 use sce::Module;
 
@@ -26,21 +27,22 @@ fn main() {
     cpu.r[13] = stack_base + stack_size;
     let mut steps = 0u64;
     let mut calls = 0u32;
+    let mut kernel = Kernel::new();
     let stop = loop {
         if let Some(i) = loaded.imports.iter().find(|i| i.stub == cpu.r[15]) {
             if calls >= max_calls {
                 break "import call limit".to_string();
             }
-            // No system layer yet: log the call, answer 0 and return to the caller.
+            // Log the call, then let the kernel answer it (or stop when it cannot).
             let name = names.get(&i.nid).map_or("?", String::as_str);
             println!(
                 "{steps:>9}: {}::{name} ({:#x}) r0={:#x} r1={:#x} r2={:#x} r3={:#x}",
                 i.library, i.nid, cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]
             );
             calls += 1;
-            cpu.r[0] = 0;
-            cpu.thumb = cpu.r[14] & 1 != 0;
-            cpu.r[15] = cpu.r[14] & !1;
+            if let Err(e) = kernel.call(i.nid, &mut cpu, &mut memory) {
+                break format!("kernel: {e:?}");
+            }
             continue;
         }
         if steps == max {

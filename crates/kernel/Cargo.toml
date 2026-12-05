@@ -1,0 +1,14 @@
+[package]
+name = "kernel"
+version = "0.0.1"
+description = "The system layer: our own implementations of the functions the game imports from the console's operating system"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+cpu = { path = "../cpu" }
+loader = { path = "../loader" }
+
+[dev-dependencies]
+sce = { path = "../sce" }

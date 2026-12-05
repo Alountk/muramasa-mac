@@ -130,7 +130,6 @@ name = "cpu"
 version = "0.0.1"
 dependencies = [
  "loader",
- "sce",
 ]
 
 [[package]]
@@ -332,6 +331,15 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kernel"
+version = "0.0.1"
+dependencies = [
+ "cpu",
+ "loader",
+ "sce",
 ]
 
 [[package]]
