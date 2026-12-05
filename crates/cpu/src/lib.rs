@@ -8,6 +8,8 @@
 
 use loader::Memory;
 
+mod neon;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// The instruction at `pc` (first halfword in `opcode`) is not implemented, or the CPU is in ARM state.
@@ -36,6 +38,9 @@ pub struct Cpu {
     /// The IT block state (`ITSTATE`): the condition in bits 7:4 and the remaining-block mask in bits 3:0; 0 outside a
     /// block.
     pub it: u8,
+    /// The exclusive monitor: the address of the last `ldrex` that has not been cleared. With one thread of execution
+    /// this models the local and global monitors alike.
+    pub exclusive: Option<u32>,
 }
 
 /// `x + y + carry_in` with the carry and signed-overflow outputs (the manual's `AddWithCarry`).
@@ -190,6 +195,7 @@ impl Cpu {
             s: [0; 64],
             fpscr: 0,
             it: 0,
+            exclusive: None,
         }
     }
 
@@ -602,11 +608,27 @@ impl Cpu {
     fn step32(&mut self, memory: &mut Memory, h: u16, l: u16) -> Result<u32, Error> {
         let pc = self.r[15];
         let unimplemented = Error::Unimplemented { pc, opcode: h };
+        if h & 0xef00 == 0xef00 {
+            return self.neon_data(h, l).ok_or(unimplemented);
+        }
         if h & 0xff90 == 0xf900 {
             return self.neon_load_store(memory, h, l);
         }
+        if h & 0xff90 == 0xf980 {
+            return self.neon_load_store_lane(memory, h, l);
+        }
         if h & 0xfe00 == 0xf800 {
             return self.load_store32(memory, h, l);
+        }
+        if h == 0xf3bf && l & 0xff00 == 0x8f00 && matches!(l >> 4 & 0xf, 2 | 4 | 5 | 6) {
+            // clrex, dsb, dmb, isb. Barriers order memory between threads; one thread needs nothing.
+            if l >> 4 & 0xf == 2 {
+                self.exclusive = None;
+            }
+            return Ok(self.r[15].wrapping_add(4));
+        }
+        if h & 0xffe0 == 0xe840 || h & 0xffe0 == 0xe8c0 && l & 0x0f00 == 0x0f00 {
+            return self.exclusive32(memory, h, l);
         }
         if h & 0xfe00 == 0xe800 {
             return self.transfer32(memory, h, l);
@@ -872,6 +894,70 @@ impl Cpu {
             return Ok(next.wrapping_add(entry * 2));
         }
         Err(unimplemented)
+    }
+
+    /// Exclusive loads and stores: `ldrex`, `strex` and the byte and halfword forms. Returns the next pc.
+    fn exclusive32(&mut self, memory: &mut Memory, h: u16, l: u16) -> Result<u32, Error> {
+        let pc = self.r[15];
+        let unimplemented = Error::Unimplemented { pc, opcode: h };
+        let access = |address: u32| move |_| Error::Access { pc, address };
+        let rn = usize::from(h & 0xf);
+        let rt = usize::from(l >> 12);
+        // (size in bytes, store, status register, offset)
+        let (size, store, rd, offset) = if h & 0xfff0 == 0xe840 {
+            (4, true, usize::from(l >> 8 & 0xf), u32::from(l & 0xff) * 4)
+        } else if h & 0xfff0 == 0xe850 {
+            if l & 0x0f00 != 0x0f00 {
+                return Err(unimplemented);
+            }
+            (4, false, 0, u32::from(l & 0xff) * 4)
+        } else {
+            // 0xe8d0 group: bits 7:4 are 0100 (byte) or 0101 (halfword); bits 3:0 are Rd for stores, 1111 for loads.
+            let size = match l >> 4 & 0xf {
+                4 => 1,
+                5 => 2,
+                _ => return Err(unimplemented),
+            };
+            if h >> 4 & 1 == 0 {
+                (size, true, usize::from(l & 0xf), 0)
+            } else if l & 0xf == 0xf {
+                (size, false, 0, 0)
+            } else {
+                return Err(unimplemented);
+            }
+        };
+        if rn == 15
+            || rt == 13
+            || rt == 15
+            || store && (rd == 13 || rd == 15 || rd == rn || rd == rt)
+        {
+            return Err(unimplemented);
+        }
+        let address = self.r[rn].wrapping_add(offset);
+        if address & (size - 1) != 0 {
+            return Err(Error::Access { pc, address }); // exclusives must be naturally aligned
+        }
+        if store {
+            let value = self.r[rt];
+            let held = self.exclusive.take() == Some(address);
+            if held {
+                match size {
+                    1 => memory.write_u8(address, value as u8),
+                    2 => memory.write_u16(address, value as u16),
+                    _ => memory.write_u32(address, value),
+                }
+                .map_err(access(address))?;
+            }
+            self.r[rd] = u32::from(!held);
+        } else {
+            self.r[rt] = match size {
+                1 => u32::from(memory.read_u8(address).map_err(access(address))?),
+                2 => u32::from(memory.read_u16(address).map_err(access(address))?),
+                _ => memory.read_u32(address).map_err(access(address))?,
+            };
+            self.exclusive = Some(address);
+        }
+        Ok(pc.wrapping_add(4))
     }
 
     /// VFP register transfers: `vmov` between a core register and a single, `vmrs`/`vmsr` of FPSCR, `vldr`/`vstr`
@@ -1428,7 +1514,7 @@ impl Cpu {
 
     /// Single loads and stores with a 32-bit encoding (`ldr`/`str`, `ldrh`/`strh`, `ldrb`/`strb`, `ldrsh`, `ldrsb`)
     /// in their immediate (12-bit and 8-bit with indexing and write-back), literal and register-offset forms.
-    /// Returns the next pc. The unprivileged forms (`ldrt` ..) and preloads are not implemented.
+    /// Returns the next pc. Preload hints (`pld`, `pli`) do nothing. The unprivileged forms (`ldrt` ..) are not implemented.
     fn load_store32(&mut self, memory: &mut Memory, h: u16, l: u16) -> Result<u32, Error> {
         let pc = self.r[15];
         let unimplemented = Error::Unimplemented { pc, opcode: h };
@@ -1442,6 +1528,13 @@ impl Cpu {
         let rt = usize::from(l >> 12);
         if size == 3 || (signed && (!load || size == 2)) {
             return Err(unimplemented);
+        }
+        // The register-offset form is `0000 00 imm2 Rm` in the second halfword; Rm = sp or pc is unpredictable.
+        let register_form = rn != 15 && !imm12_form && l >> 6 & 0x3f == 0;
+        let rm_unsupported = register_form && matches!(l & 0xf, 13 | 15);
+        if rt == 15 && load && size <= 1 && !rm_unsupported {
+            // `pld`, `pldw`, `pli` and the unallocated hints beside them: no architectural effect, never fault.
+            return Ok(pc.wrapping_add(4));
         }
         if rt == 15 && (!load || size != 2) {
             return Err(unimplemented); // a preload hint (or an unpredictable store), decided before any access

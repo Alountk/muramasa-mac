@@ -257,19 +257,38 @@ fn unprivileged_and_hint_forms_stop_instead_of_guessing() {
     let mut m = machine(imm8(LDR, 1, 0, true, true, false, 4), BASE);
     m.cpu.r[1] = DATA;
     assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
-    // A byte load into pc is a preload hint, not a load.
-    let mut m = machine(imm12(LDRB, 1, 15, 0), BASE);
-    m.cpu.r[1] = DATA;
-    assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
-    assert_eq!(m.cpu.r[15], BASE);
 }
 
 #[test]
-fn a_preload_hint_is_refused_before_memory_is_touched() {
-    // Byte load into pc (the `pld` shape) with an unmapped base: Unimplemented, not an access fault.
+fn a_preload_hint_does_nothing_and_never_faults() {
+    // Byte load into pc (the `pld` shape) with an unmapped base: a no-op that only advances pc.
     let mut m = machine(imm12(LDRB, 1, 15, 0), BASE);
     m.cpu.r[1] = 0x4000_0000;
-    assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
+    let before = m.cpu.r;
+    m.step().unwrap();
+    assert_eq!(m.cpu.r[15], BASE + 4);
+    assert_eq!(m.cpu.r[..15], before[..15]);
+    // The halfword-sized encodings (`pldw`, `F8B1 F000`) are hints too.
+    let mut m = machine(imm12(LDRH, 1, 15, 0), BASE);
+    m.cpu.r[1] = 0x4000_0000;
+    m.step().unwrap();
+    assert_eq!(m.cpu.r[15], BASE + 4);
+    // Register-offset hints refuse Rm = sp or pc, as the register-offset loads do, and accept the rest.
+    for (rm, ok) in [(13, false), (15, false), (2, true)] {
+        let mut m = machine(reg(LDRB, 1, 15, rm, 0), BASE);
+        m.cpu.r[1] = 0x4000_0000;
+        let r = m.step();
+        assert_eq!(r.is_ok(), ok, "rm = {rm}");
+        if !ok {
+            assert!(matches!(r, Err(Error::Unimplemented { .. })));
+            assert_eq!(m.cpu.r[15], BASE);
+        }
+    }
+    // A literal hint (`pld [pc, #-13]`, F81F F00D) is not a register-offset hint, whatever its low nibble.
+    let mut m = machine((0xf81f, 0xf00d), BASE);
+    m.step().unwrap();
+    assert_eq!(m.cpu.r[15], BASE + 4);
+    // A store with Rt = pc stays refused.
     let mut m = machine(imm12(STR, 1, 15, 0), BASE);
     m.cpu.r[1] = 0x4000_0000;
     assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));

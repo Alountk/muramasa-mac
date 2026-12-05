@@ -207,14 +207,6 @@ fn tbh_branches_by_a_halfword_table() {
 }
 
 #[test]
-fn exclusive_accesses_are_not_implemented() {
-    // strex r0, r1, [r2]
-    let (c, _, r) = try_run([0xe842, 0x1000], |_, c| c.r[15] = BASE);
-    assert!(matches!(r, Err(Error::Unimplemented { .. })));
-    assert_eq!(c.r[15], BASE);
-}
-
-#[test]
 fn a_misaligned_arm_target_and_an_sp_table_base_are_refused_without_effect() {
     // pop.w {r4, pc} whose loaded pc has bits [1:0] = 10.
     let (c, _, r) = try_run(multiple(true, true, true, 13, 1 << 4 | 1 << 15), |m, c| {
