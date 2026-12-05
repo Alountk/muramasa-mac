@@ -47,10 +47,16 @@ fn the_modules_start_and_the_executable_runs_into_its_own_engine() {
     let loaded = system.load(&Module::parse(&eboot).unwrap(), false).unwrap();
     // The process parameter block ("PSP2") was found among the executable's exports.
     assert!(loaded.exports.iter().any(|&(_, a)| a == 0x8142_4938));
-    // Every module's start routine returns.
+    // Every module's start routine ends its thread with status 0 (libc's does it by calling sceKernelExitThread).
     for (name, start) in starts {
-        system
-            .call(&mut cpu, start, &[0, 0], 5_000_000, |_, _| {})
+        let status = system
+            .run_thread(&mut cpu, start, &[0, 0], 5_000_000, |_, _| {})
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(status, 0, "{name}");
     }
+    // The executable's own start routine runs into the engine, which creates threads of its own, without any CPU
+    // or kernel error (it does not end by itself: it is the game's main loop).
+    let start = loaded.start | 1;
+    let r = system.run_thread(&mut cpu, start, &[0, 0], 3_000_000, |_, _| {});
+    assert_eq!(r, Err(kernel::SystemError::StepLimit));
 }

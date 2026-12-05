@@ -47,11 +47,17 @@ fn main() {
     starts.push(("eboot".to_string(), loaded.start | 1));
 
     let mut total = 0u64;
+    let mut tail: std::collections::VecDeque<String> = Default::default();
     let mut calls = 0u32;
     for (name, start) in starts {
+        println!("-- {name}: start at {start:#x}");
         let mut stop = None;
-        let result = system.call(&mut cpu, start, &[0, 0], max_steps, |_cpu, event| {
+        let result = system.run_thread(&mut cpu, start, &[0, 0], max_steps, |cpu, event| {
             total += 1;
+            tail.push_back(format!("pc {:#010x} {event:?}", cpu.r[15]));
+            if tail.len() > 12 {
+                tail.pop_front();
+            }
             if let Event::Called { library, nid, args } | Event::Unhandled { library, nid, args } =
                 event
             {
@@ -72,9 +78,13 @@ fn main() {
             }
         });
         match result {
-            Ok(r0) => println!("-- {name}: start returned {r0:#x}"),
+            Ok(status) => println!("-- {name}: start ended with status {status:#x}"),
             Err(e) => {
                 report(&e, &cpu, &system);
+                println!("last events:");
+                for line in &tail {
+                    println!("  {line}");
+                }
                 return;
             }
         }
@@ -83,6 +93,10 @@ fn main() {
             return;
         }
     }
+}
+
+fn names_for(_nid: u32) -> &'static str {
+    ""
 }
 
 fn report(e: &SystemError, cpu: &Cpu, system: &System) {
@@ -94,8 +108,19 @@ fn report(e: &SystemError, cpu: &Cpu, system: &System) {
         other => format!("{other:?}"),
     };
     println!("stopped at pc {:#010x}: {detail}", cpu.r[15]);
+    if let Some(i) = system.import_at(cpu.r[15]) {
+        let label = names_for(i.nid);
+        println!(
+            "  (the pc is the stub of {}::{label} {:#x})",
+            i.library, i.nid
+        );
+    }
     for (i, r) in cpu.r.iter().enumerate() {
         print!("r{i}={r:#010x}{}", if i % 4 == 3 { "\n" } else { " " });
+    }
+    println!("threads (virtual time {} us):", system.kernel.now_us());
+    for (uid, name, priority, state) in system.kernel.thread_summary() {
+        println!("  {uid:#x} {name:?} priority {priority:#x}: {state}");
     }
 }
 

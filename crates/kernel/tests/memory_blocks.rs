@@ -147,14 +147,13 @@ fn lightweight_mutexes_count_and_unknown_ones_are_refused() {
     let (mut k, mut cpu, mut m) = setup();
     let mut call = |nid: u32, r: [u32; 4]| {
         cpu.r[..4].copy_from_slice(&r);
-        k.call(nid, &mut cpu, &mut m).map(|()| cpu.r[0])
+        k.call(nid, &mut cpu, &mut m).map(|_| cpu.r[0])
     };
     let work = STACK + 0x40;
+    // An unknown mutex is reported to the guest as SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID, not as a host error.
     assert_eq!(
         call(kernel::SCE_KERNEL_LOCK_LW_MUTEX, [work, 1, 0, 0]),
-        Err(Error::BadArgument {
-            nid: kernel::SCE_KERNEL_LOCK_LW_MUTEX
-        })
+        Ok(0x8002_8181)
     );
     assert_eq!(
         call(kernel::SCE_KERNEL_CREATE_LW_MUTEX, [work, 0, 0, 0]),
@@ -176,7 +175,10 @@ fn lightweight_mutexes_count_and_unknown_ones_are_refused() {
         call(kernel::SCE_KERNEL_DELETE_LW_MUTEX, [work, 0, 0, 0]),
         Ok(0)
     );
-    assert!(call(kernel::SCE_KERNEL_UNLOCK_LW_MUTEX, [work, 1, 0, 0]).is_err());
+    assert_eq!(
+        call(kernel::SCE_KERNEL_UNLOCK_LW_MUTEX, [work, 1, 0, 0]),
+        Ok(0x8002_8181)
+    );
 }
 
 #[test]
@@ -191,7 +193,13 @@ fn the_main_thread_has_an_id_and_conditions_signal_nobody() {
         kernel::SCE_KERNEL_SIGNAL_LW_COND_ALL,
         kernel::SCE_KERNEL_DELETE_LW_COND,
     ] {
+        cpu.r[0] = STACK + 0x80; // the condition's work area
         k.call(nid, &mut cpu, &mut m).unwrap();
         assert_eq!(cpu.r[0], 0);
     }
+    // Signalling a condition that does not exist (any more) is an error code for the guest.
+    cpu.r[0] = STACK + 0x80;
+    k.call(kernel::SCE_KERNEL_SIGNAL_LW_COND, &mut cpu, &mut m)
+        .unwrap();
+    assert_eq!(cpu.r[0], 0x8002_81c1);
 }

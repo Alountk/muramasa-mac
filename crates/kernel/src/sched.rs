@@ -1,0 +1,442 @@
+//! Threads and the scheduler. Every guest thread has its own register state; the CPU the caller owns always holds
+//! the running thread's, and a switch swaps it with the saved context of the next one. Scheduling is cooperative and
+//! deterministic: the highest-priority runnable thread runs (a lower number is a higher priority), threads of equal
+//! priority take turns every [`SLICE_STEPS`] instructions, and a thread that blocks lets the others run.
+//!
+//! A blocking call leaves the thread's pc at the import stub, so waking the thread runs the call again and the call
+//! re-checks its condition; this keeps every blocking function a plain function of the kernel's tables.
+//!
+//! Time is virtual: [`STEPS_PER_US`] instructions make a microsecond, and when every thread is waiting the clock
+//! jumps to the earliest deadline, so a sleeping game never makes the host wait.
+
+use crate::{Block, Error, Kernel};
+use cpu::Cpu;
+
+/// A thread whose entry function returns lands here, and the kernel ends the thread with `r0` as its status.
+pub const EXIT_SENTINEL: u32 = 0xffff_ffe0;
+/// Instructions per virtual microsecond.
+pub const STEPS_PER_US: u64 = 200;
+/// Instructions a thread runs before an equal-priority thread gets its turn.
+pub const SLICE_STEPS: u64 = 20_000;
+/// The display refresh period used by the vertical-blank waits, in microseconds (60 Hz).
+pub const VBLANK_US: u64 = 16_667;
+
+/// What a waiting thread waits for. Waking is by key: every thread waiting on a key is made runnable and re-checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// A sleep or a vertical-blank wait: only the deadline ends it.
+    Sleep,
+    LwMutex(u32),
+    Mutex(u32),
+    EventFlag(u32),
+    ThreadEnd(u32),
+    LwCond(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum State {
+    /// Created and not started.
+    Dormant,
+    Ready,
+    Running,
+    Waiting(Wait),
+    Dead,
+}
+
+/// Where a thread stands in `sceKernelWaitLwCond`, which spans several runs of the call.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CondWait {
+    /// Work area of the lightweight mutex to take again, and the lock count to restore.
+    pub mutex: u32,
+    pub count: u32,
+    pub signaled: bool,
+    pub timed_out: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct Thread {
+    pub uid: u32,
+    pub name: String,
+    pub entry: u32,
+    pub priority: i32,
+    pub stack: Block,
+    pub state: State,
+    /// The registers while the thread is not the running one.
+    pub context: Option<Cpu>,
+    pub exit_status: i32,
+    /// When the current wait ends, in virtual microseconds.
+    pub deadline: Option<u64>,
+    /// The deadline passed while the thread waited.
+    pub timed_out: bool,
+    pub cond: Option<CondWait>,
+}
+
+impl Thread {
+    pub(crate) fn new(uid: u32, name: &str, priority: i32, stack: Block, state: State) -> Thread {
+        Thread {
+            uid,
+            name: name.to_string(),
+            entry: 0,
+            priority,
+            stack,
+            state,
+            context: None,
+            exit_status: 0,
+            deadline: None,
+            timed_out: false,
+            cond: None,
+        }
+    }
+}
+
+impl Kernel {
+    /// Virtual time since the start, in microseconds.
+    pub fn now_us(&self) -> u64 {
+        self.steps / STEPS_PER_US
+    }
+
+    pub(crate) fn cur(&mut self) -> &mut Thread {
+        &mut self.threads[self.current]
+    }
+
+    pub(crate) fn cur_uid(&self) -> u32 {
+        self.threads[self.current].uid
+    }
+
+    pub(crate) fn thread_index(&self, uid: u32) -> Option<usize> {
+        self.threads.iter().position(|t| t.uid == uid)
+    }
+
+    /// Counts one executed instruction; true when the scheduler should run (a slice ended or something asked).
+    pub fn tick(&mut self) -> bool {
+        self.steps += 1;
+        self.need_switch || self.steps - self.slice_start >= SLICE_STEPS
+    }
+
+    /// Whether the running thread's wait ended by its deadline; reading it clears it.
+    pub(crate) fn take_timeout(&mut self) -> bool {
+        std::mem::take(&mut self.cur().timed_out)
+    }
+
+    /// Ends the current thread's wait bookkeeping once its call returns.
+    pub(crate) fn finish_wait(&mut self) {
+        let t = self.cur();
+        t.deadline = None;
+        t.timed_out = false;
+    }
+
+    /// Makes every thread waiting on `key` runnable; each re-checks its condition when it runs.
+    pub(crate) fn wake_all(&mut self, key: Wait) {
+        for t in &mut self.threads {
+            if t.state == State::Waiting(key) {
+                t.state = State::Ready;
+            }
+        }
+        self.check_preempt();
+    }
+
+    pub(crate) fn wake_thread(&mut self, index: usize) {
+        if matches!(self.threads[index].state, State::Waiting(_)) {
+            self.threads[index].state = State::Ready;
+        }
+        self.check_preempt();
+    }
+
+    /// Asks for a reschedule when a runnable thread outranks the running one.
+    pub(crate) fn check_preempt(&mut self) {
+        let priority = self.threads[self.current].priority;
+        if self
+            .threads
+            .iter()
+            .any(|t| t.state == State::Ready && t.priority < priority)
+        {
+            self.need_switch = true;
+        }
+    }
+
+    fn wake_expired(&mut self) {
+        let now = self.now_us();
+        for t in &mut self.threads {
+            if matches!(t.state, State::Waiting(_)) && t.deadline.is_some_and(|d| d <= now) {
+                t.state = State::Ready;
+                t.timed_out = true;
+            }
+        }
+    }
+
+    /// The thread that should run next: the best priority, equals in turn after the current one, which goes last.
+    fn pick(&self) -> Option<usize> {
+        let n = self.threads.len();
+        (1..=n)
+            .map(|k| (self.current + k) % n)
+            .filter(|&i| matches!(self.threads[i].state, State::Ready | State::Running))
+            .min_by_key(|&i| self.threads[i].priority)
+    }
+
+    /// Chooses the thread to run and swaps its registers into `cpu`. When none can run, virtual time jumps to the
+    /// earliest deadline; with no deadline at all every thread is stuck and the result is [`Error::Deadlock`].
+    pub fn reschedule(&mut self, cpu: &mut Cpu) -> Result<(), Error> {
+        self.need_switch = false;
+        self.slice_start = self.steps;
+        loop {
+            self.wake_expired();
+            if let Some(next) = self.pick() {
+                if next != self.current {
+                    let out = self.current;
+                    if self.threads[out].state == State::Running {
+                        self.threads[out].state = State::Ready;
+                    }
+                    if self.threads[out].state != State::Dead {
+                        self.threads[out].context = Some(cpu.clone());
+                    }
+                    *cpu = self.threads[next]
+                        .context
+                        .take()
+                        .expect("a runnable thread that is not running has a saved context");
+                    self.current = next;
+                }
+                self.threads[self.current].state = State::Running;
+                return Ok(());
+            }
+            let earliest = self
+                .threads
+                .iter()
+                .filter(|t| matches!(t.state, State::Waiting(_)))
+                .filter_map(|t| t.deadline)
+                .min();
+            match earliest {
+                Some(deadline) => self.steps = self.steps.max(deadline * STEPS_PER_US),
+                None => return Err(Error::Deadlock),
+            }
+        }
+    }
+
+    /// Ends the running thread with `status` and wakes whoever waits for it.
+    pub(crate) fn exit_current(&mut self, status: i32) {
+        let uid = self.cur_uid();
+        let t = self.cur();
+        t.state = State::Dead;
+        t.exit_status = status;
+        self.wake_all(Wait::ThreadEnd(uid));
+        self.need_switch = true;
+    }
+}
+
+// The thread calls of the threadmgr: creating, starting, ending, sleeping.
+use crate::sync::{ERR_NOT_DORMANT, ERR_UNKNOWN_THREAD_ID, ERR_WAIT_TIMEOUT};
+use crate::Res;
+use loader::Memory;
+
+/// The priority the game's main thread runs at (the console's default user priority).
+pub(crate) const MAIN_PRIORITY: i32 = 0xa0;
+
+impl Kernel {
+    /// `SceUID sceKernelCreateThread(name, entry, initPriority, stackSize, attr, cpuAffinityMask, option)`: the
+    /// thread is created dormant with a stack of its own; attributes, affinity and options are not modelled.
+    pub(crate) fn create_thread(
+        &mut self,
+        nid: u32,
+        cpu: &Cpu,
+        memory: &mut Memory,
+    ) -> Result<Res, Error> {
+        let name = read_cstr(memory, cpu.r[0])?;
+        let (entry, priority, size) = (cpu.r[1], user_priority(cpu.r[2]), cpu.r[3]);
+        let stack_uid = self.alloc_mem_block(nid, size.max(0x1000), 0, memory)?;
+        let stack = self.blocks[&stack_uid];
+        let uid = self.new_uid();
+        let mut thread = Thread::new(uid, &name, priority, stack, State::Dormant);
+        thread.entry = entry;
+        self.threads.push(thread);
+        Ok(Res::Ret(uid))
+    }
+
+    /// `int sceKernelStartThread(uid, argSize, argBlock)`: the argument block is copied to the top of the new
+    /// thread's stack and `r0`/`r1` carry its size and address; returning from the entry ends the thread.
+    pub(crate) fn start_thread(
+        &mut self,
+        (uid, size, args): (u32, u32, u32),
+        memory: &mut Memory,
+    ) -> Result<Res, Error> {
+        let Some(i) = self.thread_index(uid) else {
+            return Ok(Res::Ret(ERR_UNKNOWN_THREAD_ID));
+        };
+        if self.threads[i].state != State::Dormant {
+            return Ok(Res::Ret(ERR_NOT_DORMANT));
+        }
+        let stack = self.threads[i].stack;
+        let mut sp = stack.base + stack.size;
+        let mut copy = 0;
+        if size > 0 {
+            if size > stack.size / 2 {
+                return Ok(Res::Ret(ERR_UNKNOWN_THREAD_ID)); // an argument block that large does not fit
+            }
+            let bytes = memory
+                .read(args, size as usize)
+                .map_err(Error::Memory)?
+                .to_vec();
+            sp = (sp - size) & !7;
+            memory.write(sp, &bytes).map_err(Error::Memory)?;
+            copy = sp;
+        }
+        let entry = self.threads[i].entry;
+        let mut context = Cpu::new(entry & !1);
+        context.thumb = entry & 1 != 0;
+        context.r[0] = size;
+        context.r[1] = copy;
+        context.r[13] = sp & !7;
+        context.r[14] = EXIT_SENTINEL | 1;
+        self.threads[i].context = Some(context);
+        self.threads[i].state = State::Ready;
+        self.check_preempt();
+        Ok(Res::Ret(0))
+    }
+
+    /// `int sceKernelDeleteThread(uid)`: only a thread that is not running may be deleted.
+    pub(crate) fn delete_thread(&mut self, uid: u32) -> Res {
+        let Some(i) = self.thread_index(uid) else {
+            return Res::Ret(ERR_UNKNOWN_THREAD_ID);
+        };
+        if !matches!(self.threads[i].state, State::Dormant | State::Dead) {
+            return Res::Ret(ERR_NOT_DORMANT);
+        }
+        self.threads.remove(i);
+        if i < self.current {
+            self.current -= 1;
+        }
+        Res::Ret(0)
+    }
+
+    /// `int sceKernelWaitThreadEnd(uid, int *stat, SceUInt *timeout)`.
+    pub(crate) fn wait_thread_end(
+        &mut self,
+        uid: u32,
+        stat: u32,
+        timeout: Option<u64>,
+        memory: &mut Memory,
+    ) -> Result<Res, Error> {
+        if self.take_timeout() {
+            return Ok(Res::Ret(ERR_WAIT_TIMEOUT));
+        }
+        let Some(i) = self.thread_index(uid) else {
+            return Ok(Res::Ret(ERR_UNKNOWN_THREAD_ID));
+        };
+        if self.threads[i].state != State::Dead {
+            return Ok(Res::Block(Wait::ThreadEnd(uid), timeout));
+        }
+        if stat != 0 {
+            let status = self.threads[i].exit_status as u32;
+            memory.write_u32(stat, status).map_err(Error::Memory)?;
+        }
+        Ok(Res::Ret(0))
+    }
+
+    /// `int sceKernelDelayThread(us)`: sleeps; the deadline is the only thing that ends it.
+    pub(crate) fn delay_thread(&mut self, us: u64) -> Res {
+        if self.take_timeout() {
+            return Res::Ret(0);
+        }
+        Res::Block(Wait::Sleep, Some(us))
+    }
+
+    /// Sleeps until the next vertical blank of a 60 Hz display.
+    pub(crate) fn wait_vblank(&mut self) -> Res {
+        if self.take_timeout() {
+            return Res::Ret(0);
+        }
+        let now = self.now_us();
+        Res::Block(Wait::Sleep, Some(VBLANK_US - now % VBLANK_US))
+    }
+
+    /// `int sceKernelChangeThreadPriority(uid, priority)` (uid 0 is the calling thread).
+    pub(crate) fn change_priority(&mut self, uid: u32, priority: u32) -> Res {
+        let priority = user_priority(priority);
+        let index = if uid == 0 {
+            Some(self.current)
+        } else {
+            self.thread_index(uid)
+        };
+        let Some(i) = index else {
+            return Res::Ret(ERR_UNKNOWN_THREAD_ID);
+        };
+        self.threads[i].priority = priority;
+        self.need_switch = true;
+        Res::Ret(0)
+    }
+}
+
+/// A NUL-terminated string from guest memory, at most 64 bytes of it.
+fn read_cstr(memory: &Memory, address: u32) -> Result<String, Error> {
+    if address == 0 {
+        return Ok(String::new());
+    }
+    let mut bytes = Vec::new();
+    for k in 0..64 {
+        match memory
+            .read_u8(address.wrapping_add(k))
+            .map_err(Error::Memory)?
+        {
+            0 => break,
+            b => bytes.push(b),
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+impl Kernel {
+    /// The uid of the running thread.
+    pub fn cur_uid_public(&self) -> u32 {
+        self.cur_uid()
+    }
+
+    /// Creates a thread that starts at `entry` with `args` in `r0`-`r3`, ready to run, with a stack of its own.
+    pub fn spawn_thread(
+        &mut self,
+        entry: u32,
+        args: &[u32],
+        memory: &mut Memory,
+    ) -> Result<u32, Error> {
+        let stack_uid = self.alloc_mem_block(0, START_STACK_SIZE, 0, memory)?;
+        let stack = self.blocks[&stack_uid];
+        let uid = self.new_uid();
+        let mut thread = Thread::new(uid, "start", MAIN_PRIORITY, stack, State::Ready);
+        thread.entry = entry;
+        let mut context = Cpu::new(entry & !1);
+        context.thumb = entry & 1 != 0;
+        for (i, a) in args.iter().take(4).enumerate() {
+            context.r[i] = *a;
+        }
+        context.r[13] = stack.base + stack.size;
+        context.r[14] = EXIT_SENTINEL | 1;
+        thread.context = Some(context);
+        self.threads.push(thread);
+        Ok(uid)
+    }
+
+    /// Parks the running thread until thread `uid` ends.
+    pub fn wait_for_thread(&mut self, uid: u32) {
+        self.cur().state = State::Waiting(Wait::ThreadEnd(uid));
+        self.need_switch = true;
+    }
+
+    /// Removes an ended thread and returns its exit status.
+    pub fn reap_thread(&mut self, uid: u32) -> i32 {
+        let status = self
+            .thread_index(uid)
+            .map_or(0, |i| self.threads[i].exit_status);
+        self.delete_thread(uid);
+        status
+    }
+}
+
+/// Stack of a thread made by [`Kernel::spawn_thread`] (module start functions and the like).
+const START_STACK_SIZE: u32 = 0x4_0000;
+
+/// A priority argument: either a plain number (lower runs first), or `0x10000000 | (0x100 + n)`, which means "the
+/// default priority (160) plus `n`" (the public headers' `SCE_KERNEL_DEFAULT_PRIORITY_USER` is `0x10000100`).
+fn user_priority(value: u32) -> i32 {
+    if value >> 28 == 1 {
+        MAIN_PRIORITY + (value & 0xfff) as i32 - 0x100
+    } else {
+        value as i32
+    }
+}
