@@ -69,6 +69,9 @@ the plan (threads, memory, file access, display, audio).
 
 ### Phase 2: decide how to execute the game's CPU code
 
+**Decision record:** `docs/decisions/0001-cpu-execution.md` (proposed: interpreter first as the reference, JIT if
+measurement asks for it, ahead-of-time translation deferred; waiting for the owner's decision).
+
 The game's executable is a 32-bit little-endian ELF for ARM (machine 40, EABI version 5; measured 2026-12-04 from
 `eboot.bin.elf` with a throwaway header reader). A survey of its code segment (about 4.1 MB) reads mostly as Thumb-2
 (about 32% of halfwords look like 32-bit Thumb prefixes, 12,000 `push {..,lr}` and 22,400 `pop {..,pc}` halfword
