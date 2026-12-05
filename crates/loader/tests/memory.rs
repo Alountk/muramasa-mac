@@ -1,4 +1,4 @@
-use loader::{relocate, Error, Memory};
+use loader::{bind_variable, relocate, Error, Memory, VariableImport};
 use sce::{Relocation, RelocationKind};
 
 fn reloc(kind: RelocationKind, symbol: u8, target: u8, addend: u32, offset: u32) -> Relocation {
@@ -162,4 +162,115 @@ fn relocations_refuse_bad_targets_and_unknown_segments() {
         ),
         Err(Error::Unmapped(0x1040))
     );
+}
+
+/// A fixup list as the executable stores it: `count << 8 | 0x40`, then a `kind << 8 | 1` word and an offset per record.
+fn fixups(m: &mut Memory, at: u32, records: &[(u32, u32)]) {
+    m.write_u32(at, ((records.len() as u32 / 2) << 8) | 0x40)
+        .unwrap();
+    for (i, &(kind, offset)) in records.iter().enumerate() {
+        m.write_u32(at + 4 + 8 * i as u32, (kind << 8) | 1).unwrap();
+        m.write_u32(at + 8 + 8 * i as u32, offset).unwrap();
+    }
+}
+
+fn variable(list: u32) -> VariableImport {
+    VariableImport {
+        library: "SceLibc".into(),
+        nid: 0x1234_5678,
+        fixups: list,
+        segment: (0x8100_0000, 0x100),
+    }
+}
+
+#[test]
+fn a_variable_import_patches_its_movw_movt_pair_with_the_exported_address() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x100).unwrap();
+    m.map(0x9000_0000, 0x100).unwrap();
+    // `movw r0, #0` and `movt r0, #0` at offsets 0x10 and 0x14.
+    for (at, first) in [(0x8100_0010, 0xf240), (0x8100_0014, 0xf2c0)] {
+        m.write_u16(at, first).unwrap();
+        m.write_u16(at + 2, 0).unwrap();
+    }
+    fixups(&mut m, 0x9000_0000, &[(0x2f, 0x10), (0x30, 0x14)]);
+    bind_variable(&mut m, &variable(0x9000_0000), 0x8234_5678).unwrap();
+    let imm = |at: u32| {
+        let (first, second) = (m.read_u16(at).unwrap(), m.read_u16(at + 2).unwrap());
+        u32::from(first & 0xf) << 12
+            | u32::from(first >> 10 & 1) << 11
+            | u32::from(second >> 12 & 7) << 8
+            | u32::from(second & 0xff)
+    };
+    assert_eq!(imm(0x8100_0010), 0x5678);
+    assert_eq!(imm(0x8100_0014), 0x8234);
+}
+
+#[test]
+fn a_variable_import_with_a_bad_record_changes_nothing() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x100).unwrap();
+    m.map(0x9000_0000, 0x100).unwrap();
+    m.write_u16(0x8100_0010, 0xf240).unwrap();
+    let before = m.read(0x8100_0010, 4).unwrap().to_vec();
+    // The first record is fine, the second points past the segment; then an unknown kind.
+    for records in [[(0x2f, 0x10), (0x30, 0x1000)], [(0x7f, 0x10), (0x30, 0x14)]] {
+        fixups(&mut m, 0x9000_0000, &records);
+        assert!(bind_variable(&mut m, &variable(0x9000_0000), 0x8234_5678).is_err());
+        assert_eq!(m.read(0x8100_0010, 4).unwrap(), before.as_slice());
+    }
+}
+
+#[test]
+fn a_variable_import_checks_every_instruction_before_patching_the_first() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x100).unwrap();
+    m.map(0x9000_0000, 0x100).unwrap();
+    // A real `movw` at 0x10, but no `movt` at 0x14.
+    m.write_u16(0x8100_0010, 0xf240).unwrap();
+    fixups(&mut m, 0x9000_0000, &[(0x2f, 0x10), (0x30, 0x14)]);
+    let before = m.read(0x8100_0010, 8).unwrap().to_vec();
+    assert_eq!(
+        bind_variable(&mut m, &variable(0x9000_0000), 0x8234_5678),
+        Err(Error::NotAnInstruction(0x8100_0014))
+    );
+    assert_eq!(m.read(0x8100_0010, 8).unwrap(), before.as_slice());
+}
+
+#[test]
+fn a_variable_import_counts_the_header_in_pairs() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x100).unwrap();
+    m.map(0x9000_0000, 0x2_0000).unwrap();
+    // 2049 pairs is within the limit (the records are not valid, which is a different error), 4097 is not.
+    m.write_u32(0x9000_0000, (2049 << 8) | 0x40).unwrap();
+    assert_ne!(
+        bind_variable(&mut m, &variable(0x9000_0000), 0),
+        Err(Error::Unmapped(0x9000_0000))
+    );
+    m.write_u32(0x9000_0000, (4097 << 8) | 0x40).unwrap();
+    assert_eq!(
+        bind_variable(&mut m, &variable(0x9000_0000), 0),
+        Err(Error::Unmapped(0x9000_0000))
+    );
+}
+
+#[test]
+fn a_fixup_list_at_the_end_of_the_address_space_is_an_error_not_an_overflow() {
+    let mut m = Memory::new();
+    m.map(0xffff_f000, 0x1000).unwrap();
+    m.write_u32(0xffff_fffc, (1 << 8) | 0x40).unwrap();
+    assert!(bind_variable(&mut m, &variable(0xffff_fffc), 0x8234_5678).is_err());
+}
+
+#[test]
+fn a_fixup_record_may_end_on_the_last_byte_of_the_address_space() {
+    let mut m = Memory::new();
+    m.map(0xffff_f000, 0x1000).unwrap();
+    m.map(0x8100_0000, 0x100).unwrap();
+    // One pair starting at 0xffffffec: the second record occupies 0xfffffff8..=0xffffffff.
+    fixups(&mut m, 0xffff_ffec, &[(0x2f, 0x10), (0x30, 0x14)]);
+    m.write_u16(0x8100_0010, 0xf240).unwrap();
+    m.write_u16(0x8100_0014, 0xf2c0).unwrap();
+    bind_variable(&mut m, &variable(0xffff_ffec), 0x8234_5678).unwrap();
 }

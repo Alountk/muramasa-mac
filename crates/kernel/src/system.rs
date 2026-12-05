@@ -28,6 +28,9 @@ pub const SCE_COREDUMP_REGISTER_COREDUMP_HANDLER: u32 = 0x031d_c61e;
 pub const SCE_RTC_GET_CURRENT_TICK: u32 = 0x23f7_9274;
 pub const SCE_SYSMODULE_IS_LOADED: u32 = 0x5309_9b7a;
 pub const SCE_APP_UTIL_DRM_OPEN: u32 = 0x2db7_be3b;
+pub const SCE_APP_MGR_GET_APP_STATE: u32 = 0x5e86_319a;
+/// Largest `SceAppMgrAppState` a caller may name (the public structure is 0x80 bytes).
+const APP_STATE_MAX: u32 = 0x1000;
 
 /// The clock of `sceRtcGetCurrentTick`: microseconds since 0001-01-01. The console starts at a fixed date so that
 /// runs repeat exactly; 2024-01-01 is 63_839_664_000 seconds after the epoch of that count.
@@ -78,6 +81,14 @@ impl Kernel {
                     _ => 0,
                 };
                 write(memory, a1, value)?;
+                Res::Ret(0)
+            }
+            // `_sceAppMgrGetAppState(SceAppMgrAppState *state, SceSize size, ...)`: no system or application events
+            // are pending and no overlay is shown, which is an all-zero structure.
+            SCE_APP_MGR_GET_APP_STATE if a1 <= APP_STATE_MAX => {
+                memory
+                    .write(a0, &vec![0; a1 as usize])
+                    .map_err(Error::Memory)?;
                 Res::Ret(0)
             }
             // `sceRtcGetCurrentTick(SceRtcTick *tick)`.

@@ -1,0 +1,103 @@
+//! The controller reads: argument checks, the neutral state, and the wait of the blocking read.
+use cpu::Cpu;
+use kernel::*;
+
+const CODE: u32 = 0x8100_0000;
+const DATA: u32 = 0x8100_2000;
+const STACK: u32 = 0x7000_0000;
+const RET: u32 = CODE + 0x700;
+const STUBS: u32 = 0x8200_0000;
+const NIDS: &[u32] = &[SCE_CTRL_PEEK_BUFFER_POSITIVE, SCE_CTRL_READ_BUFFER_POSITIVE];
+
+fn stub(nid: u32) -> u32 {
+    STUBS + 16 * NIDS.iter().position(|&n| n == nid).unwrap() as u32
+}
+
+struct Rig {
+    system: System,
+    cpu: Cpu,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let mut system = System::new();
+        system.memory.map(CODE, 0x1000).unwrap();
+        system.memory.map(DATA, 0x1000).unwrap();
+        system.memory.map(STACK, 0x1_0000).unwrap();
+        for &nid in NIDS {
+            system.register_import(stub(nid), "Test", nid);
+        }
+        let mut cpu = Cpu::new(CODE);
+        cpu.r[13] = STACK + 0x1_0000 - 8;
+        Rig { system, cpu }
+    }
+
+    fn invoke(&mut self, nid: u32, args: [u32; 3]) -> u32 {
+        self.cpu.r[..3].copy_from_slice(&args);
+        self.cpu.r[14] = RET | 1;
+        self.cpu.r[15] = stub(nid);
+        for _ in 0..2_000_000 {
+            self.system.step(&mut self.cpu).unwrap();
+            if self.cpu.r[15] == RET {
+                return self.cpu.r[0];
+            }
+        }
+        panic!("the call did not finish");
+    }
+}
+
+#[test]
+fn a_peek_reports_a_controller_with_nothing_pressed() {
+    let mut r = Rig::new();
+    r.system.memory.write(DATA, &[0xee; 0x40]).unwrap();
+    assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    let pad = r.system.memory.read(DATA, 0x40).unwrap().to_vec();
+    assert_eq!(&pad[8..12], &[0; 4], "no buttons");
+    assert_eq!(&pad[12..16], &[0x80; 4], "sticks at rest");
+    assert_eq!(
+        &pad[16..0x20],
+        &[0; 16],
+        "no analogue button, nothing reserved"
+    );
+    assert_eq!(
+        &pad[0x20..],
+        &[0xee; 0x20],
+        "only one SceCtrlData is written"
+    );
+}
+
+#[test]
+fn a_read_waits_for_the_next_vertical_blank_and_stamps_the_time() {
+    let mut r = Rig::new();
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 4]), 1);
+    let now = r.system.kernel.now_us();
+    assert!(
+        (VBLANK_US..VBLANK_US + 1000).contains(&now),
+        "waited {now} us"
+    );
+    let stamp = u64::from_le_bytes(r.system.memory.read(DATA, 8).unwrap().try_into().unwrap());
+    assert_eq!(stamp, now, "the time stamp is the time of the answer");
+    // The next read waits for the following blank, not another whole frame from now.
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert!(r.system.kernel.now_us() < 2 * VBLANK_US + 1000);
+}
+
+#[test]
+fn bad_arguments_are_refused_before_anything_is_written_or_waited() {
+    let mut r = Rig::new();
+    r.system.memory.write(DATA, &[0xee; 0x20]).unwrap();
+    for args in [[1, DATA, 1], [0, DATA, 0], [0, DATA, 65]] {
+        assert_eq!(
+            r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, args),
+            ERR_CTRL_INVALID_ARG,
+            "{args:x?}"
+        );
+    }
+    assert_eq!(r.system.kernel.now_us(), 0, "an invalid call does not wait");
+    assert_eq!(r.system.memory.read(DATA, 0x20).unwrap(), &[0xee; 0x20]);
+    // An unmapped buffer is a fault of the caller: the call stops with an error and leaves memory alone.
+    r.cpu.r[..3].copy_from_slice(&[0, 0x1000_0000, 1]);
+    r.cpu.r[14] = RET | 1;
+    r.cpu.r[15] = stub(SCE_CTRL_PEEK_BUFFER_POSITIVE);
+    assert!(r.system.step(&mut r.cpu).is_err());
+}

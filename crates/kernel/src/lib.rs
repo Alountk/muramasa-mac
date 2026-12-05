@@ -10,6 +10,7 @@
 //! the scheduler runs another.
 
 mod audio;
+mod ctrl;
 mod gxm;
 mod io;
 mod ngs;
@@ -28,6 +29,7 @@ use std::collections::HashMap;
 use sync::{EventFlag, LwCond, MutexKind, MutexState};
 
 pub use audio::*;
+pub use ctrl::*;
 pub use gxm::*;
 pub use io::Vfs;
 pub use ngs::*;
@@ -151,6 +153,11 @@ pub struct Kernel {
     exports: HashMap<u32, u32>,
     /// The host directories behind the guest's devices, and the files opened through them.
     pub vfs: io::Vfs,
+    /// Print every `sceIoOpen` and `sceIoGetstat` (path and result) to stderr; a diagnostic aid.
+    pub trace_io: bool,
+    /// Print the string and memory-copy calls of the C library with the start of their pointer arguments to stderr;
+    /// a diagnostic aid.
+    pub trace_libc: bool,
     files: io::Files,
     gxm: gxm::Gxm,
     ngs: ngs::Ngs,
@@ -199,6 +206,8 @@ impl Kernel {
         Kernel {
             exports: HashMap::new(),
             vfs: io::Vfs::default(),
+            trace_io: false,
+            trace_libc: false,
             files: io::Files::default(),
             gxm: gxm::Gxm::default(),
             ngs: ngs::Ngs::default(),
@@ -259,6 +268,11 @@ impl Kernel {
         }
     }
 
+    /// The address a loaded module exports `nid` at, if any.
+    pub fn export_address(&self, nid: u32) -> Option<u32> {
+        self.exports.get(&nid).copied()
+    }
+
     /// Records the executable's process parameter block, found as the exported variable whose block carries the
     /// `PSP2` magic in its second word.
     pub fn find_process_param(&mut self, loaded: &Loaded, memory: &Memory) {
@@ -292,6 +306,9 @@ impl Kernel {
     /// (`lr`). A call that must wait leaves the pc at the stub and the thread blocked ([`Flow::Blocked`]); it runs
     /// again when the thread wakes. On error nothing has changed.
     pub fn call(&mut self, nid: u32, cpu: &mut Cpu, memory: &mut Memory) -> Result<Flow, Error> {
+        if self.trace_libc {
+            io::Vfs::trace_libc_call(nid, cpu, memory);
+        }
         if let Some(&address) = self.exports.get(&nid) {
             // A loaded module provides this function: continue in its code, with `lr` still the caller's.
             cpu.thumb = address & 1 != 0;
@@ -312,7 +329,11 @@ impl Kernel {
             // `void *sceKernelGetTLSAddr(int key)`: a zeroed area per thread and key.
             SCE_KERNEL_GET_TLS_ADDR => Res::Ret(self.tls_addr(nid, a0, memory)?),
             SCE_KERNEL_GET_THREAD_ID => Res::Ret(self.cur_uid()),
-            SCE_IO_OPEN => self.io_open(a0, a1, memory)?,
+            SCE_IO_OPEN => {
+                let res = self.io_open(a0, a1, memory)?;
+                self.trace_path_call("open", a0, &res, memory);
+                res
+            }
             SCE_IO_CLOSE => self.io_close(a0),
             SCE_IO_READ => self.io_read(a0, a1, a2, None, memory)?,
             // The 64-bit offset does not fit the remaining register, so it is on the stack.
@@ -326,7 +347,11 @@ impl Kernel {
                 let offset = (u64::from(a3) << 32 | u64::from(a2)) as i64;
                 self.io_lseek(a0, offset, a4()?)
             }
-            SCE_IO_GETSTAT => self.io_getstat(a0, a1, memory)?,
+            SCE_IO_GETSTAT => {
+                let res = self.io_getstat(a0, a1, memory)?;
+                self.trace_path_call("getstat", a0, &res, memory);
+                res
+            }
             // `int sceKernelCreateLwMutex(work, name, attr, initCount, opt)`: the work area is ours to ignore.
             SCE_KERNEL_CREATE_LW_MUTEX => self.mutex_create(MutexKind::Lw, a0, a3),
             SCE_KERNEL_DELETE_LW_MUTEX => self.mutex_delete(MutexKind::Lw, a0),
@@ -410,7 +435,10 @@ impl Kernel {
                                     Some(res) => Some(res),
                                     None => match self.audio_call(nid, args, memory)? {
                                         Some(res) => Some(res),
-                                        None => self.system_call(nid, [a0, a1], memory)?,
+                                        None => match self.ctrl_call(nid, [a0, a1, a2], memory)? {
+                                            Some(res) => Some(res),
+                                            None => self.system_call(nid, [a0, a1], memory)?,
+                                        },
                                     },
                                 },
                             },
@@ -572,10 +600,16 @@ pub struct System {
     pub memory: Memory,
     pub kernel: Kernel,
     stubs: HashMap<u32, Import>,
+    /// Imported variables whose exporting module is not loaded yet.
+    pending_variables: Vec<loader::VariableImport>,
     next_module_base: u32,
     /// Answer imports the kernel lacks with 0 (reported as [`Event::Unhandled`]) instead of stopping. For surveys
     /// of what the game needs; the results are not trustworthy.
     pub lenient: bool,
+    /// Print the instruction that changes the 8 bytes at this guest address, with their old and new values (and the
+    /// registers); a diagnostic aid, slow.
+    watch: Option<u32>,
+    watch_last: [u8; 8],
 }
 
 /// Where a function called with [`System::call`] returns to: never mapped, recognised by the address.
@@ -596,8 +630,11 @@ impl System {
             memory: Memory::new(),
             kernel: Kernel::new(),
             stubs: HashMap::new(),
+            pending_variables: Vec::new(),
             next_module_base: MODULE_REGION,
             lenient: false,
+            watch: None,
+            watch_last: [0; 8],
         }
     }
 
@@ -621,10 +658,66 @@ impl System {
             self.stubs.insert(i.stub, i.clone());
         }
         self.kernel.link(&loaded);
+        self.pending_variables
+            .extend(loaded.variable_imports.iter().cloned());
+        self.bind_variables()?;
         if !relocatable {
             self.kernel.find_process_param(&loaded, &self.memory);
         }
         Ok(loaded)
+    }
+
+    /// Points every pending imported variable whose NID some loaded module exports at that variable, by writing its
+    /// address into the importer's slot. The rest stay pending for a module loaded later.
+    fn bind_variables(&mut self) -> Result<(), loader::Error> {
+        let mut still = Vec::new();
+        let mut failure = None;
+        let mut todo = std::mem::take(&mut self.pending_variables).into_iter();
+        for import in todo.by_ref() {
+            match self.kernel.export_address(import.nid) {
+                Some(address) => {
+                    if let Err(e) = loader::bind_variable(&mut self.memory, &import, address) {
+                        // The failing import is dropped and reported; the ones not visited stay pending.
+                        failure = Some(e);
+                        break;
+                    }
+                }
+                None => still.push(import),
+            }
+        }
+        still.extend(todo);
+        self.pending_variables = still;
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// The imported variables nothing exports (yet); for diagnostics.
+    pub fn unbound_variables(&self) -> &[loader::VariableImport] {
+        &self.pending_variables
+    }
+
+    /// Starts (or with `None` stops) reporting every change to the 8 bytes at `address` on stderr, with the
+    /// instruction or kernel call that made it. The bytes' current value is the starting point.
+    pub fn set_watch(&mut self, address: Option<u32>) {
+        self.watch = address;
+        if let Some(at) = address {
+            if let Ok(now) = self.memory.read(at, 8) {
+                self.watch_last.copy_from_slice(now);
+            }
+        }
+    }
+
+    fn check_watch(&mut self, cpu: &Cpu, what: &str, pc: u32) {
+        let Some(at) = self.watch else { return };
+        let Ok(now) = self.memory.read(at, 8) else {
+            return;
+        };
+        if now != self.watch_last {
+            eprintln!(
+                "watch {at:#x}: {:02x?} -> {now:02x?} by {what} at {pc:#x} (r0-r3 {:#x} {:#x} {:#x} {:#x}, lr {:#x})",
+                self.watch_last, cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3], cpu.r[14]
+            );
+            self.watch_last.copy_from_slice(now);
+        }
     }
 
     /// The import whose stub is at `address`, if any.
@@ -654,7 +747,8 @@ impl System {
             self.kernel.release(&mut self.memory);
             return Ok(Event::Executed);
         }
-        if let Some(import) = self.stubs.get(&cpu.r[15]) {
+        let stub = cpu.r[15];
+        if let Some(import) = self.stubs.get(&stub) {
             let (library, nid) = (import.library.clone(), import.nid);
             let args = [cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]];
             let flow = match self.kernel.call(nid, cpu, &mut self.memory) {
@@ -667,6 +761,7 @@ impl System {
                 }
                 Err(e) => return Err(SystemError::Kernel(e)),
             };
+            self.check_watch(cpu, "the kernel call", stub);
             if self.kernel.switch_pending() {
                 self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
                 self.kernel.release(&mut self.memory);
@@ -676,7 +771,9 @@ impl System {
                 Flow::Blocked => Event::Blocked { library, nid },
             });
         }
+        let before = cpu.r[15];
         cpu.step(&mut self.memory).map_err(SystemError::Cpu)?;
+        self.check_watch(cpu, "the instruction", before);
         // A return to `RETURN_SENTINEL` belongs to the `call` loop: the switch stays pending for the next step.
         if self.kernel.tick() && cpu.r[15] != RETURN_SENTINEL {
             self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
