@@ -813,7 +813,10 @@ impl Cpu {
             return Err(unimplemented);
         }
         let count = imm as usize;
-        if count == 0 || (double && !count.is_multiple_of(2)) || first + count > limit {
+        if count == 0
+            || (double && (!count.is_multiple_of(2) || count > 32))
+            || first + count > limit
+        {
             return Err(unimplemented);
         }
         let start = if u { base } else { base.wrapping_sub(4 * imm) };

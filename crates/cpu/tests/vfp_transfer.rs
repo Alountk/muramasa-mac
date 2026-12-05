@@ -165,6 +165,7 @@ fn unsupported_forms_are_refused_without_effect() {
         vldr(false, false, 0, 15, true, 0),                // vstr literal
         vldm((false, true, false), true, false, 0, 0, 0),  // no registers
         vldm((false, true, false), true, true, 0, 0, 3),   // odd count of words for doubles
+        vldm((false, true, false), true, true, 0, 0, 34),  // more than 16 doubles
         vldm((false, true, false), true, false, 30, 0, 4), // runs past s31
         vldm((false, false, true), true, false, 0, 0, 2),  // not a defined mode
         vmov(true, 1, 15),                                 // vmov pc, s1
