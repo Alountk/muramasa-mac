@@ -304,3 +304,17 @@ fn bitfield_instructions() {
         0xdead_beef
     );
 }
+
+#[test]
+fn a_rejected_blx_encoding_leaves_lr_and_pc_alone() {
+    // `blx` with bit 0 of the second halfword set is not a valid encoding.
+    let (h, l) = long_branch(BLX, 0x100);
+    let mut m = Memory::new();
+    m.map(BASE, 0x1000).unwrap();
+    m.write_u16(BASE, h).unwrap();
+    m.write_u16(BASE + 2, l | 1).unwrap();
+    let mut c = Cpu::new(BASE);
+    c.r[14] = 0x1234;
+    assert!(c.step(&mut m).is_err());
+    assert_eq!((c.r[14], c.r[15], c.thumb), (0x1234, BASE, true));
+}

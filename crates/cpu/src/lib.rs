@@ -599,14 +599,15 @@ impl Cpu {
                     s << 24 | i1 << 23 | i2 << 22 | (h32 & 0x3ff) << 12 | low,
                     25,
                 );
+                // `blx` needs bit 0 of the second halfword clear; refuse before anything is written.
+                if link == 1 && thumb == 0 && l32 & 1 != 0 {
+                    return None;
+                }
                 if link == 1 {
                     self.r[14] = base | 1;
                 }
                 if thumb == 1 || link == 0 {
                     return Some(base.wrapping_add(offset));
-                }
-                if l32 & 1 != 0 {
-                    return None; // `blx` needs bit 0 of the second halfword clear
                 }
                 self.thumb = false;
                 Some((base & !3).wrapping_add(offset))
