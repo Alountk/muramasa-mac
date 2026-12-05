@@ -916,13 +916,13 @@ impl Cpu {
     /// VFP data processing (single and double): `vmla`, `vmls`, `vnmla`, `vnmls`, `vmul`, `vnmul`, `vadd`, `vsub`,
     /// `vdiv`, `vmov` (immediate and register), `vabs`, `vneg`, `vsqrt`, `vcmp`/`vcmpe` and the conversions `vcvt`
     /// (float to integer, integer to float, single to double and back). Rounding is to nearest even (a different
-    /// FPSCR rounding mode is refused), nothing is flushed to zero and no exception flags are set. The fused
+    /// FPSCR rounding mode is refused), nothing is flushed to zero, NaNs are not made default NaNs (FPSCR.DN is refused) and no exception flags are set. The fused
     /// multiply-adds are not implemented. Returns the next pc, or `None` for anything else.
     fn vfp_data(&mut self, h: u16, l: u16) -> Option<u32> {
         let next = self.r[15].wrapping_add(4);
         let double = l >> 8 & 1 != 0;
-        if self.fpscr >> 22 & 3 != 0 || self.fpscr >> 24 & 1 != 0 {
-            return None; // a rounding mode or flush-to-zero we do not model
+        if self.fpscr >> 22 & 3 != 0 || self.fpscr >> 24 & 3 != 0 {
+            return None; // a rounding mode, flush-to-zero or default-NaN mode we do not model
         }
         let (p, q, r, s) = (h >> 7 & 1, h >> 5 & 1, h >> 4 & 1, l >> 6 & 1);
         if p == 1 && q == 1 && r == 1 {

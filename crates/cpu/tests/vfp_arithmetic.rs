@@ -205,10 +205,11 @@ fn integer_to_float_and_between_precisions() {
 
 #[test]
 fn modes_and_forms_that_are_not_modelled_are_refused_without_effect() {
-    // A non-default rounding mode, flush-to-zero, and the fused multiply-add (p q r = 1 1 0).
+    // A non-default rounding mode, flush-to-zero, default-NaN mode, and the fused multiply-add (p q r = 1 1 0).
     for (code, fpscr) in [
         (dp(ADD, 0, false, 0, 1, 2), 1 << 22),
         (dp(ADD, 0, false, 0, 1, 2), 1 << 24),
+        (dp(ADD, 0, false, 0, 1, 2), 1 << 25),
         (dp((1, 1, 0), 0, false, 0, 1, 2), 0),
     ] {
         let (c, r) = try_run(code, |c| {
