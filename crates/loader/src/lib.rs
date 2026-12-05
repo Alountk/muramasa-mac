@@ -74,6 +74,20 @@ impl Memory {
         Ok(())
     }
 
+    /// Sets `len` bytes at `va` to `byte`, in place. Nothing changes when the range is not mapped.
+    pub fn fill(&mut self, va: u32, byte: u8, len: u32) -> Result<(), Error> {
+        let (i, at) = self.locate(va, len as usize)?;
+        self.regions[i].data[at..at + len as usize].fill(byte);
+        Ok(())
+    }
+
+    /// Removes the region that starts exactly at `base`; false when there is none.
+    pub fn unmap(&mut self, base: u32) -> bool {
+        let before = self.regions.len();
+        self.regions.retain(|r| r.base != base);
+        self.regions.len() != before
+    }
+
     pub fn read_u8(&self, va: u32) -> Result<u8, Error> {
         Ok(self.read(va, 1)?[0])
     }

@@ -1,15 +1,25 @@
 //! The system layer: our own implementations of the functions the game imports from the console's operating
 //! system, answered when the CPU arrives at an import stub. Behaviour follows the public prototypes of the
-//! vitasdk headers (names and signatures only) and what the game is observed to need; nothing here is derived
-//! from another emulator's code.
+//! vitasdk headers (names, signatures and error codes only) and what the game is observed to need; nothing here is
+//! derived from another emulator's code.
 //!
 //! Functions are looked up by NID (see `docs/imports.md`). A NID with no implementation is an error
 //! ([`Error::Unhandled`]) rather than a silent success, so the first thing the game needs and we lack is visible.
+//!
+//! Threads are cooperative and deterministic (see the `sched` module): blocking calls park the calling thread and
+//! the scheduler runs another.
+
+mod sched;
+mod sync;
 
 use cpu::Cpu;
 use loader::{Import, Loaded, Memory};
 use sce::Module;
+use sched::{State, Thread, Wait, MAIN_PRIORITY};
 use std::collections::HashMap;
+use sync::{EventFlag, LwCond, MutexKind, MutexState};
+
+pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STEPS_PER_US, VBLANK_US};
 
 pub const SCE_KERNEL_ALLOC_MEM_BLOCK: u32 = 0xb9d5_ebde;
 pub const SCE_KERNEL_GET_MEM_BLOCK_BASE: u32 = 0xb8ef_5818;
@@ -20,6 +30,7 @@ pub const SCE_KERNEL_GET_THREAD_ID: u32 = 0x0fb9_72f9;
 pub const SCE_KERNEL_CREATE_LW_MUTEX: u32 = 0xda6e_c8ef;
 pub const SCE_KERNEL_DELETE_LW_MUTEX: u32 = 0x244e_76d2;
 pub const SCE_KERNEL_LOCK_LW_MUTEX: u32 = 0x46e7_be7b;
+pub const SCE_KERNEL_LOCK_LW_MUTEX_CB: u32 = 0x3148_c6b6;
 pub const SCE_KERNEL_TRY_LOCK_LW_MUTEX: u32 = 0xa6a2_c915;
 pub const SCE_KERNEL_UNLOCK_LW_MUTEX: u32 = 0x91fa_6614;
 pub const SCE_KERNEL_UNLOCK_LW_MUTEX2: u32 = 0x120a_fc8c;
@@ -27,10 +38,43 @@ pub const SCE_KERNEL_CREATE_LW_COND: u32 = 0x48c7_eae6;
 pub const SCE_KERNEL_DELETE_LW_COND: u32 = 0x721f_6cb3;
 pub const SCE_KERNEL_SIGNAL_LW_COND: u32 = 0x3ac6_3b9a;
 pub const SCE_KERNEL_SIGNAL_LW_COND_ALL: u32 = 0xe524_1a0c;
+pub const SCE_KERNEL_WAIT_LW_COND: u32 = 0xe187_8282;
+pub const SCE_KERNEL_WAIT_LW_COND_CB: u32 = 0x8fa5_4b07;
+pub const SCE_KERNEL_CREATE_THREAD: u32 = 0xc5c1_1ee7;
+pub const SCE_KERNEL_START_THREAD: u32 = 0xf08d_e149;
+pub const SCE_KERNEL_EXIT_THREAD: u32 = 0x0c8a_38e1;
+pub const SCE_KERNEL_EXIT_DELETE_THREAD: u32 = 0x1d17_decf;
+pub const SCE_KERNEL_DELETE_THREAD: u32 = 0x1bbd_e3d9;
+pub const SCE_KERNEL_DELAY_THREAD: u32 = 0x4b67_5d05;
+pub const SCE_KERNEL_DELAY_THREAD_CB: u32 = 0x9c01_80e1;
+pub const SCE_KERNEL_WAIT_THREAD_END: u32 = 0xddb3_95a9;
+pub const SCE_KERNEL_WAIT_THREAD_END_CB: u32 = 0xc549_41ed;
+pub const SCE_KERNEL_CHANGE_THREAD_PRIORITY: u32 = 0xbd01_39f2;
+pub const SCE_KERNEL_GET_THREAD_CPU_AFFINITY_MASK2: u32 = 0x8c57_ac2a;
+pub const SCE_KERNEL_CREATE_MUTEX: u32 = 0xed53_334a;
+pub const SCE_KERNEL_DELETE_MUTEX: u32 = 0xcb78_710d;
+pub const SCE_KERNEL_LOCK_MUTEX: u32 = 0x1d8d_7945;
+pub const SCE_KERNEL_LOCK_MUTEX_CB: u32 = 0x2bda_a524;
+pub const SCE_KERNEL_TRY_LOCK_MUTEX: u32 = 0x72fc_1f54;
+pub const SCE_KERNEL_UNLOCK_MUTEX: u32 = 0x1a37_2ec8;
+pub const SCE_KERNEL_CREATE_EVENT_FLAG: u32 = 0x8516_d040;
+pub const SCE_KERNEL_DELETE_EVENT_FLAG: u32 = 0x5840_162c;
+pub const SCE_KERNEL_SET_EVENT_FLAG: u32 = 0xec94_dff7;
+pub const SCE_KERNEL_CLEAR_EVENT_FLAG: u32 = 0x4cb8_7ca7;
+pub const SCE_KERNEL_POLL_EVENT_FLAG: u32 = 0x1fbb_0fe1;
+pub const SCE_KERNEL_WAIT_EVENT_FLAG: u32 = 0x83c0_e2af;
+pub const SCE_KERNEL_WAIT_EVENT_FLAG_CB: u32 = 0xe737_b1df;
+pub const SCE_KERNEL_GET_PROCESS_TIME_WIDE: u32 = 0xb110_c123;
+pub const SCE_KERNEL_GET_PROCESS_TIME_LOW: u32 = 0xe9f9_73b1;
+pub const SCE_KERNEL_GET_SYSTEM_TIME_WIDE: u32 = 0xf4ee_4fa9;
+pub const SCE_DISPLAY_WAIT_VBLANK_START: u32 = 0x5795_e898;
+pub const SCE_DISPLAY_WAIT_VBLANK_START_CB: u32 = 0x78b4_1b92;
+pub const SCE_CLIB_MEMSET: u32 = 0x6329_80d7;
 
-/// The id the single guest thread has until threads are modelled.
+/// The id the main thread (the one the caller's CPU starts as) has.
 const MAIN_THREAD_ID: u32 = 0x4001_0001;
-/// Bytes of thread-local storage handed out per key (the real size comes from the module and is not decoded yet).
+/// Bytes of thread-local storage handed out per key and thread (the real size comes from the module and is not
+/// decoded yet).
 const TLS_SIZE: u32 = 0x1_0000;
 
 /// "PSP2" as the second word of the process parameter block.
@@ -48,6 +92,29 @@ pub enum Error {
     BadArgument { nid: u32 },
     /// Guest memory could not be read or written.
     Memory(loader::Error),
+    /// Every thread waits and none has a deadline: nothing can ever run again.
+    Deadlock,
+}
+
+/// What a kernel call decided for the calling thread.
+pub(crate) enum Res {
+    /// Return this value in `r0`.
+    Ret(u32),
+    /// Return a 64-bit value in `r0` (low) and `r1` (high).
+    Ret64(u64),
+    /// Wait on the key, for at most the given microseconds; the call runs again when the thread wakes.
+    Block(Wait, Option<u64>),
+    /// The thread ends with this status; the flag asks for its record to be deleted too.
+    Exit(i32, bool),
+}
+
+/// How a kernel call ended for the calling thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    /// The call returned to its caller.
+    Done,
+    /// The thread must wait; its pc stays at the stub and the call runs again when it wakes.
+    Blocked,
 }
 
 /// A memory block handed out by `sceKernelAllocMemBlock`.
@@ -63,13 +130,27 @@ pub struct Kernel {
     exports: HashMap<u32, u32>,
     /// Address of the executable's process parameter block (`sceKernelGetProcessParam`), once it is loaded.
     process_param: Option<u32>,
-    /// Thread-local storage area per `sceKernelGetTLSAddr` key.
-    tls: HashMap<u32, u32>,
-    /// Lock count of each lightweight mutex, by the address of its work area.
-    lw_mutexes: HashMap<u32, u32>,
+    /// Thread-local storage area per thread and `sceKernelGetTLSAddr` key.
+    tls: HashMap<(u32, u32), u32>,
+    /// Lightweight mutexes by the address of their work area, mutexes by uid.
+    lw_mutexes: HashMap<u32, MutexState>,
+    mutexes: HashMap<u32, MutexState>,
+    event_flags: HashMap<u32, EventFlag>,
+    lw_conds: HashMap<u32, LwCond>,
     blocks: HashMap<u32, Block>,
+    /// Address ranges (base, span) of released blocks, reused before the region grows.
+    free_ranges: Vec<(u32, u32)>,
+    /// Blocks whose memory is released at the next chance (when guest memory is at hand).
+    to_free: Vec<u32>,
     next_uid: u32,
     next_base: u32,
+    /// Every thread; the one at `current` is running and its registers live in the caller's CPU.
+    threads: Vec<Thread>,
+    current: usize,
+    /// Instructions executed so far (virtual time is derived from it), and when the running slice began.
+    steps: u64,
+    slice_start: u64,
+    need_switch: bool,
 }
 
 impl Default for Kernel {
@@ -80,15 +161,60 @@ impl Default for Kernel {
 
 impl Kernel {
     pub fn new() -> Kernel {
+        let main = Thread::new(
+            MAIN_THREAD_ID,
+            "main",
+            MAIN_PRIORITY,
+            Block { base: 0, size: 0 },
+            State::Running,
+        );
         Kernel {
             exports: HashMap::new(),
             process_param: None,
             tls: HashMap::new(),
             lw_mutexes: HashMap::new(),
+            mutexes: HashMap::new(),
+            event_flags: HashMap::new(),
+            lw_conds: HashMap::new(),
             blocks: HashMap::new(),
+            free_ranges: Vec::new(),
+            to_free: Vec::new(),
             next_uid: 0x1000,
             next_base: BLOCK_REGION,
+            threads: vec![main],
+            current: 0,
+            steps: 0,
+            slice_start: 0,
+            need_switch: false,
         }
+    }
+
+    pub(crate) fn new_uid(&mut self) -> u32 {
+        let uid = self.next_uid;
+        self.next_uid += 1;
+        uid
+    }
+
+    /// A summary of every thread for diagnostics: uid, name, priority and a description of its state.
+    pub fn thread_summary(&self) -> Vec<(u32, String, i32, String)> {
+        self.threads
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let running = if i == self.current { " (current)" } else { "" };
+                (
+                    t.uid,
+                    t.name.clone(),
+                    t.priority,
+                    format!("{:?}{running}", t.state),
+                )
+            })
+            .collect()
+    }
+
+    /// Whether a thread switch has been asked for (a call woke or blocked a thread).
+    pub fn switch_pending(&self) -> bool {
+        self.need_switch
     }
 
     /// Makes the functions a loaded module exports available to every import with the same NID. A NID exported
@@ -118,70 +244,142 @@ impl Kernel {
         self.blocks.get(&uid).copied()
     }
 
-    /// Runs the import `nid` for a CPU that has just arrived at its stub: arguments are in `r0`-`r3` (then the
-    /// stack), the result goes to `r0`, and execution resumes at the caller (`lr`). On error nothing has changed.
-    pub fn call(&mut self, nid: u32, cpu: &mut Cpu, memory: &mut Memory) -> Result<(), Error> {
+    /// The timeout argument of a blocking call: a pointer to microseconds, or null for no limit.
+    fn timeout_at(memory: &Memory, pointer: u32) -> Result<Option<u64>, Error> {
+        if pointer == 0 {
+            return Ok(None);
+        }
+        let us = memory.read_u32(pointer).map_err(Error::Memory)?;
+        Ok(Some(u64::from(us)))
+    }
+
+    /// Runs the import `nid` for the thread whose registers are in `cpu` (which has just arrived at the stub):
+    /// arguments are in `r0`-`r3` (then the stack), the result goes to `r0`, and execution resumes at the caller
+    /// (`lr`). A call that must wait leaves the pc at the stub and the thread blocked ([`Flow::Blocked`]); it runs
+    /// again when the thread wakes. On error nothing has changed.
+    pub fn call(&mut self, nid: u32, cpu: &mut Cpu, memory: &mut Memory) -> Result<Flow, Error> {
         if let Some(&address) = self.exports.get(&nid) {
             // A loaded module provides this function: continue in its code, with `lr` still the caller's.
             cpu.thumb = address & 1 != 0;
             cpu.r[15] = address & !1;
-            return Ok(());
+            return Ok(Flow::Done);
         }
-        let result = match nid {
-            SCE_KERNEL_ALLOC_MEM_BLOCK => self.alloc_mem_block(nid, cpu.r[2], cpu.r[3], memory)?,
+        self.release(memory);
+        let [a0, a1, a2, a3] = [cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]];
+        // The fifth argument of a call is the first word on the stack.
+        let a4 = || memory.read_u32(cpu.r[13]).map_err(Error::Memory);
+        let res = match nid {
+            SCE_KERNEL_ALLOC_MEM_BLOCK => Res::Ret(self.alloc_mem_block(nid, a2, a3, memory)?),
             SCE_KERNEL_GET_MEM_BLOCK_BASE => {
-                self.get_mem_block_base(nid, cpu.r[0], cpu.r[1], memory)?
+                Res::Ret(self.get_mem_block_base(nid, a0, a1, memory)?)
             }
             // There is no GPU yet: mapping memory for it always succeeds.
-            SCE_GXM_MAP_MEMORY => 0,
+            SCE_GXM_MAP_MEMORY => Res::Ret(0),
             // `const void *sceKernelGetProcessParam(void)`: the executable's parameter block (null before one is known).
-            SCE_KERNEL_GET_PROCESS_PARAM => self.process_param.unwrap_or(0),
-            // `void *sceKernelGetTLSAddr(int key)`: a zeroed area per key (one thread, so one area).
-            SCE_KERNEL_GET_TLS_ADDR => self.tls_addr(nid, cpu.r[0], memory)?,
-            SCE_KERNEL_GET_THREAD_ID => MAIN_THREAD_ID,
+            SCE_KERNEL_GET_PROCESS_PARAM => Res::Ret(self.process_param.unwrap_or(0)),
+            // `void *sceKernelGetTLSAddr(int key)`: a zeroed area per thread and key.
+            SCE_KERNEL_GET_TLS_ADDR => Res::Ret(self.tls_addr(nid, a0, memory)?),
+            SCE_KERNEL_GET_THREAD_ID => Res::Ret(self.cur_uid()),
             // `int sceKernelCreateLwMutex(work, name, attr, initCount, opt)`: the work area is ours to ignore.
-            SCE_KERNEL_CREATE_LW_MUTEX => {
-                self.lw_mutexes.insert(cpu.r[0], cpu.r[3]);
-                0
+            SCE_KERNEL_CREATE_LW_MUTEX => self.mutex_create(MutexKind::Lw, a0, a3),
+            SCE_KERNEL_DELETE_LW_MUTEX => self.mutex_delete(MutexKind::Lw, a0),
+            SCE_KERNEL_LOCK_LW_MUTEX | SCE_KERNEL_LOCK_LW_MUTEX_CB => {
+                let timeout = Self::timeout_at(memory, a2)?;
+                self.mutex_lock(MutexKind::Lw, a0, a1, timeout, false)
             }
-            SCE_KERNEL_DELETE_LW_MUTEX => {
-                self.lw_mutexes.remove(&cpu.r[0]);
-                0
-            }
-            // One thread never waits: locking always succeeds and counts.
-            SCE_KERNEL_LOCK_LW_MUTEX | SCE_KERNEL_TRY_LOCK_LW_MUTEX => {
-                let count = self
-                    .lw_mutexes
-                    .get_mut(&cpu.r[0])
-                    .ok_or(Error::BadArgument { nid })?;
-                *count = count.saturating_add(cpu.r[1]);
-                0
-            }
+            SCE_KERNEL_TRY_LOCK_LW_MUTEX => self.mutex_lock(MutexKind::Lw, a0, a1, None, true),
             SCE_KERNEL_UNLOCK_LW_MUTEX | SCE_KERNEL_UNLOCK_LW_MUTEX2 => {
-                let count = self
-                    .lw_mutexes
-                    .get_mut(&cpu.r[0])
-                    .ok_or(Error::BadArgument { nid })?;
-                *count = count.saturating_sub(cpu.r[1]);
-                0
+                self.mutex_unlock(MutexKind::Lw, a0, a1)
             }
-            // Condition variables: with one thread there is never a waiter to wake.
-            SCE_KERNEL_CREATE_LW_COND
-            | SCE_KERNEL_DELETE_LW_COND
-            | SCE_KERNEL_SIGNAL_LW_COND
-            | SCE_KERNEL_SIGNAL_LW_COND_ALL => 0,
+            SCE_KERNEL_CREATE_LW_COND => self.lw_cond_create(a0, a3),
+            SCE_KERNEL_DELETE_LW_COND => self.lw_cond_delete(a0),
+            SCE_KERNEL_SIGNAL_LW_COND => self.lw_cond_signal(a0, false),
+            SCE_KERNEL_SIGNAL_LW_COND_ALL => self.lw_cond_signal(a0, true),
+            SCE_KERNEL_WAIT_LW_COND | SCE_KERNEL_WAIT_LW_COND_CB => {
+                let timeout = Self::timeout_at(memory, a1)?;
+                self.lw_cond_wait(a0, timeout)
+            }
+            // `SceUID sceKernelCreateMutex(name, attr, initCount, opt)`.
+            SCE_KERNEL_CREATE_MUTEX => {
+                let uid = self.new_uid();
+                self.mutex_create(MutexKind::Normal, uid, a2);
+                Res::Ret(uid)
+            }
+            SCE_KERNEL_DELETE_MUTEX => self.mutex_delete(MutexKind::Normal, a0),
+            SCE_KERNEL_LOCK_MUTEX | SCE_KERNEL_LOCK_MUTEX_CB => {
+                let timeout = Self::timeout_at(memory, a2)?;
+                self.mutex_lock(MutexKind::Normal, a0, a1, timeout, false)
+            }
+            SCE_KERNEL_TRY_LOCK_MUTEX => self.mutex_lock(MutexKind::Normal, a0, a1, None, true),
+            SCE_KERNEL_UNLOCK_MUTEX => self.mutex_unlock(MutexKind::Normal, a0, a1),
+            // `SceUID sceKernelCreateEventFlag(name, attr, bits, opt)`.
+            SCE_KERNEL_CREATE_EVENT_FLAG => self.evf_create(a2),
+            SCE_KERNEL_DELETE_EVENT_FLAG => self.evf_delete(a0),
+            SCE_KERNEL_SET_EVENT_FLAG => self.evf_set(a0, a1),
+            SCE_KERNEL_CLEAR_EVENT_FLAG => self.evf_clear(a0, a1),
+            SCE_KERNEL_POLL_EVENT_FLAG => self.evf_wait(a0, (a1, a2, a3), None, true, memory)?,
+            SCE_KERNEL_WAIT_EVENT_FLAG | SCE_KERNEL_WAIT_EVENT_FLAG_CB => {
+                let timeout = Self::timeout_at(memory, a4()?)?;
+                self.evf_wait(a0, (a1, a2, a3), timeout, false, memory)?
+            }
+            SCE_KERNEL_CREATE_THREAD => self.create_thread(nid, cpu, memory)?,
+            SCE_KERNEL_START_THREAD => self.start_thread((a0, a1, a2), memory)?,
+            SCE_KERNEL_EXIT_THREAD => Res::Exit(a0 as i32, false),
+            SCE_KERNEL_EXIT_DELETE_THREAD => Res::Exit(a0 as i32, true),
+            SCE_KERNEL_DELETE_THREAD => self.delete_thread(a0),
+            SCE_KERNEL_DELAY_THREAD | SCE_KERNEL_DELAY_THREAD_CB => {
+                self.delay_thread(u64::from(a0))
+            }
+            SCE_KERNEL_WAIT_THREAD_END | SCE_KERNEL_WAIT_THREAD_END_CB => {
+                let timeout = Self::timeout_at(memory, a2)?;
+                self.wait_thread_end(a0, a1, timeout, memory)?
+            }
+            SCE_KERNEL_CHANGE_THREAD_PRIORITY => self.change_priority(a0, a1),
+            // The affinity is not modelled: every thread may run anywhere.
+            SCE_KERNEL_GET_THREAD_CPU_AFFINITY_MASK2 => Res::Ret(0),
+            SCE_KERNEL_GET_PROCESS_TIME_WIDE | SCE_KERNEL_GET_SYSTEM_TIME_WIDE => {
+                Res::Ret64(self.now_us())
+            }
+            SCE_KERNEL_GET_PROCESS_TIME_LOW => Res::Ret(self.now_us() as u32),
+            SCE_DISPLAY_WAIT_VBLANK_START | SCE_DISPLAY_WAIT_VBLANK_START_CB => self.wait_vblank(),
+            // `void *sceClibMemset(void *dst, int c, SceSize len)`.
+            SCE_CLIB_MEMSET => {
+                memory.fill(a0, a1 as u8, a2).map_err(Error::Memory)?;
+                Res::Ret(a0)
+            }
             _ => return Err(Error::Unhandled { nid }),
         };
-        cpu.r[0] = result;
+        match res {
+            Res::Ret(v) => cpu.r[0] = v,
+            Res::Ret64(v) => {
+                cpu.r[0] = v as u32;
+                cpu.r[1] = (v >> 32) as u32;
+            }
+            Res::Block(key, timeout) => {
+                let now = self.now_us();
+                let thread = self.cur();
+                thread.state = State::Waiting(key);
+                if thread.deadline.is_none() {
+                    thread.deadline = timeout.map(|t| now + t);
+                }
+                self.need_switch = true;
+                return Ok(Flow::Blocked);
+            }
+            Res::Exit(status, delete) => {
+                self.exit_current(status, delete);
+                return Ok(Flow::Done);
+            }
+        }
+        self.finish_wait();
         cpu.thumb = cpu.r[14] & 1 != 0;
         cpu.r[15] = cpu.r[14] & !1;
-        Ok(())
+        Ok(Flow::Done)
     }
 
     /// `SceUID sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceSize size, opt)`: maps a
     /// fresh zeroed block of `size` bytes (rounded up to 4 KiB) and returns its uid. The type is not consulted and a
     /// non-null `opt` is refused.
-    fn alloc_mem_block(
+    pub(crate) fn alloc_mem_block(
         &mut self,
         nid: u32,
         size: u32,
@@ -196,28 +394,60 @@ impl Kernel {
             .map(|s| s & !0xfff)
             .filter(|s| *s != 0)
             .ok_or(Error::BadArgument { nid })?;
-        let base = self.next_base;
-        let next = base
-            .checked_add(size)
-            .and_then(|end| end.checked_add(BLOCK_ALIGN - 1))
-            .map(|end| end & !(BLOCK_ALIGN - 1))
-            .ok_or(Error::BadArgument { nid })?;
+        let span = Self::span_of(size).ok_or(Error::BadArgument { nid })?;
+        let reused = self.free_ranges.iter().position(|&(_, s)| s >= span);
+        let base = match reused {
+            Some(i) => {
+                let (base, free) = self.free_ranges[i];
+                if free == span {
+                    self.free_ranges.remove(i);
+                } else {
+                    self.free_ranges[i] = (base + span, free - span);
+                }
+                base
+            }
+            None => {
+                let base = self.next_base;
+                base.checked_add(span).ok_or(Error::BadArgument { nid })?;
+                base
+            }
+        };
         memory.map(base, size).map_err(Error::Memory)?;
-        let uid = self.next_uid;
-        self.next_uid += 1;
-        self.next_base = next;
+        if reused.is_none() {
+            self.next_base = base + span;
+        }
+        let uid = self.new_uid();
         self.blocks.insert(uid, Block { base, size });
         Ok(uid)
     }
 
-    /// The thread-local area for `key`, mapped on first use.
+    /// The address space a block of `size` bytes takes: its size rounded up to the block alignment.
+    fn span_of(size: u32) -> Option<u32> {
+        size.checked_add(BLOCK_ALIGN - 1)
+            .map(|s| s & !(BLOCK_ALIGN - 1))
+    }
+
+    /// Unmaps the blocks queued by thread deletion and makes their address ranges available again.
+    pub fn release(&mut self, memory: &mut Memory) {
+        for uid in std::mem::take(&mut self.to_free) {
+            if let Some(block) = self.blocks.remove(&uid) {
+                memory.unmap(block.base);
+                if let Some(span) = Self::span_of(block.size) {
+                    self.free_ranges.push((block.base, span));
+                }
+            }
+        }
+    }
+
+    /// The thread-local area for `key` of the running thread, mapped on first use.
     fn tls_addr(&mut self, nid: u32, key: u32, memory: &mut Memory) -> Result<u32, Error> {
-        if let Some(&base) = self.tls.get(&key) {
+        let slot = (self.cur_uid(), key);
+        if let Some(&base) = self.tls.get(&slot) {
             return Ok(base);
         }
         let uid = self.alloc_mem_block(nid, TLS_SIZE, 0, memory)?;
         let base = self.blocks[&uid].base;
-        self.tls.insert(key, base);
+        self.tls.insert(slot, base);
         Ok(base)
     }
 
@@ -247,6 +477,9 @@ pub enum Event {
         nid: u32,
         args: [u32; 4],
     },
+    /// The code called an import that made the thread wait; it runs again, and is reported again, when the thread
+    /// wakes. Another thread runs meanwhile.
+    Blocked { library: String, nid: u32 },
     /// Only with [`System::lenient`]: an import the kernel does not implement was answered with 0.
     Unhandled {
         library: String,
@@ -323,24 +556,95 @@ impl System {
         Ok(loaded)
     }
 
-    /// Runs one instruction, or one import call when the CPU stands at an import stub.
+    /// The import whose stub is at `address`, if any.
+    pub fn import_at(&self, address: u32) -> Option<&Import> {
+        self.stubs.get(&address)
+    }
+
+    /// Registers an import stub by hand (the loader does it for real modules); for tests of the kernel calls.
+    pub fn register_import(&mut self, stub: u32, library: &str, nid: u32) {
+        self.stubs.insert(
+            stub,
+            Import {
+                library: library.to_string(),
+                nid,
+                stub,
+            },
+        );
+    }
+
+    /// Runs one instruction, or one import call when the CPU stands at an import stub, and switches threads when
+    /// the call or the time slice asks for it. `cpu` always holds the running thread's registers.
     pub fn step(&mut self, cpu: &mut Cpu) -> Result<Event, SystemError> {
+        if cpu.r[15] == EXIT_SENTINEL {
+            // A thread's entry function returned: `r0` is its exit status.
+            self.kernel.exit_current(cpu.r[0] as i32, false);
+            self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+            self.kernel.release(&mut self.memory);
+            return Ok(Event::Executed);
+        }
         if let Some(import) = self.stubs.get(&cpu.r[15]) {
             let (library, nid) = (import.library.clone(), import.nid);
             let args = [cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]];
-            return match self.kernel.call(nid, cpu, &mut self.memory) {
-                Ok(()) => Ok(Event::Called { library, nid, args }),
+            let flow = match self.kernel.call(nid, cpu, &mut self.memory) {
+                Ok(flow) => flow,
                 Err(Error::Unhandled { .. }) if self.lenient => {
                     cpu.r[0] = 0;
                     cpu.thumb = cpu.r[14] & 1 != 0;
                     cpu.r[15] = cpu.r[14] & !1;
-                    Ok(Event::Unhandled { library, nid, args })
+                    return Ok(Event::Unhandled { library, nid, args });
                 }
-                Err(e) => Err(SystemError::Kernel(e)),
+                Err(e) => return Err(SystemError::Kernel(e)),
             };
+            if self.kernel.switch_pending() {
+                self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+                self.kernel.release(&mut self.memory);
+            }
+            return Ok(match flow {
+                Flow::Done => Event::Called { library, nid, args },
+                Flow::Blocked => Event::Blocked { library, nid },
+            });
         }
         cpu.step(&mut self.memory).map_err(SystemError::Cpu)?;
+        // A return to `RETURN_SENTINEL` belongs to the `call` loop: the switch stays pending for the next step.
+        if self.kernel.tick() && cpu.r[15] != RETURN_SENTINEL {
+            self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+        }
         Ok(Event::Executed)
+    }
+
+    /// Runs `entry` (Thumb bit included) with `args` in `r0`-`r3` as a thread of its own, the way the console runs
+    /// a module's start function, and returns the thread's exit status (what it passes to `sceKernelExitThread`, or
+    /// its return value). The calling thread waits for it; every other thread runs meanwhile. At most `max_steps`
+    /// instructions run; `on_event` sees every step. On an error nothing is undone, so the state can be inspected.
+    pub fn run_thread(
+        &mut self,
+        cpu: &mut Cpu,
+        entry: u32,
+        args: &[u32],
+        max_steps: u64,
+        mut on_event: impl FnMut(&Cpu, &Event),
+    ) -> Result<i32, SystemError> {
+        let caller = self.kernel.cur_uid_public();
+        let uid = self
+            .kernel
+            .spawn_thread(entry, args, &mut self.memory)
+            .map_err(SystemError::Kernel)?;
+        self.kernel.wait_for_thread(uid);
+        self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+        self.kernel.release(&mut self.memory);
+        let mut steps = 0;
+        while self.kernel.cur_uid_public() != caller {
+            if steps == max_steps {
+                return Err(SystemError::StepLimit);
+            }
+            let event = self.step(cpu)?;
+            on_event(cpu, &event);
+            steps += 1;
+        }
+        let status = self.kernel.reap_thread(uid);
+        self.kernel.release(&mut self.memory);
+        Ok(status)
     }
 
     /// Calls the function at `address` (Thumb bit included) with up to four arguments and runs until it returns,
