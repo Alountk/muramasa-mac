@@ -77,9 +77,23 @@ fn it_inside_a_block_and_wfi_are_refused() {
     let (c, r) = run_n(&[0xbf08, 0xbf08], 2, |c| c.z = true);
     assert!(matches!(r, Err(Error::Unimplemented { .. })));
     assert_eq!(c.r[15], BASE + 2);
+    // The nested IT is refused even when the outer condition fails and it would be skipped.
+    let (c, r) = run_n(&[0xbf08, 0xbf08], 2, |c| c.z = false);
+    assert!(matches!(r, Err(Error::Unimplemented { .. })));
+    assert_eq!((c.r[15], c.it), (BASE + 2, 0x08));
     let (_, r) = run_n(&[0xbf30], 1, |_| {});
     assert!(matches!(r, Err(Error::Unimplemented { .. })));
     run(&[0xbf00, 0xbf10, 0xbf40], 3, |_| {}); // nop, yield, sev
+}
+
+#[test]
+fn it_al_accepts_masks_with_one_set_bit_only() {
+    // itt al; movs r0, #1; movs r1, #2
+    let c = run(&[0xbfe4, 0x2001, 0x2102], 3, |_| {});
+    assert_eq!((c.r[0], c.r[1], c.it), (1, 2, 0));
+    // ite al has an else slot: refused
+    let (_, r) = run_n(&[0xbfec], 1, |_| {});
+    assert!(matches!(r, Err(Error::Unimplemented { .. })));
 }
 
 #[test]
@@ -240,6 +254,8 @@ fn unsupported_and_unpredictable_register_forms_are_refused() {
         fb(0, 1, 0xfd02),             // mul with sp as the destination
         fb(0x8, 1, 0x4402),           // smull with the same destination twice
         fa(0b0000, 1, 0, 15, 2),      // lsl with pc as the destination
+        fa(0b0000, 1, 0b1100, 0, 2),  // an unallocated extend encoding
+        fb(0, 1, 0xd002),             // mla with sp as the addend
     ] {
         let (c, r) = run_n(&code, 1, |c| c.r[0] = 0x77);
         assert!(matches!(r, Err(Error::Unimplemented { .. })), "{code:x?}");

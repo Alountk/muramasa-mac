@@ -247,6 +247,9 @@ impl Cpu {
         // Inside an IT block: run the instruction only when its condition holds, then advance the block state.
         let pc = self.r[15];
         let op = memory.read_u16(pc).map_err(Error::Fetch)?;
+        if op & 0xff00 == 0xbf00 && op & 0xf != 0 {
+            return Err(Error::Unimplemented { pc, opcode: op }); // `it` inside an IT block, skipped or not
+        }
         let cond = u16::from(self.it >> 4);
         if cond == 0xe || self.condition(cond) {
             // 16-bit data processing does not set the flags inside an IT block, except the comparisons.
@@ -442,10 +445,13 @@ impl Cpu {
                 // it, and the hints nop, yield, sev
                 0xf => {
                     if op & 0xf != 0 {
-                        // `it` inside an IT block is unpredictable; so is `it al` with a multi-instruction mask,
+                        // `it` inside an IT block is unpredictable; so is `it al` with an else slot,
                         // and a condition of 0b1111 never executes.
                         let firstcond = op >> 4 & 0xf;
-                        if self.it != 0 || firstcond == 0xf || (firstcond == 0xe && op & 0xf != 8) {
+                        if self.it != 0
+                            || firstcond == 0xf
+                            || (firstcond == 0xe && (op & 0xf).count_ones() != 1)
+                        {
                             return Err(unimplemented(op));
                         }
                         self.it = (op & 0xff) as u8;
@@ -1205,7 +1211,7 @@ impl Cpu {
                     self.set_nz(value);
                     self.c = carry;
                 }
-            } else if op1 & 8 == 0 && op2 & 8 != 0 {
+            } else if op1 & 8 == 0 && op2 & 0xc == 8 {
                 // sxtah, uxtah, sxtab, uxtab and the forms without an addend (rn = pc)
                 if !(plain(rd) && plain(rm)) || rn == 13 || l >> 12 != 0xf {
                     return None;
@@ -1245,7 +1251,9 @@ impl Cpu {
         );
         let (a, b) = (self.r[rn], self.r[rm]);
         match (op1, op2) {
-            (0, 0 | 1) if plain(rd) && plain(rn) && plain(rm) && (op2 == 0 || ra != 15) => {
+            (0, 0 | 1)
+                if plain(rd) && plain(rn) && plain(rm) && ra != 13 && (op2 == 0 || ra != 15) =>
+            {
                 let product = a.wrapping_mul(b);
                 self.r[rd] = match (op2, ra) {
                     (0, 15) => product,
