@@ -9,6 +9,7 @@
 //! Threads are cooperative and deterministic (see the `sched` module): blocking calls park the calling thread and
 //! the scheduler runs another.
 
+mod audio;
 mod gxm;
 mod io;
 mod ngs;
@@ -26,6 +27,7 @@ use sched::{State, Thread, Wait, MAIN_PRIORITY};
 use std::collections::HashMap;
 use sync::{EventFlag, LwCond, MutexKind, MutexState};
 
+pub use audio::*;
 pub use gxm::*;
 pub use io::Vfs;
 pub use ngs::*;
@@ -152,6 +154,7 @@ pub struct Kernel {
     files: io::Files,
     gxm: gxm::Gxm,
     ngs: ngs::Ngs,
+    audio: audio::AudioOut,
     patchers: patcher::Patchers,
     /// Address of the executable's process parameter block (`sceKernelGetProcessParam`), once it is loaded.
     process_param: Option<u32>,
@@ -199,6 +202,7 @@ impl Kernel {
             files: io::Files::default(),
             gxm: gxm::Gxm::default(),
             ngs: ngs::Ngs::default(),
+            audio: audio::AudioOut::default(),
             patchers: patcher::Patchers::default(),
             process_param: None,
             tls: HashMap::new(),
@@ -404,7 +408,10 @@ impl Kernel {
                                 Some(res) => Some(res),
                                 None => match self.ngs_call(nid, args, memory)? {
                                     Some(res) => Some(res),
-                                    None => self.system_call(nid, [a0, a1], memory)?,
+                                    None => match self.audio_call(nid, args, memory)? {
+                                        Some(res) => Some(res),
+                                        None => self.system_call(nid, [a0, a1], memory)?,
+                                    },
                                 },
                             },
                         },
