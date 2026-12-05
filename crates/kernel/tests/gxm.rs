@@ -293,11 +293,29 @@ fn a_failed_output_write_does_not_consume_a_handle() {
             .call(SCE_GXM_CREATE_CONTEXT, &mut cpu, &mut r.memory),
         Err(Error::Memory(_))
     ));
+    // The first handle of a clean library is the start of the handle region: the failed call took nothing.
     let a = r.context();
+    let mut clean = Rig::new();
+    clean.init();
+    assert_eq!(a, clean.context());
     r.call(SCE_GXM_DESTROY_CONTEXT, [a, 0, 0, 0], &[]);
+    assert_eq!(r.context(), a, "a released slot is reused");
+}
+
+#[test]
+fn a_destroyed_contexts_scene_cannot_be_ended_through_a_reused_handle() {
+    let mut r = Rig::new();
+    r.init();
+    let old = r.context();
+    let rt = r.target(960, 544);
+    let (color, depth) = (STACK + 0x600, STACK + 0x700);
     assert_eq!(
-        r.context(),
-        a,
-        "the same slot, as if the failed call never happened"
+        r.call(SCE_GXM_BEGIN_SCENE, [old, 0, rt, 0], &[0, 0, color, depth]),
+        0
     );
+    assert_eq!(r.call(SCE_GXM_DESTROY_CONTEXT, [old, 0, 0, 0], &[]), 0);
+    let new = r.context();
+    assert_eq!(new, old, "the handle is reused");
+    assert_eq!(r.call(SCE_GXM_END_SCENE, [new, 0, 0, 0], &[]), 0x805b_0003);
+    assert!(r.kernel.gxm().finished_scenes.is_empty());
 }
