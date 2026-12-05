@@ -8,3 +8,6 @@ authors.workspace = true
 
 [dependencies]
 loader = { path = "../loader" }
+
+[dev-dependencies]
+sce = { path = "../sce" }

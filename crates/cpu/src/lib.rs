@@ -353,6 +353,9 @@ impl Cpu {
                         loaded[n] = memory.read_u32(address).map_err(access(address))?;
                         address = address.wrapping_add(4);
                     }
+                    if list >> 15 & 1 != 0 && loaded[15] & 3 == 2 {
+                        return Err(unimplemented(op)); // an ARM-state target must be word aligned
+                    }
                     for n in (0..15).filter(|n| list >> n & 1 != 0) {
                         self.r[n] = loaded[n];
                     }
@@ -450,6 +453,9 @@ impl Cpu {
         let unimplemented = Error::Unimplemented { pc, opcode: h };
         if h & 0xfe00 == 0xf800 {
             return self.load_store32(memory, h, l);
+        }
+        if h & 0xfe00 == 0xe800 {
+            return self.transfer32(memory, h, l);
         }
         let (h32, l32) = (u32::from(h), u32::from(l));
         let next = pc.wrapping_add(4);
@@ -580,6 +586,127 @@ impl Cpu {
                 _ => return Err(unimplemented),
             }
             return Ok(next);
+        }
+        Err(unimplemented)
+    }
+
+    /// The `0xe8xx`/`0xe9xx` group: `ldm`/`stm` (increment after, decrement before: `pop.w`/`push.w` with sp),
+    /// `ldrd`/`strd` and `tbb`/`tbh`. Exclusive accesses, `srs` and `rfe` are not implemented. Forms the manual calls
+    /// unpredictable are refused before any access. Returns the next pc.
+    fn transfer32(&mut self, memory: &mut Memory, h: u16, l: u16) -> Result<u32, Error> {
+        let pc = self.r[15];
+        let unimplemented = Error::Unimplemented { pc, opcode: h };
+        let access = |address: u32| move |_| Error::Access { pc, address };
+        let next = pc.wrapping_add(4);
+        let (rn, load, wback) = (usize::from(h & 0xf), h >> 4 & 1 != 0, h >> 5 & 1 != 0);
+        let (p, u) = (h >> 8 & 1 != 0, h >> 7 & 1 != 0);
+        if h >> 6 & 1 == 0 {
+            // ldm / stm: only ia (op 01) and db (op 10).
+            if p == u || rn == 15 {
+                return Err(unimplemented);
+            }
+            let list = u32::from(l);
+            let count = list.count_ones();
+            let bad_list = count < 2
+                || list >> 13 & 1 != 0
+                // pc cannot be stored, and cannot be loaded together with lr
+                || (list >> 15 & 1 != 0 && (!load || list >> 14 & 1 != 0))
+                || (wback && list >> rn & 1 != 0);
+            if bad_list {
+                return Err(unimplemented);
+            }
+            let mut address = if u {
+                self.r[rn]
+            } else {
+                self.r[rn].wrapping_sub(4 * count)
+            };
+            let new_base = if u {
+                self.r[rn].wrapping_add(4 * count)
+            } else {
+                address
+            };
+            let mut loaded = [0u32; 16];
+            for n in (0..16).filter(|n| list >> n & 1 != 0) {
+                if load {
+                    loaded[n] = memory.read_u32(address).map_err(access(address))?;
+                } else {
+                    memory
+                        .write_u32(address, self.r[n])
+                        .map_err(access(address))?;
+                }
+                address = address.wrapping_add(4);
+            }
+            let mut next = next;
+            if load && list >> 15 & 1 != 0 && loaded[15] & 3 == 2 {
+                return Err(unimplemented); // an ARM-state target must be word aligned
+            }
+            if load {
+                for n in (0..15).filter(|n| list >> n & 1 != 0) {
+                    self.r[n] = loaded[n];
+                }
+                if list >> 15 & 1 != 0 {
+                    self.thumb = loaded[15] & 1 != 0;
+                    next = loaded[15] & !1;
+                }
+            }
+            if wback {
+                self.r[rn] = new_base;
+            }
+            return Ok(next);
+        }
+        if p || wback {
+            // ldrd / strd (immediate): Rt, Rt2 and an 8-bit word offset.
+            let (rt, rt2) = (usize::from(l >> 12), usize::from(l >> 8 & 0xf));
+            let imm = u32::from(l & 0xff) * 4;
+            let literal = rn == 15;
+            if matches!(rt, 13 | 15)
+                || matches!(rt2, 13 | 15)
+                || (load && rt == rt2)
+                || (literal && (!load || wback))
+                || (wback && (rn == rt || rn == rt2))
+            {
+                return Err(unimplemented);
+            }
+            let base = if literal { next & !3 } else { self.r[rn] };
+            let offset_address = if u {
+                base.wrapping_add(imm)
+            } else {
+                base.wrapping_sub(imm)
+            };
+            let address = if p { offset_address } else { base };
+            if load {
+                let first = memory.read_u32(address).map_err(access(address))?;
+                let at = address.wrapping_add(4);
+                let second = memory.read_u32(at).map_err(access(at))?;
+                self.r[rt] = first;
+                self.r[rt2] = second;
+            } else {
+                memory
+                    .write_u32(address, self.r[rt])
+                    .map_err(access(address))?;
+                let at = address.wrapping_add(4);
+                memory.write_u32(at, self.r[rt2]).map_err(access(at))?;
+            }
+            if wback {
+                self.r[rn] = offset_address;
+            }
+            return Ok(next);
+        }
+        if h & 0xfff0 == 0xe8d0 && l & 0xffe0 == 0xf000 {
+            // tbb / tbh: a branch forward by a table entry.
+            let rm = usize::from(l & 0xf);
+            if rn == 13 || rm == 13 || rm == 15 {
+                return Err(unimplemented);
+            }
+            let base = self.read(rn);
+            let entry = if l >> 4 & 1 != 0 {
+                let address = base.wrapping_add(self.r[rm].wrapping_mul(2));
+                u32::from(memory.read_u16(address).map_err(access(address))?)
+            } else {
+                let address = base.wrapping_add(self.r[rm]);
+                u32::from(memory.read_u8(address).map_err(access(address))?)
+            };
+            return Ok(next.wrapping_add(entry * 2));
         }
         Err(unimplemented)
     }
