@@ -172,6 +172,16 @@ fn report(e: &SystemError, cpu: &Cpu, system: &System) {
             }
         }
     }
+    {
+        let gxm = system.kernel.gxm();
+        println!(
+            "gxm: {} scenes, {} presented, {} draws ({} in the last scene)",
+            gxm.finished_scenes.len(),
+            gxm.presented,
+            system.kernel.draws().total,
+            system.kernel.draws().last_scene.len()
+        );
+    }
     for v in system.unbound_variables() {
         println!("unbound imported variable {:#010x} ({})", v.nid, v.library);
     }

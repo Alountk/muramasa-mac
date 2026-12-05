@@ -145,3 +145,108 @@ fn the_application_state_has_no_pending_events() {
         "only the named size is written"
     );
 }
+
+#[test]
+fn the_trophy_setup_dialog_is_finished_as_soon_as_it_is_opened() {
+    let mut m = memory();
+    let mut kernel = Kernel::new();
+    let mut ask = |nid: u32| {
+        let mut cpu = Cpu::new(0);
+        cpu.r[14] = 0x8100_0101;
+        cpu.r[13] = STACK + 0x800;
+        kernel.call(nid, &mut cpu, &mut m).unwrap();
+        cpu.r[0]
+    };
+    assert_eq!(
+        ask(SCE_NP_TROPHY_SETUP_DIALOG_GET_STATUS),
+        0,
+        "none before init"
+    );
+    assert_eq!(ask(SCE_NP_TROPHY_SETUP_DIALOG_INIT), 0);
+    assert_eq!(ask(SCE_NP_TROPHY_SETUP_DIALOG_GET_STATUS), 2, "finished");
+    assert_eq!(ask(SCE_NP_TROPHY_SETUP_DIALOG_TERM), 0);
+    assert_eq!(
+        ask(SCE_NP_TROPHY_SETUP_DIALOG_GET_STATUS),
+        0,
+        "none after term"
+    );
+    assert_eq!(ask(SCE_COMMON_DIALOG_UPDATE), 0);
+}
+
+fn ask(nid: u32, args: [u32; 4], m: &mut Memory) -> u32 {
+    let mut cpu = Cpu::new(0);
+    cpu.r[..4].copy_from_slice(&args);
+    cpu.r[14] = 0x8100_0101;
+    cpu.r[13] = STACK + 0x800;
+    Kernel::new().call(nid, &mut cpu, m).unwrap();
+    cpu.r[0]
+}
+
+#[test]
+fn local_time_is_the_fixed_start_date() {
+    let mut m = memory();
+    assert_eq!(
+        ask(SCE_RTC_GET_CURRENT_CLOCK_LOCAL_TIME, [OUT, 0, 0, 0], &mut m),
+        0
+    );
+    let field = |i: u32| m.read_u16(OUT + 2 * i).unwrap();
+    assert_eq!((field(0), field(1), field(2)), (2024, 1, 1));
+    assert_eq!((field(3), field(4), field(5)), (0, 0, 0));
+}
+
+#[test]
+fn the_touch_panels_report_their_area_and_force() {
+    let mut m = memory();
+    m.write(OUT, &[0xaa; 0x40]).unwrap();
+    assert_eq!(ask(SCE_TOUCH_GET_PANEL_INFO, [0, OUT, 0, 0], &mut m), 0);
+    let word = |i: u32, m: &Memory| m.read_u16(OUT + 2 * i).unwrap();
+    assert_eq!([word(2, &m), word(3, &m)], [1919, 1087], "front panel");
+    assert_eq!(m.read(OUT + 16, 2).unwrap(), &[1, 128], "force range");
+    assert_eq!(
+        m.read(OUT + 48, 4).unwrap(),
+        &[0xaa; 4],
+        "only 48 bytes are written"
+    );
+    assert_eq!(ask(SCE_TOUCH_GET_PANEL_INFO, [1, OUT, 0, 0], &mut m), 0);
+    assert_eq!(word(3, &m), 889, "rear panel");
+    assert_eq!(ask(SCE_TOUCH_SET_SAMPLING_STATE, [0, 1, 0, 0], &mut m), 0);
+    assert_eq!(ask(SCE_TOUCH_ENABLE_TOUCH_FORCE, [0, 0, 0, 0], &mut m), 0);
+}
+
+#[test]
+fn trophies_have_a_handle_and_nothing_unlocked_and_there_is_no_save_slot() {
+    let mut m = memory();
+    assert_eq!(ask(SCE_NP_TROPHY_CREATE_HANDLE, [OUT, 0, 0, 0], &mut m), 0);
+    assert_eq!(m.read_u32(OUT).unwrap(), 1);
+    m.write_u32(OUT + 8, 99).unwrap();
+    m.write(OUT + 16, &[0xff; 20]).unwrap();
+    assert_eq!(
+        ask(
+            SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE,
+            [1, 1, OUT + 16, OUT + 8],
+            &mut m
+        ),
+        0
+    );
+    assert_eq!(m.read_u32(OUT + 8).unwrap(), 0, "no trophy is unlocked");
+    assert_eq!(
+        m.read(OUT + 16, 16).unwrap(),
+        &[0; 16],
+        "the flag array is clear"
+    );
+    assert_eq!(
+        m.read(OUT + 32, 4).unwrap(),
+        &[0xff; 4],
+        "and only 16 bytes of it"
+    );
+    assert_eq!(ask(SCE_NP_TROPHY_DESTROY_HANDLE, [1, 0, 0, 0], &mut m), 0);
+    assert_eq!(
+        ask(
+            SCE_APP_UTIL_SAVE_DATA_SLOT_GET_PARAM,
+            [0, OUT, 0, 0],
+            &mut m
+        ),
+        ERR_SAVE_SLOT_NOT_FOUND
+    );
+    assert_eq!(ask(SCE_KERNEL_POWER_TICK, [0, 0, 0, 0], &mut m), 0);
+}

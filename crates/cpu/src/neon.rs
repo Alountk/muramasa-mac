@@ -587,7 +587,8 @@ impl Cpu {
         Some(next)
     }
 
-    /// Two registers, miscellaneous: compare with zero, `vabs`, `vneg`, `vrecpe.f32` and `vrsqrte.f32` so far.
+    /// Two registers, miscellaneous: compare with zero, `vabs`, `vneg`, `vcvt` between f32 and 32-bit integers,
+    /// `vrecpe.f32` and `vrsqrte.f32` so far.
     fn neon_two_misc(&mut self, h: u16, l: u16) -> Option<u32> {
         let next = self.r[15].wrapping_add(4);
         let (opc1, size, opc2) = (h & 3, h >> 2 & 3, l >> 7 & 0xf);
@@ -665,6 +666,23 @@ impl Cpu {
             }
             self.set_vreg(rd, quad, na);
             self.set_vreg(rm, quad, nb);
+            return Some(next);
+        }
+        if opc1 == 3 && size == 2 && opc2 >> 2 == 3 {
+            // vcvt between f32 and 32-bit integers, by `opc2 & 3`: 0 s32 to f32, 1 u32 to f32, 2 f32 to s32, 3 f32
+            // to u32. The float-to-integer conversions round toward zero and saturate, and a NaN gives 0.
+            let x = self.vreg(rm, quad);
+            let mut out = [0u32; 4];
+            for (i, slot) in out.iter_mut().enumerate().take(if quad { 4 } else { 2 }) {
+                let raw = (x >> (32 * i)) as u32;
+                *slot = match opc2 & 3 {
+                    0 => (raw as i32 as f32).to_bits(),
+                    1 => (raw as f32).to_bits(),
+                    2 => f32::from_bits(raw) as i32 as u32,
+                    _ => f32::from_bits(raw) as u32,
+                };
+            }
+            self.set_vreg(rd, quad, from_f32_lanes(out, quad));
             return Some(next);
         }
         if opc1 == 1 && opc2 & 7 != 5 {
