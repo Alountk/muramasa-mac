@@ -29,6 +29,8 @@ const PARAMS_SIZE: u32 = 0x44;
 /// A `SceGxmVertexAttribute` is 8 bytes and a `SceGxmVertexStream` 4.
 const ATTRIBUTE_SIZE: u32 = 8;
 const STREAM_SIZE: u32 = 4;
+/// A `SceGxmBlendInfo` is 4 bytes.
+const BLEND_INFO_SIZE: u32 = 4;
 const MAX_ATTRIBUTES: u32 = 16;
 const MAX_STREAMS: u32 = 4;
 /// Bytes of a program header the `gxp` reader needs.
@@ -67,23 +69,26 @@ impl Patchers {
 }
 
 impl Kernel {
-    fn patcher_next_handle(&mut self, memory: &mut Memory) -> Result<Option<u32>, Error> {
+    fn patcher_next_handle(&mut self) -> Option<u32> {
+        let slot = match self.patchers.free_slots.last() {
+            Some(&slot) => slot,
+            None if self.patchers.slots_used < SLOTS => self.patchers.slots_used,
+            None => return None,
+        };
+        Some(REGION + slot * STRIDE)
+    }
+
+    /// Takes the handle `patcher_next_handle` offered, once the guest write that publishes it has succeeded. The
+    /// region is mapped here, so a failed publication leaves nothing behind.
+    fn patcher_take_handle(&mut self, memory: &mut Memory) -> Result<(), Error> {
         if !self.patchers.mapped {
             memory.map(REGION, REGION_SIZE).map_err(Error::Memory)?;
             self.patchers.mapped = true;
         }
-        let slot = match self.patchers.free_slots.last() {
-            Some(&slot) => slot,
-            None if self.patchers.slots_used < SLOTS => self.patchers.slots_used,
-            None => return Ok(None),
-        };
-        Ok(Some(REGION + slot * STRIDE))
-    }
-
-    fn patcher_take_handle(&mut self) {
         if self.patchers.free_slots.pop().is_none() {
             self.patchers.slots_used += 1;
         }
+        Ok(())
     }
 
     fn patcher_free_handle(&mut self, handle: u32) {
@@ -151,11 +156,11 @@ impl Kernel {
                 memory
                     .read(a0, PARAMS_SIZE as usize)
                     .map_err(Error::Memory)?;
-                let Some(handle) = self.patcher_next_handle(memory)? else {
+                let Some(handle) = self.patcher_next_handle() else {
                     return ret(ERR_INVALID_VALUE);
                 };
                 memory.write_u32(a1, handle).map_err(Error::Memory)?;
-                self.patcher_take_handle();
+                self.patcher_take_handle(memory)?;
                 self.patchers.patchers.push(handle);
                 ret(0)
             }
@@ -188,11 +193,11 @@ impl Kernel {
                     Ok(h) if h.size as usize >= GXP_HEADER_BYTES => {}
                     _ => return ret(ERR_INVALID_VALUE),
                 }
-                let Some(handle) = self.patcher_next_handle(memory)? else {
+                let Some(handle) = self.patcher_next_handle() else {
                     return ret(ERR_INVALID_VALUE);
                 };
                 memory.write_u32(a2, handle).map_err(Error::Memory)?;
-                self.patcher_take_handle();
+                self.patcher_take_handle(memory)?;
                 self.patchers.registered.insert(handle, (a0, a1));
                 ret(0)
             }
@@ -223,22 +228,32 @@ impl Kernel {
                     return ret(ERR_INVALID_VALUE);
                 }
                 // The description the program is built from must be readable.
-                memory
-                    .read(a2, (a3 * ATTRIBUTE_SIZE) as usize)
-                    .map_err(Error::Memory)?;
-                memory
-                    .read(streams, (stream_count * STREAM_SIZE) as usize)
-                    .map_err(Error::Memory)?;
+                // An empty array may come with a null pointer (a clear program has no attributes).
+                if a3 > 0 {
+                    memory
+                        .read(a2, (a3 * ATTRIBUTE_SIZE) as usize)
+                        .map_err(Error::Memory)?;
+                }
+                if stream_count > 0 {
+                    memory
+                        .read(streams, (stream_count * STREAM_SIZE) as usize)
+                        .map_err(Error::Memory)?;
+                }
                 self.patcher_build(memory, a0, a1, Kind::Vertex, out)
             }
             // `sceGxmShaderPatcherCreateFragmentProgram(patcher, id, outputFormat, multisampleMode, blendInfo,
             // vertexProgram, SceGxmFragmentProgram **out)`.
             SCE_GXM_SHADER_PATCHER_CREATE_FRAGMENT_PROGRAM => {
-                let _ = a2;
-                let _ = a3;
+                let blend = arg(memory, 0)?;
                 let out = arg(memory, 2)?;
                 if !self.patcher_owns(a0, a1) {
                     return ret(ERR_INVALID_VALUE);
+                }
+                // A null blend description means no blending.
+                if blend != 0 {
+                    memory
+                        .read(blend, BLEND_INFO_SIZE as usize)
+                        .map_err(Error::Memory)?;
                 }
                 self.patcher_build(memory, a0, a1, Kind::Fragment, out)
             }
@@ -274,11 +289,11 @@ impl Kernel {
         kind: Kind,
         out: u32,
     ) -> Result<Option<Res>, Error> {
-        let Some(handle) = self.patcher_next_handle(memory)? else {
+        let Some(handle) = self.patcher_next_handle() else {
             return Ok(Some(Res::Ret(ERR_INVALID_VALUE)));
         };
         memory.write_u32(out, handle).map_err(Error::Memory)?;
-        self.patcher_take_handle();
+        self.patcher_take_handle(memory)?;
         self.patchers.built.insert(
             handle,
             Built {
@@ -289,6 +304,14 @@ impl Kernel {
             },
         );
         Ok(Some(Res::Ret(0)))
+    }
+
+    /// `sceGxmTerminate` ends every patcher with the library; the handle region stays mapped.
+    pub(crate) fn patchers_reset(&mut self) {
+        self.patchers = Patchers {
+            mapped: self.patchers.mapped,
+            ..Patchers::default()
+        };
     }
 
     /// The shader patchers' state, for tests and diagnostics.

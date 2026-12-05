@@ -299,3 +299,91 @@ fn force_unregister_ends_the_programs_built_from_the_id() {
     );
     assert_eq!(r.kernel.patchers().live_objects(), 1);
 }
+
+#[test]
+fn terminating_gxm_ends_the_patchers_and_frees_their_handles() {
+    let mut r = Rig::new();
+    let patcher = r.patcher();
+    let id = r.register(patcher);
+    assert_eq!(r.call(SCE_GXM_TERMINATE, [0; 4], &[]), 0);
+    assert_eq!(r.kernel.patchers().live_objects(), 0);
+    assert_eq!(r.call(SCE_GXM_INITIALIZE, [PARAMS, 0, 0, 0], &[]), 0);
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_GET_PROGRAM_FROM_ID,
+            [id, 0, 0, 0],
+            &[]
+        ),
+        0,
+        "old ids are gone"
+    );
+    // The same handle comes out again: the allocator started over.
+    assert_eq!(r.patcher(), patcher);
+}
+
+#[test]
+fn a_failed_first_create_leaves_no_trace() {
+    let mut r = Rig::new();
+    // The output pointer is unmapped: the call fails and the handle region is not mapped by it.
+    let mut cpu = Cpu::new(0);
+    cpu.r[..4].copy_from_slice(&[PARAMS, 0x1000, 0, 0]);
+    cpu.r[13] = SP;
+    cpu.r[14] = 0x8100_0101;
+    assert!(r
+        .kernel
+        .call(SCE_GXM_SHADER_PATCHER_CREATE, &mut cpu, &mut r.memory)
+        .is_err());
+    assert_eq!(r.kernel.patchers().live_objects(), 0);
+    // A later valid call works, so the region was not left half-mapped.
+    let patcher = r.patcher();
+    assert_ne!(patcher, 0);
+}
+
+#[test]
+fn empty_attribute_and_stream_arrays_may_be_null() {
+    let mut r = Rig::new();
+    let patcher = r.patcher();
+    let id = r.register(patcher);
+    let result = r.call(
+        SCE_GXM_SHADER_PATCHER_CREATE_VERTEX_PROGRAM,
+        [patcher, id, 0, 0],
+        &[0, 0, OUT],
+    );
+    assert_eq!(result, 0);
+}
+
+#[test]
+fn an_unreadable_blend_description_is_refused_and_a_null_one_is_fine() {
+    let mut r = Rig::new();
+    let patcher = r.patcher();
+    let id = r.register(patcher);
+    let make = |r: &mut Rig, blend| {
+        r.call(
+            SCE_GXM_SHADER_PATCHER_CREATE_FRAGMENT_PROGRAM,
+            [patcher, id, 0, 0],
+            &[blend, 0, OUT],
+        )
+    };
+    let before = r.kernel.patchers().live_objects();
+    let mut cpu = Cpu::new(0);
+    cpu.r[..4].copy_from_slice(&[patcher, id, 0, 0]);
+    cpu.r[13] = SP;
+    r.memory.write_u32(SP, 0x4000_0000).unwrap();
+    r.memory.write_u32(SP + 8, OUT).unwrap();
+    cpu.r[14] = 0x8100_0101;
+    assert!(r
+        .kernel
+        .call(
+            SCE_GXM_SHADER_PATCHER_CREATE_FRAGMENT_PROGRAM,
+            &mut cpu,
+            &mut r.memory
+        )
+        .is_err());
+    assert_eq!(
+        r.kernel.patchers().live_objects(),
+        before,
+        "nothing was built"
+    );
+    assert_eq!(make(&mut r, 0), 0, "no blending");
+    assert_eq!(make(&mut r, ATTRS), 0, "a readable description");
+}
