@@ -9,6 +9,7 @@
 //! Threads are cooperative and deterministic (see the `sched` module): blocking calls park the calling thread and
 //! the scheduler runs another.
 
+mod gxm;
 mod io;
 mod sched;
 mod sync;
@@ -21,13 +22,13 @@ use sched::{State, Thread, Wait, MAIN_PRIORITY};
 use std::collections::HashMap;
 use sync::{EventFlag, LwCond, MutexKind, MutexState};
 
+pub use gxm::*;
 pub use io::Vfs;
 pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STARVATION_SLICES, STEPS_PER_US, VBLANK_US};
 pub use system::*;
 
 pub const SCE_KERNEL_ALLOC_MEM_BLOCK: u32 = 0xb9d5_ebde;
 pub const SCE_KERNEL_GET_MEM_BLOCK_BASE: u32 = 0xb8ef_5818;
-pub const SCE_GXM_MAP_MEMORY: u32 = 0xc61e_34fc;
 pub const SCE_KERNEL_GET_PROCESS_PARAM: u32 = 0x2be3_e066;
 pub const SCE_KERNEL_GET_TLS_ADDR: u32 = 0xb295_eb61;
 pub const SCE_KERNEL_GET_THREAD_ID: u32 = 0x0fb9_72f9;
@@ -141,6 +142,7 @@ pub struct Kernel {
     /// The host directories behind the guest's devices, and the files opened through them.
     pub vfs: io::Vfs,
     files: io::Files,
+    gxm: gxm::Gxm,
     /// Address of the executable's process parameter block (`sceKernelGetProcessParam`), once it is loaded.
     process_param: Option<u32>,
     /// Thread-local storage area per thread and `sceKernelGetTLSAddr` key.
@@ -185,6 +187,7 @@ impl Kernel {
             exports: HashMap::new(),
             vfs: io::Vfs::default(),
             files: io::Files::default(),
+            gxm: gxm::Gxm::default(),
             process_param: None,
             tls: HashMap::new(),
             lw_mutexes: HashMap::new(),
@@ -288,8 +291,6 @@ impl Kernel {
             SCE_KERNEL_GET_MEM_BLOCK_BASE => {
                 Res::Ret(self.get_mem_block_base(nid, a0, a1, memory)?)
             }
-            // There is no GPU yet: mapping memory for it always succeeds.
-            SCE_GXM_MAP_MEMORY => Res::Ret(0),
             // `const void *sceKernelGetProcessParam(void)`: the executable's parameter block (null before one is known).
             SCE_KERNEL_GET_PROCESS_PARAM => Res::Ret(self.process_param.unwrap_or(0)),
             // `void *sceKernelGetTLSAddr(int key)`: a zeroed area per thread and key.
@@ -377,9 +378,12 @@ impl Kernel {
                 memory.fill(a0, a1 as u8, a2).map_err(Error::Memory)?;
                 Res::Ret(a0)
             }
-            _ => match self.system_call(nid, [a0, a1, a2], memory)? {
+            _ => match self.gxm_call(nid, [a0, a1, a2, a3], cpu.r[13], memory)? {
                 Some(res) => res,
-                None => return Err(Error::Unhandled { nid }),
+                None => match self.system_call(nid, [a0, a1, a2], memory)? {
+                    Some(res) => res,
+                    None => return Err(Error::Unhandled { nid }),
+                },
             },
         };
         match res {

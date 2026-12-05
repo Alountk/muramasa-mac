@@ -119,15 +119,6 @@ fn an_unknown_import_is_reported_not_answered() {
 }
 
 #[test]
-fn gxm_map_memory_succeeds() {
-    let (mut k, mut cpu, mut m) = setup();
-    cpu.r[0] = 0x6000_0000;
-    k.call(kernel::SCE_GXM_MAP_MEMORY, &mut cpu, &mut m)
-        .unwrap();
-    assert_eq!(cpu.r[0], 0);
-}
-
-#[test]
 fn tls_areas_are_per_key_zeroed_and_stable() {
     let (mut k, mut cpu, mut m) = setup();
     let mut tls = |key: u32| {
