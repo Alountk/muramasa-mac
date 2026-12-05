@@ -22,7 +22,7 @@ across 33 libraries, 67 of them `sceGxm`) rather than recompiling Sony's own lib
 - `crates/sce`: reader for the game executable's module information and import table (33 libraries, 295
   functions). Its test against the real executable skips when `game/eboot.bin.elf` is absent.
 - `crates/loader`: guest memory and the loader: maps a module's segments, applies relocations, lists the import stubs.
-- `crates/cpu`: interpreter for the game's ARM code, written from the ARM Architecture Reference Manual; 16-bit Thumb plus the 32-bit branches and immediate data processing so far.
+- `crates/cpu`: interpreter for the game's ARM code, written from the ARM Architecture Reference Manual; 16-bit Thumb plus the 32-bit branches, immediate data processing and single loads and stores so far.
 - `crates/bench`: headless graphics bench (`wgpu`, Metal on macOS) that renders a texture through a candidate WGSL
   shader and returns the pixels, to compare shader translations with reference images. Its tests need GPU access;
   without an adapter they skip.

@@ -171,7 +171,7 @@ impl Cpu {
         if op >> 11 >= 0b11101 {
             // First halfword of a 32-bit Thumb-2 instruction.
             let second = memory.read_u16(pc.wrapping_add(2)).map_err(Error::Fetch)?;
-            self.r[15] = self.step32(op, second)?;
+            self.r[15] = self.step32(memory, op, second)?;
             return Ok(());
         }
         let (rd, rm3) = (usize::from(op & 7), usize::from(op >> 3 & 7));
@@ -445,9 +445,12 @@ impl Cpu {
     }
 
     /// A 32-bit Thumb-2 instruction (`h` and `l` are its two halfwords); returns the next pc.
-    fn step32(&mut self, h: u16, l: u16) -> Result<u32, Error> {
+    fn step32(&mut self, memory: &mut Memory, h: u16, l: u16) -> Result<u32, Error> {
         let pc = self.r[15];
         let unimplemented = Error::Unimplemented { pc, opcode: h };
+        if h & 0xfe00 == 0xf800 {
+            return self.load_store32(memory, h, l);
+        }
         let (h32, l32) = (u32::from(h), u32::from(l));
         let next = pc.wrapping_add(4);
         let op1 = h >> 11 & 3;
@@ -561,6 +564,100 @@ impl Cpu {
             return Ok(next);
         }
         Err(unimplemented)
+    }
+
+    /// Single loads and stores with a 32-bit encoding (`ldr`/`str`, `ldrh`/`strh`, `ldrb`/`strb`, `ldrsh`, `ldrsb`)
+    /// in their immediate (12-bit and 8-bit with indexing and write-back), literal and register-offset forms.
+    /// Returns the next pc. The unprivileged forms (`ldrt` ..) and preloads are not implemented.
+    fn load_store32(&mut self, memory: &mut Memory, h: u16, l: u16) -> Result<u32, Error> {
+        let pc = self.r[15];
+        let unimplemented = Error::Unimplemented { pc, opcode: h };
+        let (signed, imm12_form, size, load) = (
+            h >> 8 & 1 != 0,
+            h >> 7 & 1 != 0,
+            h >> 5 & 3,
+            h >> 4 & 1 != 0,
+        );
+        let rn = usize::from(h & 0xf);
+        let rt = usize::from(l >> 12);
+        if size == 3 || (signed && (!load || size == 2)) {
+            return Err(unimplemented);
+        }
+        if rt == 15 && (!load || size != 2) {
+            return Err(unimplemented); // a preload hint (or an unpredictable store), decided before any access
+        }
+        let l32 = u32::from(l);
+        let base = if rn == 15 {
+            pc.wrapping_add(4) & !3
+        } else {
+            self.r[rn]
+        };
+        // (address, new base if written back)
+        let (address, writeback) = if rn == 15 && load {
+            // Literal: U is bit 7 of the first halfword.
+            let imm12 = l32 & 0xfff;
+            (
+                if imm12_form {
+                    base.wrapping_add(imm12)
+                } else {
+                    base.wrapping_sub(imm12)
+                },
+                None,
+            )
+        } else if rn == 15 {
+            return Err(unimplemented);
+        } else if imm12_form {
+            (base.wrapping_add(l32 & 0xfff), None)
+        } else if l >> 11 & 1 != 0 {
+            let (p, u, w) = (l >> 10 & 1 != 0, l >> 9 & 1 != 0, l >> 8 & 1 != 0);
+            if !w && (u || !p) {
+                return Err(unimplemented); // unprivileged form, or another instruction
+            }
+            let offset = if u {
+                base.wrapping_add(l32 & 0xff)
+            } else {
+                base.wrapping_sub(l32 & 0xff)
+            };
+            (if p { offset } else { base }, w.then_some(offset))
+        } else if l >> 6 & 0x1f == 0 {
+            let rm = usize::from(l & 0xf);
+            if rm == 15 || rm == 13 {
+                return Err(unimplemented);
+            }
+            (base.wrapping_add(self.r[rm] << (l >> 4 & 3)), None)
+        } else {
+            return Err(unimplemented);
+        };
+        if load {
+            let value = match (size, signed) {
+                (0, false) => memory.read_u8(address).map(u32::from),
+                (0, true) => memory.read_u8(address).map(|v| v as i8 as i32 as u32),
+                (1, false) => memory.read_u16(address).map(u32::from),
+                (1, true) => memory.read_u16(address).map(|v| v as i16 as i32 as u32),
+                _ => memory.read_u32(address),
+            }
+            .map_err(|_| Error::Access { pc, address })?;
+            if let Some(b) = writeback {
+                self.r[rn] = b;
+            }
+            if rt == 15 {
+                self.thumb = value & 1 != 0;
+                return Ok(value & !1);
+            }
+            self.r[rt] = value;
+        } else {
+            let value = self.r[rt];
+            match size {
+                0 => memory.write_u8(address, value as u8),
+                1 => memory.write_u16(address, value as u16),
+                _ => memory.write_u32(address, value),
+            }
+            .map_err(|_| Error::Access { pc, address })?;
+            if let Some(b) = writeback {
+                self.r[rn] = b;
+            }
+        }
+        Ok(pc.wrapping_add(4))
     }
 
     /// Branches with a 32-bit encoding (`l` has bit 15 set): `b.w`, conditional `b.w`, `bl`, `blx`. `None` when the
