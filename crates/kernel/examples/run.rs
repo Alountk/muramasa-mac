@@ -1,75 +1,104 @@
-//! Runs the user's own executable from its entry point until the interpreter meets something it does not model
-//! yet. Calls into imported functions go to the `kernel` crate; the run stops at the first one it does not implement. Usage:
-//! `cargo run --release -p kernel --example run -- game/eboot.bin.elf [max-steps]`
+//! Runs the user's own game from the modules' start routines to the executable's, stopping at the first thing we
+//! do not implement yet: an instruction the interpreter does not model, or an import the kernel lacks. Imports
+//! are logged. Usage:
+//! `cargo run --release -p kernel --example run -- game/eboot.bin.elf [modules-dir] [max-steps] [max-import-calls]`
 use cpu::Cpu;
-use kernel::Kernel;
-use loader::{load, Memory};
+use kernel::{Event, System, SystemError};
 use sce::Module;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// The modules the executable's own loader brings in, in the order we start them.
+const MODULES: [&str; 5] = ["libc", "libfios2", "libult", "libface", "libsmart"];
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let path = args
-        .next()
-        .expect("usage: run <eboot.bin.elf> [max-steps] [max-import-calls]");
-    let max: u64 = args
-        .next()
-        .map_or(10_000_000, |s| s.parse().expect("steps"));
-    let bytes = std::fs::read(&path).expect("read");
-    let max_calls: u32 = args.next().map_or(200, |s| s.parse().expect("calls"));
-    // NID -> name from docs/imports.md, when it can be found next to the crate.
-    let names = import_names();
-    let module = Module::parse(&bytes).expect("parse");
-    let mut memory = Memory::new();
-    let loaded = load(&mut memory, &module, None).expect("load");
-    let (stack_base, stack_size) = (0x7000_0000u32, 0x10_0000u32);
-    memory.map(stack_base, stack_size).expect("stack");
-    let mut cpu = Cpu::new(loaded.start & !1);
-    cpu.r[13] = stack_base + stack_size;
-    let mut steps = 0u64;
-    let mut calls = 0u32;
-    let mut kernel = Kernel::new();
-    let stop = loop {
-        if let Some(i) = loaded.imports.iter().find(|i| i.stub == cpu.r[15]) {
-            if calls >= max_calls {
-                break "import call limit".to_string();
-            }
-            // Log the call, then let the kernel answer it (or stop when it cannot).
-            let name = names.get(&i.nid).map_or("?", String::as_str);
-            println!(
-                "{steps:>9}: {}::{name} ({:#x}) r0={:#x} r1={:#x} r2={:#x} r3={:#x}",
-                i.library, i.nid, cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]
-            );
-            calls += 1;
-            if let Err(e) = kernel.call(i.nid, &mut cpu, &mut memory) {
-                break format!("kernel: {e:?}");
-            }
-            continue;
-        }
-        if steps == max {
-            break "step limit".to_string();
-        }
-        if let Err(e) = cpu.step(&mut memory) {
-            break match e {
-                cpu::Error::Unimplemented { opcode, .. } => {
-                    let second = memory.read_u16(cpu.r[15] + 2).unwrap_or(0);
-                    format!("not implemented: {opcode:#06x} {second:#06x}")
-                }
-                other => format!("{other:?}"),
-            };
-        }
-        steps += 1;
-    };
-    println!(
-        "executed {steps} instructions, stopped at pc {:#010x}: {stop}",
-        cpu.r[15]
+    let eboot = PathBuf::from(
+        args.next()
+            .expect("usage: run <eboot.bin.elf> [modules-dir] [max-steps] [max-calls]"),
     );
+    let modules_dir = args
+        .next()
+        .map_or_else(|| eboot.with_file_name("modules"), PathBuf::from);
+    let max_steps: u64 = args
+        .next()
+        .map_or(50_000_000, |s| s.parse().expect("steps"));
+    let max_calls: u32 = args.next().map_or(100, |s| s.parse().expect("calls"));
+    let names = import_names();
+
+    let mut system = System::new();
+    system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
+    let mut cpu = Cpu::new(0);
+    let (stack_base, stack_size) = (0x7000_0000u32, 0x10_0000u32);
+    system.memory.map(stack_base, stack_size).expect("stack");
+    cpu.r[13] = stack_base + stack_size;
+
+    let mut starts = Vec::new();
+    for name in MODULES {
+        let path = modules_dir.join(format!("{name}.suprx.elf"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let module = Module::parse(&bytes).expect("parse module");
+        let loaded = system.load(&module, true).expect("load module");
+        starts.push((name.to_string(), loaded.start | 1));
+    }
+    let bytes = std::fs::read(&eboot).expect("read eboot");
+    let module = Module::parse(&bytes).expect("parse eboot");
+    let loaded = system.load(&module, false).expect("load eboot");
+    starts.push(("eboot".to_string(), loaded.start | 1));
+
+    let mut total = 0u64;
+    let mut calls = 0u32;
+    for (name, start) in starts {
+        let mut stop = None;
+        let result = system.call(&mut cpu, start, &[0, 0], max_steps, |cpu, event| {
+            total += 1;
+            if let Event::Called { library, nid } | Event::Unhandled { library, nid } = event {
+                let marker = if matches!(event, Event::Unhandled { .. }) {
+                    "UNHANDLED "
+                } else {
+                    ""
+                };
+                let label = names.get(nid).map_or("?", String::as_str);
+                println!(
+                    "{total:>9}: {marker}{library}::{label} ({nid:#x}) r0={:#x} r1={:#x} r2={:#x}",
+                    cpu.r[0], cpu.r[1], cpu.r[2]
+                );
+                calls += 1;
+                if calls >= max_calls && stop.is_none() {
+                    stop = Some(());
+                }
+            }
+        });
+        match result {
+            Ok(r0) => println!("-- {name}: start returned {r0:#x}"),
+            Err(e) => {
+                report(&e, &cpu, &system);
+                return;
+            }
+        }
+        if stop.is_some() {
+            println!("import call limit");
+            return;
+        }
+    }
+}
+
+fn report(e: &SystemError, cpu: &Cpu, system: &System) {
+    let detail = match e {
+        SystemError::Cpu(cpu::Error::Unimplemented { opcode, .. }) => {
+            let second = system.memory.read_u16(cpu.r[15] + 2).unwrap_or(0);
+            format!("not implemented: {opcode:#06x} {second:#06x}")
+        }
+        other => format!("{other:?}"),
+    };
+    println!("stopped at pc {:#010x}: {detail}", cpu.r[15]);
     for (i, r) in cpu.r.iter().enumerate() {
         print!("r{i}={r:#010x}{}", if i % 4 == 3 { "\n" } else { " " });
     }
 }
 
-/// Reads the `| n | `0xNID` | `name` |` rows of `docs/imports.md`.
-fn import_names() -> std::collections::HashMap<u32, String> {
+/// NID -> name from docs/imports.md, when it can be found next to the crate.
+fn import_names() -> HashMap<u32, String> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/imports.md");
     let text = std::fs::read_to_string(path).unwrap_or_default();
     text.lines()

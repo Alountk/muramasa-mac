@@ -9,6 +9,4 @@ authors.workspace = true
 [dependencies]
 cpu = { path = "../cpu" }
 loader = { path = "../loader" }
-
-[dev-dependencies]
 sce = { path = "../sce" }
