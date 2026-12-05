@@ -21,6 +21,7 @@ across 33 libraries, 67 of them `sceGxm`) rather than recompiling Sony's own lib
 - `crates/gxp`: reader for the game's GXP shader programs (see `docs/gxp-programs.md`).
 - `crates/sce`: reader for the game executable's module information and import table (33 libraries, 295
   functions). Its test against the real executable skips when `game/eboot.bin.elf` is absent.
+- `crates/loader`: guest memory and the loader: maps a module's segments, applies relocations, lists the import stubs.
 - `crates/bench`: headless graphics bench (`wgpu`, Metal on macOS) that renders a texture through a candidate WGSL
   shader and returns the pixels, to compare shader translations with reference images. Its tests need GPU access;
   without an adapter they skip.

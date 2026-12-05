@@ -1,0 +1,10 @@
+[package]
+name = "loader"
+version = "0.0.1"
+description = "Guest memory and the module loader: maps segments, applies relocations, lists the import stubs"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+sce = { path = "../sce" }
