@@ -92,8 +92,17 @@ fn init(
     w1 = with(w1, 29, 3, kind);
     let w2 = (data >> 2) << 2;
     let w3 = with(0, 28, 3, (format >> 12) & 7);
+    // All four words must be reachable before the first is written: a failure leaves the descriptor alone.
+    let old: Vec<u32> = (0..4)
+        .map(|i| word(memory, texture + 4 * i))
+        .collect::<Result<_, _>>()?;
     for (i, w) in [w0, w1, w2, w3].into_iter().enumerate() {
-        put(memory, texture + 4 * i as u32, w)?;
+        if let Err(e) = put(memory, texture + 4 * i as u32, w) {
+            for (j, o) in old.iter().enumerate().take(i) {
+                let _ = put(memory, texture + 4 * j as u32, *o);
+            }
+            return Err(e);
+        }
     }
     Ok(0)
 }
@@ -139,6 +148,30 @@ pub(crate) fn texture_call(
     memory: &mut Memory,
 ) -> Result<Option<Res>, Error> {
     let ret = |v: u32| Ok(Some(Res::Ret(v)));
+    // Every call reads or writes the 16 bytes at its first argument (and `init` two stack words): an address
+    // that wraps is refused here, before any access.
+    let texture_calls = [
+        SCE_GXM_TEXTURE_INIT_LINEAR,
+        SCE_GXM_TEXTURE_INIT_SWIZZLED,
+        SCE_GXM_TEXTURE_INIT_SWIZZLED_ARBITRARY,
+        SCE_GXM_TEXTURE_INIT_CUBE,
+        SCE_GXM_TEXTURE_INIT_CUBE_ARBITRARY,
+        SCE_GXM_TEXTURE_GET_WIDTH,
+        SCE_GXM_TEXTURE_GET_HEIGHT,
+        SCE_GXM_TEXTURE_GET_FORMAT,
+        SCE_GXM_TEXTURE_SET_U_ADDR_MODE,
+        SCE_GXM_TEXTURE_SET_V_ADDR_MODE,
+        SCE_GXM_TEXTURE_SET_MAG_FILTER,
+        SCE_GXM_TEXTURE_SET_MIN_FILTER,
+        SCE_GXM_TEXTURE_SET_MIP_FILTER,
+        SCE_GXM_TEXTURE_SET_MIPMAP_COUNT,
+        SCE_GXM_TEXTURE_SET_PALETTE,
+    ];
+    if texture_calls.contains(&nid)
+        && (a0.checked_add(16).is_none() || stack.checked_add(8).is_none())
+    {
+        return Err(Error::BadArgument { nid });
+    }
     match nid {
         SCE_GXM_TEXTURE_INIT_LINEAR
         | SCE_GXM_TEXTURE_INIT_SWIZZLED

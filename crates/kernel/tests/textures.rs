@@ -256,3 +256,37 @@ fn texture_calls_work_before_gxm_is_initialised() {
         0
     );
 }
+
+#[test]
+fn wrapping_addresses_are_refused() {
+    let mut r = Rig::new();
+    let mut cpu = Cpu::new(0);
+    cpu.r[0] = 0xffff_fffc;
+    cpu.r[13] = STACK + 0x800;
+    cpu.r[14] = 0x8100_0101;
+    assert!(r
+        .kernel
+        .call(SCE_GXM_TEXTURE_GET_WIDTH, &mut cpu, &mut r.memory)
+        .is_err());
+}
+
+#[test]
+fn a_descriptor_that_straddles_the_end_of_memory_is_left_alone() {
+    let mut r = Rig::new();
+    // Only the first 8 bytes of the descriptor are mapped.
+    let edge = STACK + 0x1000 - 8;
+    r.memory.write_u32(edge, 0x1111_1111).unwrap();
+    r.memory.write_u32(edge + 4, 0x2222_2222).unwrap();
+    let mut cpu = Cpu::new(0);
+    cpu.r[..4].copy_from_slice(&[edge, DATA, A8B8G8R8, 8]);
+    cpu.r[13] = STACK + 0x800;
+    r.memory.write_u32(cpu.r[13], 8).unwrap();
+    r.memory.write_u32(cpu.r[13] + 4, 1).unwrap();
+    cpu.r[14] = 0x8100_0101;
+    assert!(r
+        .kernel
+        .call(SCE_GXM_TEXTURE_INIT_LINEAR, &mut cpu, &mut r.memory)
+        .is_err());
+    assert_eq!(r.memory.read_u32(edge).unwrap(), 0x1111_1111);
+    assert_eq!(r.memory.read_u32(edge + 4).unwrap(), 0x2222_2222);
+}
