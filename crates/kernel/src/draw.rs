@@ -31,6 +31,8 @@ pub const SCE_GXM_SET_FRONT_DEPTH_WRITE_ENABLE: u32 = 0xf32c_bf34;
 /// `SCE_GXM_ERROR_NOT_WITHIN_SCENE` and `SCE_GXM_ERROR_INVALID_VALUE`.
 pub const ERR_NOT_WITHIN_SCENE: u32 = 0x805b_0006;
 const ERR_INVALID_VALUE: u32 = 0x805b_0003;
+/// `SCE_GXM_ERROR_RESERVE_FAILED`.
+pub const ERR_RESERVE_FAILED: u32 = 0x805b_000b;
 /// A context has eight vertex streams (`SCE_GXM_MAX_VERTEX_STREAMS`).
 pub const MAX_VERTEX_STREAMS: usize = 8;
 /// A stage has sixteen texture units (`SCE_GXM_MAX_TEXTURE_UNITS`).
@@ -330,9 +332,14 @@ impl Kernel {
         // A context keeps its slot until it is destroyed; a new one takes the lowest free slot.
         let slot = match self.draws.uniform_slots.get(&context) {
             Some(&slot) => slot,
-            None => (0..UNIFORM_SLOTS / 2)
+            None => match (0..UNIFORM_SLOTS / 2)
                 .find(|s| !self.draws.uniform_slots.values().any(|u| u == s))
-                .ok_or(Error::BadArgument { nid })?,
+            {
+                Some(slot) => slot,
+                // Every slot belongs to a live context: the game sees the error the library gives when a
+                // reservation cannot be made.
+                None => return Ok(Some(Res::Ret(ERR_RESERVE_FAILED))),
+            },
         };
         let buffer = UNIFORM_REGION + (2 * slot + u32::from(fragment)) * UNIFORM_BUFFER_SIZE;
         let newly_mapped = !self.draws.uniform_mapped;

@@ -397,3 +397,41 @@ fn uniform_buffers_stay_with_their_context_when_others_come_and_go() {
     assert_ne!(buffer_c, buffer_b);
     assert_eq!(reserve(&mut r, b), buffer_b, "B keeps its own");
 }
+
+#[test]
+fn a_ninth_context_cannot_reserve_a_uniform_buffer_and_is_told_so() {
+    let mut r = Rig::new();
+    let mut contexts = vec![r.context];
+    while contexts.len() < 9 {
+        r.memory.write(P, &[0; 0x2c]).unwrap();
+        assert_eq!(
+            r.call(SCE_GXM_CREATE_CONTEXT, [P, OUT + 0x40, 0, 0], &[], &[]),
+            0
+        );
+        contexts.push(r.memory.read_u32(OUT + 0x40).unwrap());
+    }
+    for &c in &contexts[..8] {
+        reserve(&mut r, c);
+    }
+    r.memory.write_u32(OUT, 0xdead).unwrap();
+    assert_eq!(
+        r.call(
+            SCE_GXM_RESERVE_FRAGMENT_DEFAULT_UNIFORM_BUFFER,
+            [contexts[8], OUT, 0, 0],
+            &[],
+            &[]
+        ),
+        ERR_RESERVE_FAILED
+    );
+    assert_eq!(
+        r.memory.read_u32(OUT).unwrap(),
+        0xdead,
+        "nothing is written"
+    );
+    // Destroying one frees its slot.
+    assert_eq!(
+        r.call(SCE_GXM_DESTROY_CONTEXT, [contexts[0], 0, 0, 0], &[], &[]),
+        0
+    );
+    reserve(&mut r, contexts[8]);
+}
