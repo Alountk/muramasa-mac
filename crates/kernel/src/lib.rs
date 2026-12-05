@@ -344,7 +344,7 @@ impl System {
     }
 
     /// Calls the function at `address` (Thumb bit included) with up to four arguments and runs until it returns,
-    /// for at most `max_steps` steps; `cpu` keeps its stack pointer; its pc, lr, Thumb state, IT state and flags are restored afterwards. Returns `r0`. `on_event` sees every step.
+    /// for at most `max_steps` steps; `cpu` keeps its stack pointer; its pc, lr, Thumb state, IT state and flags are restored when the function returns. On an error nothing is restored: the CPU stays where the callee stopped, so the failure can be inspected. Returns `r0`. `on_event` sees every step.
     pub fn call(
         &mut self,
         cpu: &mut Cpu,
