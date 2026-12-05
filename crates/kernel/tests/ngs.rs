@@ -253,3 +253,74 @@ fn there_are_no_presets() {
         0x804a_0002
     );
 }
+
+#[test]
+fn a_recycled_parameter_slot_starts_zeroed() {
+    let mut r = Rig::new();
+    let system = r.system();
+    let rack = r.rack(system, 1);
+    let voice = r.voice(rack, 0);
+    r.call(SCE_NGS_VOICE_LOCK_PARAMS, [voice, 0, 0, OUT]);
+    let buffer = r.memory.read_u32(OUT).unwrap();
+    r.memory.write_u32(buffer, 0xdead_beef).unwrap();
+    assert_eq!(r.call(SCE_NGS_RACK_RELEASE, [rack, 0, 0, 0]), 0);
+    let rack = r.rack(system, 1);
+    let voice = r.voice(rack, 0);
+    r.call(SCE_NGS_VOICE_LOCK_PARAMS, [voice, 0, 0, OUT]);
+    assert_eq!(
+        r.memory.read_u32(OUT).unwrap(),
+        buffer,
+        "the slot was recycled"
+    );
+    assert_eq!(r.memory.read_u32(buffer).unwrap(), 0, "and cleared");
+    // Locking again does not wipe what the voice wrote.
+    r.memory.write_u32(buffer, 7).unwrap();
+    r.call(SCE_NGS_VOICE_LOCK_PARAMS, [voice, 0, 0, OUT]);
+    assert_eq!(r.memory.read_u32(buffer).unwrap(), 7);
+}
+
+#[test]
+fn releasing_a_rack_ends_its_patches_and_frees_their_handles() {
+    let mut r = Rig::new();
+    let system = r.system();
+    let rack = r.rack(system, 2);
+    let (a, b) = (r.voice(rack, 0), r.voice(rack, 1));
+    for (i, w) in [a, 0, 0xffff_ffff, b, 0].iter().enumerate() {
+        r.memory.write_u32(P + 4 * i as u32, *w).unwrap();
+    }
+    r.call(SCE_NGS_PATCH_CREATE_ROUTING, [P, OUT, 0, 0]);
+    let patch = r.memory.read_u32(OUT).unwrap();
+    assert_eq!(r.call(SCE_NGS_RACK_RELEASE, [rack, 0, 0, 0]), 0);
+    assert_eq!(
+        r.call(SCE_NGS_PATCH_GET_INFO, [patch, OUT, 0, 0]),
+        0x804a_000c
+    );
+    assert_eq!(r.kernel.ngs().live_objects(), 1, "only the system is left");
+}
+
+#[test]
+fn patch_info_reports_the_route_and_the_setup() {
+    let mut r = Rig::new();
+    let system = r.system();
+    let rack = r.rack(system, 2);
+    let (a, b) = (r.voice(rack, 0), r.voice(rack, 1));
+    for (i, w) in [a, 3, 0xffff_ffff, b, 2].iter().enumerate() {
+        r.memory.write_u32(P + 4 * i as u32, *w).unwrap();
+    }
+    r.call(SCE_NGS_PATCH_CREATE_ROUTING, [P, OUT, 0, 0]);
+    let patch = r.memory.read_u32(OUT).unwrap();
+    let (route, setup) = (STACK + 0x500, STACK + 0x600);
+    r.memory.write(route, &[0xff; 0x18]).unwrap();
+    assert_eq!(r.call(SCE_NGS_PATCH_GET_INFO, [patch, route, setup, 0]), 0);
+    assert_eq!(
+        r.memory.read(route, 0x18).unwrap(),
+        [0u8; 0x18],
+        "zero gains, no channels"
+    );
+    let words: Vec<u32> = (0..5)
+        .map(|i| r.memory.read_u32(setup + 4 * i).unwrap())
+        .collect();
+    assert_eq!(words, [a, 3, 0xffff_ffff, b, 2]);
+    // The setup is optional.
+    assert_eq!(r.call(SCE_NGS_PATCH_GET_INFO, [patch, route, 0, 0]), 0);
+}

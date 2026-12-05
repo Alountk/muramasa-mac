@@ -59,6 +59,8 @@ const PARAMS_SIZE: u32 = 0x400;
 const PARAMS_SLOTS: u32 = (REGION_SIZE - 0x2_0000) / PARAMS_SIZE;
 /// The size the engine is told it needs for a system or a rack. The device keeps nothing there.
 const PLACEHOLDER_SIZE: u32 = 0x1000;
+/// `SceNgsPatchRouteInfo` is 0x18 bytes.
+const ROUTE_INFO_SIZE: u32 = 0x18;
 /// `SceNgsVoiceInfo` is 0x18 bytes.
 const VOICE_INFO_SIZE: u32 = 0x18;
 
@@ -77,7 +79,8 @@ pub struct Ngs {
     racks: HashMap<u32, Rack>,
     /// Voice handle -> its rack.
     voices: HashMap<u32, u32>,
-    patches: Vec<u32>,
+    /// Patch handle -> the setup it was created with (`SceNgsPatchSetupInfo`, five words).
+    patches: HashMap<u32, [u32; 5]>,
     /// (voice, module) -> the parameter buffer slot locked for it.
     params: HashMap<(u32, u32), u32>,
     free_params: Vec<u32>,
@@ -127,6 +130,18 @@ impl Kernel {
         };
         for voice in r.voices {
             self.ngs.voices.remove(&voice);
+            // A patch ends with either of its voices.
+            let patches: Vec<u32> = self
+                .ngs
+                .patches
+                .iter()
+                .filter(|(_, setup)| setup[0] == voice || setup[3] == voice)
+                .map(|(&h, _)| h)
+                .collect();
+            for patch in patches {
+                self.ngs.patches.remove(&patch);
+                self.ngs_release_handle(patch);
+            }
             let keys: Vec<_> = self
                 .ngs
                 .params
@@ -282,6 +297,13 @@ impl Kernel {
                         None => return ret(ERR_OUT_OF_ASSETS),
                     },
                 };
+                let fresh = !self.ngs.params.contains_key(&(a0, a1));
+                if fresh {
+                    // A slot given back may hold the last voice's parameters: a new assignment starts zeroed.
+                    memory
+                        .fill(PARAMS + slot * PARAMS_SIZE, 0, PARAMS_SIZE)
+                        .map_err(Error::Memory)?;
+                }
                 memory
                     .write_u32(a3, PARAMS + slot * PARAMS_SIZE)
                     .map_err(Error::Memory)?;
@@ -334,10 +356,12 @@ impl Kernel {
             // `sceNgsPatchCreateRouting(const SceNgsPatchSetupInfo *info, patch *out)`: the source voice is the
             // info's first word, the destination its fourth.
             SCE_NGS_PATCH_CREATE_ROUTING => {
-                let source = memory.read_u32(a0).map_err(Error::Memory)?;
-                let destination = memory.read_u32(a0 + 12).map_err(Error::Memory)?;
-                if !self.ngs.voices.contains_key(&source)
-                    || !self.ngs.voices.contains_key(&destination)
+                let mut setup = [0u32; 5];
+                for (i, word) in setup.iter_mut().enumerate() {
+                    *word = memory.read_u32(a0 + 4 * i as u32).map_err(Error::Memory)?;
+                }
+                if !self.ngs.voices.contains_key(&setup[0])
+                    || !self.ngs.voices.contains_key(&setup[3])
                 {
                     return ret(ERR_INVALID_HANDLE);
                 }
@@ -347,24 +371,37 @@ impl Kernel {
                 };
                 memory.write_u32(a1, handle).map_err(Error::Memory)?;
                 self.ngs_take_handle();
-                self.ngs.patches.push(handle);
+                self.ngs.patches.insert(handle, setup);
                 ret(0)
             }
             SCE_NGS_PATCH_REMOVE_ROUTING => {
-                let Some(i) = self.ngs.patches.iter().position(|&p| p == a0) else {
+                if self.ngs.patches.remove(&a0).is_none() {
                     return ret(ERR_INVALID_HANDLE);
-                };
-                self.ngs.patches.remove(i);
+                }
                 self.ngs_release_handle(a0);
                 ret(0)
             }
-            SCE_NGS_PATCH_GET_INFO | SCE_NGS_VOICE_PATCH_SET_VOLUMES_MATRIX => {
-                ret(if self.ngs.patches.contains(&a0) {
-                    0
-                } else {
-                    ERR_INVALID_HANDLE
-                })
+            // `sceNgsPatchGetInfo(patch, SceNgsPatchRouteInfo *route, SceNgsPatchSetupInfo *setup)`: a new route
+            // starts with zero gains and no channels; the setup is optional.
+            SCE_NGS_PATCH_GET_INFO => {
+                let Some(setup) = self.ngs.patches.get(&a0).copied() else {
+                    return ret(ERR_INVALID_HANDLE);
+                };
+                memory.fill(a1, 0, ROUTE_INFO_SIZE).map_err(Error::Memory)?;
+                if a2 != 0 {
+                    for (i, word) in setup.iter().enumerate() {
+                        memory
+                            .write_u32(a2 + 4 * i as u32, *word)
+                            .map_err(Error::Memory)?;
+                    }
+                }
+                ret(0)
             }
+            SCE_NGS_VOICE_PATCH_SET_VOLUMES_MATRIX => ret(if self.ngs.patches.contains_key(&a0) {
+                0
+            } else {
+                ERR_INVALID_HANDLE
+            }),
             // `sceNgsModuleGetNumPresets(system, module, SceUInt32 *count)`: no presets.
             SCE_NGS_MODULE_GET_NUM_PRESETS => {
                 if !self.ngs.systems.contains(&a0) {
