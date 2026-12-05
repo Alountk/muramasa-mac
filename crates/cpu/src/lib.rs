@@ -102,6 +102,76 @@ fn expand_immediate(imm12: u32, carry: bool) -> (u32, bool) {
     }
 }
 
+/// A VFP floating-point format: single (one word) or double (two words, low first).
+trait Fp:
+    Copy
+    + PartialOrd
+    + std::ops::Add<Output = Self>
+    + std::ops::Sub<Output = Self>
+    + std::ops::Mul<Output = Self>
+    + std::ops::Div<Output = Self>
+    + std::ops::Neg<Output = Self>
+{
+    const ZERO: Self;
+    fn get(s: &[u32; 64], i: usize) -> Self;
+    fn put(self, s: &mut [u32; 64], i: usize);
+    fn sqrt(self) -> Self;
+    fn abs(self) -> Self;
+    fn is_nan(self) -> bool;
+}
+
+impl Fp for f32 {
+    const ZERO: f32 = 0.0;
+    fn get(s: &[u32; 64], i: usize) -> f32 {
+        f32::from_bits(s[i])
+    }
+    fn put(self, s: &mut [u32; 64], i: usize) {
+        s[i] = self.to_bits();
+    }
+    fn sqrt(self) -> f32 {
+        f32::sqrt(self)
+    }
+    fn abs(self) -> f32 {
+        f32::abs(self)
+    }
+    fn is_nan(self) -> bool {
+        f32::is_nan(self)
+    }
+}
+
+impl Fp for f64 {
+    const ZERO: f64 = 0.0;
+    fn get(s: &[u32; 64], i: usize) -> f64 {
+        f64::from_bits(u64::from(s[i]) | u64::from(s[i + 1]) << 32)
+    }
+    fn put(self, s: &mut [u32; 64], i: usize) {
+        let bits = self.to_bits();
+        s[i] = bits as u32;
+        s[i + 1] = (bits >> 32) as u32;
+    }
+    fn sqrt(self) -> f64 {
+        f64::sqrt(self)
+    }
+    fn abs(self) -> f64 {
+        f64::abs(self)
+    }
+    fn is_nan(self) -> bool {
+        f64::is_nan(self)
+    }
+}
+
+/// The manual's `VFPExpandImm`: the 8-bit immediate of `vmov.f32`/`vmov.f64` as the bits of a float.
+fn vfp_immediate(imm8: u32, double: bool) -> u64 {
+    let sign = u64::from(imm8 >> 7);
+    let b6 = u64::from(imm8 >> 6 & 1);
+    let low = u64::from(imm8 & 0x3f);
+    if double {
+        sign << 63 | (b6 ^ 1) << 62 | (if b6 == 1 { 0xff } else { 0 }) << 54 | low << 48
+    } else {
+        sign << 31 | (b6 ^ 1) << 30 | (if b6 == 1 { 0x1f } else { 0 }) << 25 | low << 19
+    }
+}
+
 impl Cpu {
     /// A CPU about to run `pc`, in Thumb state, with all registers zero and all flags clear.
     pub fn new(pc: u32) -> Cpu {
@@ -462,6 +532,9 @@ impl Cpu {
         }
         if h & 0xfe00 == 0xe800 {
             return self.transfer32(memory, h, l);
+        }
+        if h & 0xff00 == 0xee00 && l & 0x0e10 == 0x0a00 {
+            return self.vfp_data(h, l).ok_or(unimplemented);
         }
         if (h & 0xfe00 == 0xec00 || h & 0xff00 == 0xee00) && l & 0x0e00 == 0x0a00 {
             return self.vfp_transfer(memory, h, l);
@@ -838,6 +911,198 @@ impl Cpu {
             self.r[rn] = if u { base.wrapping_add(4 * imm) } else { start };
         }
         Ok(next)
+    }
+
+    /// VFP data processing (single and double): `vmla`, `vmls`, `vnmla`, `vnmls`, `vmul`, `vnmul`, `vadd`, `vsub`,
+    /// `vdiv`, `vmov` (immediate and register), `vabs`, `vneg`, `vsqrt`, `vcmp`/`vcmpe` and the conversions `vcvt`
+    /// (float to integer, integer to float, single to double and back). Rounding is to nearest even (a different
+    /// FPSCR rounding mode is refused), nothing is flushed to zero, NaNs are not made default NaNs (FPSCR.DN is refused) and no exception flags are set. The fused
+    /// multiply-adds are not implemented. Returns the next pc, or `None` for anything else.
+    fn vfp_data(&mut self, h: u16, l: u16) -> Option<u32> {
+        let next = self.r[15].wrapping_add(4);
+        let double = l >> 8 & 1 != 0;
+        if self.fpscr >> 22 & 3 != 0 || self.fpscr >> 24 & 3 != 0 {
+            return None; // a rounding mode, flush-to-zero or default-NaN mode we do not model
+        }
+        let (p, q, r, s) = (h >> 7 & 1, h >> 5 & 1, h >> 4 & 1, l >> 6 & 1);
+        if p == 1 && q == 1 && r == 1 {
+            let opc2 = h & 0xf;
+            if s == 0 {
+                // vmov immediate
+                if l & 0xe0 != 0 {
+                    return None;
+                }
+                let imm8 = u32::from(h & 0xf) << 4 | u32::from(l & 0xf);
+                let d = usize::from(h >> 6 & 1);
+                let bits = vfp_immediate(imm8, double);
+                if double {
+                    let i = (d << 4 | usize::from(l >> 12)) * 2;
+                    self.s[i] = bits as u32;
+                    self.s[i + 1] = (bits >> 32) as u32;
+                } else {
+                    self.s[usize::from(l >> 12) << 1 | d] = bits as u32;
+                }
+                return Some(next);
+            }
+            let ok = match opc2 {
+                0..=1 | 4 | 5 => {
+                    if double {
+                        self.vfp_unary::<f64>(h, l)
+                    } else {
+                        self.vfp_unary::<f32>(h, l)
+                    }
+                }
+                7 | 8 | 12 | 13 => self.vfp_convert(h, l),
+                _ => false,
+            };
+            return ok.then_some(next);
+        }
+        let ok = if double {
+            self.vfp_binary::<f64>(h, l)
+        } else {
+            self.vfp_binary::<f32>(h, l)
+        };
+        ok.then_some(next)
+    }
+
+    /// Word index of register `v:x` (`x:v` for doubles) in `s`.
+    fn vfp_index(double: bool, v: u16, x: u16) -> usize {
+        if double {
+            usize::from(x << 4 | v) * 2
+        } else {
+            usize::from(v << 1 | x)
+        }
+    }
+
+    /// Three-operand arithmetic: opc1 = `p q r` (bits 23, 21, 20 of the instruction), op = bit 6.
+    fn vfp_binary<T: Fp>(&mut self, h: u16, l: u16) -> bool {
+        let double = l >> 8 & 1 != 0;
+        let d = Cpu::vfp_index(double, l >> 12, h >> 6 & 1);
+        let n = Cpu::vfp_index(double, h & 0xf, l >> 7 & 1);
+        let m = Cpu::vfp_index(double, l & 0xf, l >> 5 & 1);
+        let (x, y, acc) = (T::get(&self.s, n), T::get(&self.s, m), T::get(&self.s, d));
+        let op = l >> 6 & 1 != 0;
+        let result = {
+            match (h >> 7 & 1, h >> 5 & 1, h >> 4 & 1) {
+                (0, 0, 0) => {
+                    if op {
+                        acc - x * y
+                    } else {
+                        acc + x * y
+                    }
+                }
+                (0, 0, 1) => {
+                    if op {
+                        -acc - x * y
+                    } else {
+                        -acc + x * y
+                    }
+                }
+                (0, 1, 0) => {
+                    if op {
+                        -(x * y)
+                    } else {
+                        x * y
+                    }
+                }
+                (0, 1, 1) => {
+                    if op {
+                        x - y
+                    } else {
+                        x + y
+                    }
+                }
+                (1, 0, 0) if !op => x / y,
+                _ => return false,
+            }
+        };
+        result.put(&mut self.s, d);
+        true
+    }
+
+    /// Two-operand forms: `vmov`, `vabs`, `vneg`, `vsqrt` (opc2 0 and 1) and `vcmp` (opc2 4 and 5).
+    fn vfp_unary<T: Fp>(&mut self, h: u16, l: u16) -> bool {
+        let double = l >> 8 & 1 != 0;
+        let d = Cpu::vfp_index(double, l >> 12, h >> 6 & 1);
+        let m = Cpu::vfp_index(double, l & 0xf, l >> 5 & 1);
+        let (opc2, bit7) = (h & 0xf, l >> 7 & 1 != 0);
+        let x = T::get(&self.s, m);
+        match (opc2, bit7) {
+            (0, false) => x.put(&mut self.s, d),
+            (0, true) => x.abs().put(&mut self.s, d),
+            (1, false) => (-x).put(&mut self.s, d),
+            (1, true) => x.sqrt().put(&mut self.s, d),
+            (4 | 5, _) => {
+                // vcmp Dd, Dm / vcmp Dd, #0.0 (the E bit only matters for exceptions)
+                let a = T::get(&self.s, d);
+                let b = if opc2 == 5 {
+                    if l & 0xf != 0 || l >> 5 & 1 != 0 {
+                        return false;
+                    }
+                    T::ZERO
+                } else {
+                    x
+                };
+                let flags: u32 = if a.is_nan() || b.is_nan() {
+                    0b0011
+                } else if a == b {
+                    0b0110
+                } else if a < b {
+                    0b1000
+                } else {
+                    0b0010
+                };
+                self.fpscr = self.fpscr & 0x0fff_ffff | flags << 28;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `vcvt`: opc2 7 is single/double, 8 is integer to float, 12 and 13 are float to unsigned and signed integer.
+    fn vfp_convert(&mut self, h: u16, l: u16) -> bool {
+        let double = l >> 8 & 1 != 0;
+        let (opc2, bit7) = (h & 0xf, l >> 7 & 1 != 0);
+        let d1 = h >> 6 & 1;
+        let (vd, vm, m1) = (l >> 12, l & 0xf, l >> 5 & 1);
+        let single_d = Cpu::vfp_index(false, vd, d1);
+        let single_m = Cpu::vfp_index(false, vm, m1);
+        let double_d = Cpu::vfp_index(true, vd, d1);
+        let double_m = Cpu::vfp_index(true, vm, m1);
+        match opc2 {
+            7 if bit7 => {
+                if double {
+                    (f64::get(&self.s, double_m) as f32).put(&mut self.s, single_d);
+                } else {
+                    f64::from(f32::get(&self.s, single_m)).put(&mut self.s, double_d);
+                }
+            }
+            8 => {
+                let word = self.s[single_m];
+                match (double, bit7) {
+                    (true, true) => f64::from(word as i32).put(&mut self.s, double_d),
+                    (true, false) => f64::from(word).put(&mut self.s, double_d),
+                    (false, true) => (word as i32 as f32).put(&mut self.s, single_d),
+                    (false, false) => (word as f32).put(&mut self.s, single_d),
+                }
+            }
+            12 | 13 => {
+                let value = if double {
+                    f64::get(&self.s, double_m)
+                } else {
+                    f64::from(f32::get(&self.s, single_m))
+                };
+                // Bit 7 selects rounding toward zero; otherwise FPSCR's mode, which is nearest here.
+                let value = if bit7 { value } else { value.round_ties_even() };
+                self.s[single_d] = if opc2 == 13 {
+                    value as i32 as u32
+                } else {
+                    value as u32
+                };
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Single loads and stores with a 32-bit encoding (`ldr`/`str`, `ldrh`/`strh`, `ldrb`/`strb`, `ldrsh`, `ldrsb`)
