@@ -10,7 +10,7 @@ const STACK: u32 = 0x7000_0000;
 const RET: u32 = CODE + 0x700;
 const STUBS: u32 = 0x8200_0000;
 
-const NIDS: [u32; 19] = [
+const NIDS: &[u32] = &[
     SCE_KERNEL_CREATE_THREAD,
     SCE_KERNEL_START_THREAD,
     SCE_KERNEL_WAIT_THREAD_END,
@@ -30,6 +30,9 @@ const NIDS: [u32; 19] = [
     SCE_KERNEL_SIGNAL_LW_COND,
     SCE_KERNEL_GET_PROCESS_TIME_WIDE,
     SCE_KERNEL_CHANGE_THREAD_PRIORITY,
+    SCE_KERNEL_EXIT_DELETE_THREAD,
+    SCE_KERNEL_DELETE_THREAD,
+    SCE_KERNEL_DELETE_LW_COND,
 ];
 
 fn stub(nid: u32) -> u32 {
@@ -51,7 +54,7 @@ impl Harness {
         system.memory.map(CODE, 0x1000).unwrap();
         system.memory.map(DATA, 0x1000).unwrap();
         system.memory.map(STACK, 0x1_0000).unwrap();
-        for nid in NIDS {
+        for &nid in NIDS {
             system.register_import(stub(nid), "Test", nid);
         }
         let mut cpu = Cpu::new(CODE);
@@ -135,13 +138,13 @@ fn call_routine(h: &mut Harness, at: u32, nid: u32) {
     h.system.memory.write_u32(at + 16, stub(nid)).unwrap();
 }
 
-/// A routine that locks mutex `argp[0]`, unlocks it and exits with status 5.
+/// A routine that locks mutex `argp[0]`, unlocks it and exits with the sum of the two results (0 when both worked).
 fn lock_unlock_routine(h: &mut Harness, at: u32) {
     h.write_code(
         at,
         &[
-            0xb510, 0x680c, 0x1c20, 0x2101, 0x2200, 0x4b04, 0x4798, 0x1c20, 0x2101, 0x4b03, 0x4798,
-            0x2005, 0xbd10,
+            0xb530, 0x680c, 0x1c20, 0x2101, 0x2200, 0x4b04, 0x4798, 0x1c05, 0x1c20, 0x2101, 0x4b02,
+            0x4798, 0x1940, 0xbd30,
         ],
     );
     h.system
@@ -152,6 +155,38 @@ fn lock_unlock_routine(h: &mut Harness, at: u32) {
         .memory
         .write_u32(at + 32, stub(SCE_KERNEL_UNLOCK_MUTEX))
         .unwrap();
+}
+
+/// A routine that locks the lightweight mutex `argp[0]`, signals the condition `argp[1]` and unlocks the mutex,
+/// exiting with status 0. It can only get the lock if the waiter released it.
+fn lock_signal_unlock_routine(h: &mut Harness, at: u32) {
+    h.write_code(
+        at,
+        &[
+            0xb530, 0x680c, 0x684d, 0x1c20, 0x2101, 0x2200, 0x4b08, 0x4798, 0x1c28, 0x4b08, 0x4798,
+            0x1c20, 0x2101, 0x4b07, 0x4798, 0x2000, 0xbd30,
+        ],
+    );
+    for (offset, nid) in [
+        (48, SCE_KERNEL_LOCK_LW_MUTEX),
+        (52, SCE_KERNEL_SIGNAL_LW_COND),
+        (56, SCE_KERNEL_UNLOCK_LW_MUTEX),
+    ] {
+        h.system.memory.write_u32(at + offset, stub(nid)).unwrap();
+    }
+}
+
+/// A routine that counts down from `argp`-independent 3000, then calls `nid(argp[0], argp[1])`: long enough to run
+/// for tens of virtual microseconds before it acts.
+fn slow_call_routine(h: &mut Harness, at: u32, nid: u32) {
+    h.write_code(
+        at,
+        &[
+            0xb500, 0x6808, 0x6849, 0x4a03, 0x3a01, 0xd1fd, 0x4b03, 0x4798, 0x2000, 0xbd00,
+        ],
+    );
+    h.system.memory.write_u32(at + 20, 3000).unwrap();
+    h.system.memory.write_u32(at + 28, stub(nid)).unwrap();
 }
 
 #[test]
@@ -208,7 +243,8 @@ fn a_mutex_held_by_another_thread_blocks_until_it_is_unlocked() {
     h.invoke(SCE_KERNEL_DELAY_THREAD, [1000, 0, 0, 0]);
     assert_eq!(h.state_of(t), format!("Waiting(Mutex({mutex}))"));
     assert_eq!(h.invoke(SCE_KERNEL_UNLOCK_MUTEX, [mutex, 1, 0, 0]), 0);
-    assert_eq!(h.join(t), 5);
+    // Both the retried lock and the unlock worked: the status is the sum of their results.
+    assert_eq!(h.join(t), 0);
     // Unlocking a mutex nobody holds is an error for the guest (SCE_KERNEL_ERROR_MUTEX_NOT_OWNED).
     assert_eq!(
         h.invoke(SCE_KERNEL_UNLOCK_MUTEX, [mutex, 1, 0, 0]),
@@ -254,13 +290,13 @@ fn event_flags_wake_a_waiter_and_clear_what_it_asked_for() {
 #[test]
 fn a_condition_releases_its_mutex_while_waiting_and_takes_it_back() {
     let mut h = Harness::new();
-    call_routine(&mut h, CODE, SCE_KERNEL_SIGNAL_LW_COND);
+    lock_signal_unlock_routine(&mut h, CODE);
     let (mutex, cond) = (DATA + 0x300, DATA + 0x340);
     h.invoke(SCE_KERNEL_CREATE_LW_MUTEX, [mutex, 0, 0, 0]);
     h.invoke(SCE_KERNEL_CREATE_LW_COND, [cond, 0, 0, mutex]);
     assert_eq!(h.invoke(SCE_KERNEL_LOCK_LW_MUTEX, [mutex, 2, 0, 0]), 0);
-    let t = h.spawn(CODE, 0xb0, &[cond, 0]);
-    // Waits (releasing the mutex), the thread signals, main wakes holding the mutex with its count of 2 again.
+    let t = h.spawn(CODE, 0xb0, &[mutex, cond]);
+    // Waits (releasing the mutex), the thread takes it, signals and unlocks, main wakes holding the mutex with its count of 2 again.
     assert_eq!(h.invoke(SCE_KERNEL_WAIT_LW_COND, [cond, 0, 0, 0]), 0);
     assert_eq!(h.join(t), 0);
     assert_eq!(h.invoke(SCE_KERNEL_UNLOCK_LW_MUTEX, [mutex, 1, 0, 0]), 0);
@@ -307,4 +343,133 @@ fn priorities_may_be_given_relative_to_the_default() {
     let equal = h.spawn(CODE + 0x20, 0x1000_0100, &[]);
     assert_eq!(h.state_of(equal), "Ready");
     assert_eq!(h.join(equal), 2);
+}
+
+#[test]
+fn an_exit_delete_thread_is_gone_but_its_joiner_still_gets_the_status() {
+    let mut h = Harness::new();
+    h.write_code(CODE, &[0x2003, 0x4b01, 0x4798, 0, 0, 0]);
+    h.system
+        .memory
+        .write_u32(CODE + 8, stub(SCE_KERNEL_EXIT_DELETE_THREAD))
+        .unwrap();
+    // A joiner waiting when the thread ends: the thread has a lower priority than main, so main waits first.
+    let t = h.spawn(CODE, 0xb0, &[]);
+    assert_eq!(h.join(t), 3);
+    // Afterwards the uid is unknown (SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID).
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_THREAD_END, [t, 0, 0, 0]),
+        0x8002_8021
+    );
+    // A thread that outranks main ends and is deleted before anyone can wait for it.
+    let u = h.spawn(CODE, 0x50, &[]);
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_THREAD_END, [u, 0, 0, 0]),
+        0x8002_8021
+    );
+}
+
+#[test]
+fn a_deadline_that_passed_wins_over_a_notice_that_came_later() {
+    let mut h = Harness::new();
+    slow_call_routine(&mut h, CODE, SCE_KERNEL_SET_EVENT_FLAG);
+    let flag = h.invoke(SCE_KERNEL_CREATE_EVENT_FLAG, [0, 0, 0, 0]);
+    // The thread (lower priority) sets the flag after ~45 us of virtual time, within one slice; main gave up at 10.
+    h.spawn(CODE, 0xb0, &[flag, 1]);
+    h.system.memory.write_u32(DATA + 0x10, 10).unwrap();
+    h.system.memory.write_u32(h.cpu.r[13], DATA + 0x10).unwrap();
+    let r = h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 1, 1, DATA + 0x20]);
+    assert_eq!(r, 0x8002_8005);
+}
+
+#[test]
+fn a_bad_output_pointer_leaves_the_event_flag_alone() {
+    let mut h = Harness::new();
+    let flag = h.invoke(SCE_KERNEL_CREATE_EVENT_FLAG, [0, 0, 0x5, 0]);
+    h.system.memory.write_u32(h.cpu.r[13], 0).unwrap();
+    let bad = h.try_invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x1, 0x21, 0xdead_0000]);
+    assert!(matches!(bad, Err(SystemError::Kernel(Error::Memory(_)))));
+    // The failed call cleared nothing: the same wait with a valid pointer still sees the pattern.
+    h.cpu = Cpu::new(CODE);
+    h.cpu.r[13] = STACK + 0x1_0000 - 8;
+    h.system.memory.write_u32(h.cpu.r[13], 0).unwrap();
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x1, 0x21, DATA + 0x20]),
+        0
+    );
+    assert_eq!(h.system.memory.read_u32(DATA + 0x20).unwrap(), 0x5);
+}
+
+#[test]
+fn the_exclusive_monitor_does_not_survive_a_thread_switch() {
+    let mut h = Harness::new();
+    counter_routine(&mut h, CODE);
+    h.spawn(CODE, 0xb0, &[]);
+    h.cpu.exclusive = Some(DATA);
+    // Main sleeps, the other thread runs, main is switched back in.
+    h.invoke(SCE_KERNEL_DELAY_THREAD, [100, 0, 0, 0]);
+    assert_eq!(h.cpu.exclusive, None);
+}
+
+#[test]
+fn deleting_a_condition_returns_its_waiters_holding_the_mutex() {
+    let mut h = Harness::new();
+    call_routine(&mut h, CODE, SCE_KERNEL_DELETE_LW_COND);
+    let (mutex, cond) = (DATA + 0x300, DATA + 0x340);
+    h.invoke(SCE_KERNEL_CREATE_LW_MUTEX, [mutex, 0, 0, 0]);
+    h.invoke(SCE_KERNEL_CREATE_LW_COND, [cond, 0, 0, mutex]);
+    h.invoke(SCE_KERNEL_LOCK_LW_MUTEX, [mutex, 1, 0, 0]);
+    h.spawn(CODE, 0xb0, &[cond, 0]);
+    // SCE_KERNEL_ERROR_WAIT_DELETE_LW_COND, and the mutex is main's again.
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_LW_COND, [cond, 0, 0, 0]),
+        0x8002_81c3
+    );
+    assert_eq!(h.invoke(SCE_KERNEL_UNLOCK_LW_MUTEX, [mutex, 1, 0, 0]), 0);
+}
+
+#[test]
+fn deleting_a_thread_that_never_started_wakes_those_waiting_for_it() {
+    let mut h = Harness::new();
+    call_routine(&mut h, CODE, SCE_KERNEL_DELETE_THREAD);
+    let dormant = h.invoke(SCE_KERNEL_CREATE_THREAD, [0, CODE | 1, 0xa0, 0x1000]);
+    h.spawn(CODE, 0xb0, &[dormant, 0]);
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_THREAD_END, [dormant, 0, 0, 0]),
+        0x8002_8021
+    );
+}
+
+#[test]
+fn the_stack_of_a_finished_start_thread_is_released_and_reused() {
+    let mut h = Harness::new();
+    // mov r0, sp; bx lr: the status is the thread's initial stack pointer.
+    h.write_code(CODE, &[0x4668, 0x4770]);
+    let run = |h: &mut Harness| {
+        h.system
+            .run_thread(&mut h.cpu, CODE | 1, &[], 1000, |_, _| {})
+            .unwrap() as u32
+    };
+    let first = run(&mut h);
+    assert!(
+        h.system.memory.read_u8(first - 4).is_err(),
+        "unmapped again"
+    );
+    assert_eq!(run(&mut h), first, "the address range is reused");
+}
+
+#[test]
+fn a_call_that_returns_exactly_at_the_end_of_a_slice_still_returns_its_value() {
+    let mut h = Harness::new();
+    // ldr r1, =N; loop: subs r1, #1; bne loop; movs r0, #7; nop; bx lr: 2N + 4 instructions, the last being the
+    // 20 000th, where the time slice ends. An equal-priority thread is ready to take the CPU.
+    h.write_code(CODE, &[0x4902, 0x3901, 0xd1fd, 0x2007, 0xbf00, 0x4770]);
+    h.system.memory.write_u32(CODE + 12, 9998).unwrap();
+    counter_routine(&mut h, CODE + 0x40);
+    h.spawn(CODE + 0x40, 0xa0, &[]);
+    let r = h
+        .system
+        .call(&mut h.cpu, CODE | 1, &[], 100_000, |_, _| {})
+        .unwrap();
+    assert_eq!(r, 7);
 }

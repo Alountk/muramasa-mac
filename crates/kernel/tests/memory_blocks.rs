@@ -203,3 +203,21 @@ fn the_main_thread_has_an_id_and_conditions_signal_nobody() {
         .unwrap();
     assert_eq!(cpu.r[0], 0x8002_81c1);
 }
+
+#[test]
+fn memset_checks_the_range_before_touching_anything() {
+    let (mut k, mut cpu, mut m) = setup();
+    cpu.r[..4].copy_from_slice(&[STACK + 0x100, 0xab, 0x10, 0]);
+    k.call(kernel::SCE_CLIB_MEMSET, &mut cpu, &mut m).unwrap();
+    assert_eq!(
+        (cpu.r[0], m.read_u8(STACK + 0x10f).unwrap()),
+        (STACK + 0x100, 0xab)
+    );
+    // A huge length over unmapped memory is an error, not an allocation of that size.
+    cpu.r[..4].copy_from_slice(&[STACK + 0x100, 0xcd, 0xffff_ff00, 0]);
+    assert!(matches!(
+        k.call(kernel::SCE_CLIB_MEMSET, &mut cpu, &mut m),
+        Err(Error::Memory(_))
+    ));
+    assert_eq!(m.read_u8(STACK + 0x100).unwrap(), 0xab);
+}

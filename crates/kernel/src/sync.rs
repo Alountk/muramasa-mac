@@ -13,6 +13,7 @@ pub const ERR_NOT_DORMANT: u32 = 0x8002_8028;
 pub const ERR_UNKNOWN_EVF_ID: u32 = 0x8002_80e1;
 pub const ERR_EVF_COND: u32 = 0x8002_80e3;
 pub const ERR_UNKNOWN_LW_COND_ID: u32 = 0x8002_81c1;
+pub const ERR_WAIT_DELETE_LW_COND: u32 = 0x8002_81c3;
 
 /// The two kinds of mutex share one implementation: a lightweight mutex is named by the address of its work area
 /// in guest memory, a normal one by a uid.
@@ -217,13 +218,14 @@ impl Kernel {
             });
         }
         let seen = flag.bits;
+        // The output is written first, so a bad pointer leaves the flag as it was.
+        if out != 0 {
+            memory.write_u32(out, seen).map_err(Error::Memory)?;
+        }
         if mode & EVF_CLEAR_ALL != 0 {
             flag.bits = 0;
         } else if mode & EVF_CLEAR_PAT != 0 {
             flag.bits &= !bits;
-        }
-        if out != 0 {
-            memory.write_u32(out, seen).map_err(Error::Memory)?;
         }
         Ok(Res::Ret(0))
     }
@@ -243,9 +245,12 @@ impl Kernel {
         let Some(cond) = self.lw_conds.remove(&work) else {
             return Res::Ret(ERR_UNKNOWN_LW_COND_ID);
         };
+        // The waiters wake, take their mutex again, and only then learn the condition is gone.
         for uid in cond.waiters {
             if let Some(i) = self.thread_index(uid) {
-                self.threads[i].cond = None;
+                if let Some(wait) = &mut self.threads[i].cond {
+                    wait.deleted = true;
+                }
                 self.wake_thread(i);
             }
         }
@@ -258,7 +263,7 @@ impl Kernel {
         let me = self.cur_uid();
         if let Some(mut wait) = self.cur().cond {
             wait.timed_out |= self.take_timeout();
-            if !wait.signaled && !wait.timed_out {
+            if !wait.signaled && !wait.timed_out && !wait.deleted {
                 self.cur().cond = Some(wait);
                 return Res::Block(Wait::LwCond(work), None); // woken by something else: keep waiting
             }
@@ -267,12 +272,15 @@ impl Kernel {
                     cond.waiters.retain(|&u| u != me);
                 }
             }
-            let free = self
-                .lw_mutexes
-                .get(&wait.mutex)
-                .is_none_or(|m| m.owner.is_none());
-            if !free {
+            let Some(m) = self.lw_mutexes.get(&wait.mutex) else {
+                self.cur().cond = None;
+                return Res::Ret(MutexKind::Lw.unknown()); // the mutex was deleted meanwhile
+            };
+            if m.owner.is_some() {
+                // Keep the outcome, drop the deadline: an expired one would put this thread ahead of the owner
+                // again and again.
                 self.cur().cond = Some(wait);
+                self.cur().deadline = None;
                 return Res::Block(Wait::LwMutex(wait.mutex), None);
             }
             self.lw_mutexes.insert(
@@ -283,7 +291,13 @@ impl Kernel {
                 },
             );
             self.cur().cond = None;
-            return Res::Ret(if wait.timed_out { ERR_WAIT_TIMEOUT } else { 0 });
+            return Res::Ret(if wait.timed_out {
+                ERR_WAIT_TIMEOUT
+            } else if wait.deleted {
+                ERR_WAIT_DELETE_LW_COND
+            } else {
+                0
+            });
         }
         let Some(mutex) = self.lw_conds.get(&work).map(|c| c.mutex) else {
             return Res::Ret(ERR_UNKNOWN_LW_COND_ID);
@@ -305,6 +319,7 @@ impl Kernel {
             count,
             signaled: false,
             timed_out: false,
+            deleted: false,
         });
         Res::Block(Wait::LwCond(work), timeout)
     }
@@ -314,11 +329,29 @@ impl Kernel {
         let Some(cond) = self.lw_conds.get_mut(&work) else {
             return Res::Ret(ERR_UNKNOWN_LW_COND_ID);
         };
-        let woken: Vec<u32> = if all {
-            cond.waiters.drain(..).collect()
-        } else {
-            cond.waiters.pop_front().into_iter().collect()
+        // A waiter whose deadline already passed is no longer waiting (it only has to rerun its call to find out):
+        // a signal is not spent on it.
+        let threads = &self.threads;
+        let waiting = |uid: u32| {
+            threads
+                .iter()
+                .any(|t| t.uid == uid && t.state == State::Waiting(Wait::LwCond(work)))
         };
+        let woken: Vec<u32> = if all {
+            cond.waiters
+                .iter()
+                .copied()
+                .filter(|&u| waiting(u))
+                .collect()
+        } else {
+            cond.waiters
+                .iter()
+                .copied()
+                .find(|&u| waiting(u))
+                .into_iter()
+                .collect()
+        };
+        cond.waiters.retain(|u| !woken.contains(u));
         for uid in woken {
             if let Some(i) = self.thread_index(uid) {
                 if let Some(wait) = &mut self.threads[i].cond {

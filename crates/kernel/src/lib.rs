@@ -104,8 +104,8 @@ pub(crate) enum Res {
     Ret64(u64),
     /// Wait on the key, for at most the given microseconds; the call runs again when the thread wakes.
     Block(Wait, Option<u64>),
-    /// The thread ends with this status.
-    Exit(i32),
+    /// The thread ends with this status; the flag asks for its record to be deleted too.
+    Exit(i32, bool),
 }
 
 /// How a kernel call ended for the calling thread.
@@ -138,6 +138,10 @@ pub struct Kernel {
     event_flags: HashMap<u32, EventFlag>,
     lw_conds: HashMap<u32, LwCond>,
     blocks: HashMap<u32, Block>,
+    /// Address ranges (base, span) of released blocks, reused before the region grows.
+    free_ranges: Vec<(u32, u32)>,
+    /// Blocks whose memory is released at the next chance (when guest memory is at hand).
+    to_free: Vec<u32>,
     next_uid: u32,
     next_base: u32,
     /// Every thread; the one at `current` is running and its registers live in the caller's CPU.
@@ -173,6 +177,8 @@ impl Kernel {
             event_flags: HashMap::new(),
             lw_conds: HashMap::new(),
             blocks: HashMap::new(),
+            free_ranges: Vec::new(),
+            to_free: Vec::new(),
             next_uid: 0x1000,
             next_base: BLOCK_REGION,
             threads: vec![main],
@@ -258,6 +264,7 @@ impl Kernel {
             cpu.r[15] = address & !1;
             return Ok(Flow::Done);
         }
+        self.release(memory);
         let [a0, a1, a2, a3] = [cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]];
         // The fifth argument of a call is the first word on the stack.
         let a4 = || memory.read_u32(cpu.r[13]).map_err(Error::Memory);
@@ -317,7 +324,8 @@ impl Kernel {
             }
             SCE_KERNEL_CREATE_THREAD => self.create_thread(nid, cpu, memory)?,
             SCE_KERNEL_START_THREAD => self.start_thread((a0, a1, a2), memory)?,
-            SCE_KERNEL_EXIT_THREAD | SCE_KERNEL_EXIT_DELETE_THREAD => Res::Exit(a0 as i32),
+            SCE_KERNEL_EXIT_THREAD => Res::Exit(a0 as i32, false),
+            SCE_KERNEL_EXIT_DELETE_THREAD => Res::Exit(a0 as i32, true),
             SCE_KERNEL_DELETE_THREAD => self.delete_thread(a0),
             SCE_KERNEL_DELAY_THREAD | SCE_KERNEL_DELAY_THREAD_CB => {
                 self.delay_thread(u64::from(a0))
@@ -336,9 +344,7 @@ impl Kernel {
             SCE_DISPLAY_WAIT_VBLANK_START | SCE_DISPLAY_WAIT_VBLANK_START_CB => self.wait_vblank(),
             // `void *sceClibMemset(void *dst, int c, SceSize len)`.
             SCE_CLIB_MEMSET => {
-                memory
-                    .write(a0, &vec![a1 as u8; a2 as usize])
-                    .map_err(Error::Memory)?;
+                memory.fill(a0, a1 as u8, a2).map_err(Error::Memory)?;
                 Res::Ret(a0)
             }
             _ => return Err(Error::Unhandled { nid }),
@@ -359,8 +365,8 @@ impl Kernel {
                 self.need_switch = true;
                 return Ok(Flow::Blocked);
             }
-            Res::Exit(status) => {
-                self.exit_current(status);
+            Res::Exit(status, delete) => {
+                self.exit_current(status, delete);
                 return Ok(Flow::Done);
             }
         }
@@ -388,17 +394,49 @@ impl Kernel {
             .map(|s| s & !0xfff)
             .filter(|s| *s != 0)
             .ok_or(Error::BadArgument { nid })?;
-        let base = self.next_base;
-        let next = base
-            .checked_add(size)
-            .and_then(|end| end.checked_add(BLOCK_ALIGN - 1))
-            .map(|end| end & !(BLOCK_ALIGN - 1))
-            .ok_or(Error::BadArgument { nid })?;
+        let span = Self::span_of(size).ok_or(Error::BadArgument { nid })?;
+        let reused = self.free_ranges.iter().position(|&(_, s)| s >= span);
+        let base = match reused {
+            Some(i) => {
+                let (base, free) = self.free_ranges[i];
+                if free == span {
+                    self.free_ranges.remove(i);
+                } else {
+                    self.free_ranges[i] = (base + span, free - span);
+                }
+                base
+            }
+            None => {
+                let base = self.next_base;
+                base.checked_add(span).ok_or(Error::BadArgument { nid })?;
+                base
+            }
+        };
         memory.map(base, size).map_err(Error::Memory)?;
+        if reused.is_none() {
+            self.next_base = base + span;
+        }
         let uid = self.new_uid();
-        self.next_base = next;
         self.blocks.insert(uid, Block { base, size });
         Ok(uid)
+    }
+
+    /// The address space a block of `size` bytes takes: its size rounded up to the block alignment.
+    fn span_of(size: u32) -> Option<u32> {
+        size.checked_add(BLOCK_ALIGN - 1)
+            .map(|s| s & !(BLOCK_ALIGN - 1))
+    }
+
+    /// Unmaps the blocks queued by thread deletion and makes their address ranges available again.
+    pub fn release(&mut self, memory: &mut Memory) {
+        for uid in std::mem::take(&mut self.to_free) {
+            if let Some(block) = self.blocks.remove(&uid) {
+                memory.unmap(block.base);
+                if let Some(span) = Self::span_of(block.size) {
+                    self.free_ranges.push((block.base, span));
+                }
+            }
+        }
     }
 
     /// The thread-local area for `key` of the running thread, mapped on first use.
@@ -540,8 +578,9 @@ impl System {
     pub fn step(&mut self, cpu: &mut Cpu) -> Result<Event, SystemError> {
         if cpu.r[15] == EXIT_SENTINEL {
             // A thread's entry function returned: `r0` is its exit status.
-            self.kernel.exit_current(cpu.r[0] as i32);
+            self.kernel.exit_current(cpu.r[0] as i32, false);
             self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+            self.kernel.release(&mut self.memory);
             return Ok(Event::Executed);
         }
         if let Some(import) = self.stubs.get(&cpu.r[15]) {
@@ -559,6 +598,7 @@ impl System {
             };
             if self.kernel.switch_pending() {
                 self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+                self.kernel.release(&mut self.memory);
             }
             return Ok(match flow {
                 Flow::Done => Event::Called { library, nid, args },
@@ -566,7 +606,8 @@ impl System {
             });
         }
         cpu.step(&mut self.memory).map_err(SystemError::Cpu)?;
-        if self.kernel.tick() {
+        // A return to `RETURN_SENTINEL` belongs to the `call` loop: the switch stays pending for the next step.
+        if self.kernel.tick() && cpu.r[15] != RETURN_SENTINEL {
             self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
         }
         Ok(Event::Executed)
@@ -591,6 +632,7 @@ impl System {
             .map_err(SystemError::Kernel)?;
         self.kernel.wait_for_thread(uid);
         self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+        self.kernel.release(&mut self.memory);
         let mut steps = 0;
         while self.kernel.cur_uid_public() != caller {
             if steps == max_steps {
@@ -601,6 +643,7 @@ impl System {
             steps += 1;
         }
         let status = self.kernel.reap_thread(uid);
+        self.kernel.release(&mut self.memory);
         Ok(status)
     }
 

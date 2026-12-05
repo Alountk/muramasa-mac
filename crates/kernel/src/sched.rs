@@ -51,6 +51,8 @@ pub(crate) struct CondWait {
     pub count: u32,
     pub signaled: bool,
     pub timed_out: bool,
+    /// The condition was deleted while the thread waited.
+    pub deleted: bool,
 }
 
 #[derive(Debug)]
@@ -60,6 +62,8 @@ pub(crate) struct Thread {
     pub entry: u32,
     pub priority: i32,
     pub stack: Block,
+    /// The memory block holding the stack, released with the thread (the main thread's is not ours).
+    pub stack_uid: Option<u32>,
     pub state: State,
     /// The registers while the thread is not the running one.
     pub context: Option<Cpu>,
@@ -69,6 +73,10 @@ pub(crate) struct Thread {
     /// The deadline passed while the thread waited.
     pub timed_out: bool,
     pub cond: Option<CondWait>,
+    /// Set when the thread this one waited for ended (or was ended and deleted): the status to hand back.
+    pub joined: Option<i32>,
+    /// `sceKernelExitDeleteThread`: the record goes as soon as the thread has ended and been switched away from.
+    pub delete_on_exit: bool,
 }
 
 impl Thread {
@@ -79,12 +87,15 @@ impl Thread {
             entry: 0,
             priority,
             stack,
+            stack_uid: None,
             state,
             context: None,
             exit_status: 0,
             deadline: None,
             timed_out: false,
             cond: None,
+            joined: None,
+            delete_on_exit: false,
         }
     }
 }
@@ -127,8 +138,13 @@ impl Kernel {
 
     /// Makes every thread waiting on `key` runnable; each re-checks its condition when it runs.
     pub(crate) fn wake_all(&mut self, key: Wait) {
+        let now = self.now_us();
         for t in &mut self.threads {
             if t.state == State::Waiting(key) {
+                // A wait whose deadline has already passed ended by timeout, even if the notice came first.
+                if t.deadline.is_some_and(|d| d <= now) {
+                    t.timed_out = true;
+                }
                 t.state = State::Ready;
             }
         }
@@ -193,7 +209,12 @@ impl Kernel {
                         .context
                         .take()
                         .expect("a runnable thread that is not running has a saved context");
+                    // The exclusive monitor does not survive a switch: a stale `strex` must fail and retry.
+                    cpu.exclusive = None;
                     self.current = next;
+                    if self.threads[out].state == State::Dead && self.threads[out].delete_on_exit {
+                        self.remove_thread(out);
+                    }
                 }
                 self.threads[self.current].state = State::Running;
                 return Ok(());
@@ -212,11 +233,18 @@ impl Kernel {
     }
 
     /// Ends the running thread with `status` and wakes whoever waits for it.
-    pub(crate) fn exit_current(&mut self, status: i32) {
+    pub(crate) fn exit_current(&mut self, status: i32, delete: bool) {
         let uid = self.cur_uid();
         let t = self.cur();
         t.state = State::Dead;
         t.exit_status = status;
+        t.delete_on_exit = delete;
+        // Joiners get the status handed to them, so it survives the record being deleted.
+        for t in &mut self.threads {
+            if t.state == State::Waiting(Wait::ThreadEnd(uid)) {
+                t.joined = Some(status);
+            }
+        }
         self.wake_all(Wait::ThreadEnd(uid));
         self.need_switch = true;
     }
@@ -245,6 +273,7 @@ impl Kernel {
         let stack = self.blocks[&stack_uid];
         let uid = self.new_uid();
         let mut thread = Thread::new(uid, &name, priority, stack, State::Dormant);
+        thread.stack_uid = Some(stack_uid);
         thread.entry = entry;
         self.threads.push(thread);
         Ok(Res::Ret(uid))
@@ -299,11 +328,34 @@ impl Kernel {
         if !matches!(self.threads[i].state, State::Dormant | State::Dead) {
             return Res::Ret(ERR_NOT_DORMANT);
         }
-        self.threads.remove(i);
-        if i < self.current {
+        self.wake_all(Wait::ThreadEnd(uid)); // joiners find it gone
+        self.remove_thread(i);
+        Res::Ret(0)
+    }
+
+    /// Drops a thread's record and queues its stack and thread-local areas to be released.
+    pub(crate) fn remove_thread(&mut self, index: usize) {
+        let thread = self.threads.remove(index);
+        if index < self.current {
             self.current -= 1;
         }
-        Res::Ret(0)
+        self.to_free.extend(thread.stack_uid);
+        let keys: Vec<(u32, u32)> = self
+            .tls
+            .keys()
+            .copied()
+            .filter(|&(tid, _)| tid == thread.uid)
+            .collect();
+        for key in keys {
+            if let Some(base) = self.tls.remove(&key) {
+                let uid = self
+                    .blocks
+                    .iter()
+                    .find(|(_, b)| b.base == base)
+                    .map(|(&u, _)| u);
+                self.to_free.extend(uid);
+            }
+        }
     }
 
     /// `int sceKernelWaitThreadEnd(uid, int *stat, SceUInt *timeout)`.
@@ -314,6 +366,15 @@ impl Kernel {
         timeout: Option<u64>,
         memory: &mut Memory,
     ) -> Result<Res, Error> {
+        if let Some(status) = self.cur().joined.take() {
+            // The thread ended while this one waited (and may be gone already): this is the result.
+            if stat != 0 {
+                memory
+                    .write_u32(stat, status as u32)
+                    .map_err(Error::Memory)?;
+            }
+            return Ok(Res::Ret(0));
+        }
         if self.take_timeout() {
             return Ok(Res::Ret(ERR_WAIT_TIMEOUT));
         }
@@ -399,6 +460,7 @@ impl Kernel {
         let stack = self.blocks[&stack_uid];
         let uid = self.new_uid();
         let mut thread = Thread::new(uid, "start", MAIN_PRIORITY, stack, State::Ready);
+        thread.stack_uid = Some(stack_uid);
         thread.entry = entry;
         let mut context = Cpu::new(entry & !1);
         context.thumb = entry & 1 != 0;
@@ -412,18 +474,26 @@ impl Kernel {
         Ok(uid)
     }
 
-    /// Parks the running thread until thread `uid` ends.
-    pub fn wait_for_thread(&mut self, uid: u32) {
-        self.cur().state = State::Waiting(Wait::ThreadEnd(uid));
-        self.need_switch = true;
+    /// Parks the running thread until thread `uid` ends. Returns false, without parking, when there is nothing to
+    /// wait for: the thread is unknown or has ended already.
+    pub fn wait_for_thread(&mut self, uid: u32) -> bool {
+        let live = self
+            .thread_index(uid)
+            .is_some_and(|i| self.threads[i].state != State::Dead);
+        if live {
+            self.cur().state = State::Waiting(Wait::ThreadEnd(uid));
+            self.need_switch = true;
+        }
+        live
     }
 
     /// Removes an ended thread and returns its exit status.
     pub fn reap_thread(&mut self, uid: u32) -> i32 {
-        let status = self
-            .thread_index(uid)
-            .map_or(0, |i| self.threads[i].exit_status);
-        self.delete_thread(uid);
+        let Some(i) = self.thread_index(uid) else {
+            return 0;
+        };
+        let status = self.threads[i].exit_status;
+        self.remove_thread(i);
         status
     }
 }
