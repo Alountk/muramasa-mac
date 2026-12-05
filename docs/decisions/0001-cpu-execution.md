@@ -21,7 +21,7 @@ All from the user's own dump; method and caveats in `ROADMAP.md` Phase 2 and `do
 | Atomics | almost none in the game's own code (4 exclusive accesses); synchronisation lives in the system libraries |
 | Addresses | executable fixed at `0x81000000`, no relocations; modules relocatable (record format decoded) |
 | System calls | 295 imports, each through a 16-byte stub; the stubs are the natural trap points |
-| Function list | the unwind index lists every function start, so the code can be found without a disassembler |
+| Function list | the unwind index gives most function starts without a disassembler, but not all: leaf functions need no entry, and three `SceNet` import stubs are absent. Code it omits has to be found by following calls and the import table |
 
 Not measured: how hot the code is. Performance claims below are assumptions until a prototype is timed.
 
