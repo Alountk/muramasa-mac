@@ -11,6 +11,7 @@
 
 mod gxm;
 mod io;
+mod ngs;
 mod sched;
 mod sync;
 mod system;
@@ -24,6 +25,7 @@ use sync::{EventFlag, LwCond, MutexKind, MutexState};
 
 pub use gxm::*;
 pub use io::Vfs;
+pub use ngs::*;
 pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STARVATION_SLICES, STEPS_PER_US, VBLANK_US};
 pub use system::*;
 
@@ -143,6 +145,7 @@ pub struct Kernel {
     pub vfs: io::Vfs,
     files: io::Files,
     gxm: gxm::Gxm,
+    ngs: ngs::Ngs,
     /// Address of the executable's process parameter block (`sceKernelGetProcessParam`), once it is loaded.
     process_param: Option<u32>,
     /// Thread-local storage area per thread and `sceKernelGetTLSAddr` key.
@@ -188,6 +191,7 @@ impl Kernel {
             vfs: io::Vfs::default(),
             files: io::Files::default(),
             gxm: gxm::Gxm::default(),
+            ngs: ngs::Ngs::default(),
             process_param: None,
             tls: HashMap::new(),
             lw_mutexes: HashMap::new(),
@@ -380,9 +384,12 @@ impl Kernel {
             }
             _ => match self.gxm_call(nid, [a0, a1, a2, a3], cpu.r[13], memory)? {
                 Some(res) => res,
-                None => match self.system_call(nid, [a0, a1, a2], memory)? {
+                None => match self.ngs_call(nid, [a0, a1, a2, a3], memory)? {
                     Some(res) => res,
-                    None => return Err(Error::Unhandled { nid }),
+                    None => match self.system_call(nid, [a0, a1], memory)? {
+                        Some(res) => res,
+                        None => return Err(Error::Unhandled { nid }),
+                    },
                 },
             },
         };
