@@ -254,3 +254,11 @@ fn a_variable_import_counts_the_header_in_pairs() {
         Err(Error::Unmapped(0x9000_0000))
     );
 }
+
+#[test]
+fn a_fixup_list_at_the_end_of_the_address_space_is_an_error_not_an_overflow() {
+    let mut m = Memory::new();
+    m.map(0xffff_f000, 0x1000).unwrap();
+    m.write_u32(0xffff_fffc, (1 << 8) | 0x40).unwrap();
+    assert!(bind_variable(&mut m, &variable(0xffff_fffc), 0x8234_5678).is_err());
+}

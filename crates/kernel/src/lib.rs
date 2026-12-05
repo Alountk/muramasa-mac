@@ -747,7 +747,8 @@ impl System {
             self.kernel.release(&mut self.memory);
             return Ok(Event::Executed);
         }
-        if let Some(import) = self.stubs.get(&cpu.r[15]) {
+        let stub = cpu.r[15];
+        if let Some(import) = self.stubs.get(&stub) {
             let (library, nid) = (import.library.clone(), import.nid);
             let args = [cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]];
             let flow = match self.kernel.call(nid, cpu, &mut self.memory) {
@@ -760,7 +761,7 @@ impl System {
                 }
                 Err(e) => return Err(SystemError::Kernel(e)),
             };
-            self.check_watch(cpu, "the kernel call", cpu.r[15]);
+            self.check_watch(cpu, "the kernel call", stub);
             if self.kernel.switch_pending() {
                 self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
                 self.kernel.release(&mut self.memory);

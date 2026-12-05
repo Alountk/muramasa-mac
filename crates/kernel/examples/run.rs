@@ -30,12 +30,6 @@ fn main() {
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
     system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
-    // MURAMASA_WATCH=0xaddr prints every instruction that changes the 8 bytes at that guest address.
-    system.set_watch(
-        std::env::var("MURAMASA_WATCH")
-            .ok()
-            .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
-    );
     // MURAMASA_TRACE_LIBC=1 prints memcpy, strlen and strcasecmp calls with the start of their pointer arguments.
     system.kernel.trace_libc = std::env::var_os("MURAMASA_TRACE_LIBC").is_some();
     // `app0:` is the game's own content: MURAMASA_APP0 lists host directories, a patch before its base.
@@ -60,6 +54,12 @@ fn main() {
     let bytes = std::fs::read(&eboot).expect("read eboot");
     let module = Module::parse(&bytes).expect("parse eboot");
     let loaded = system.load(&module, false).expect("load eboot");
+    // MURAMASA_WATCH=0xaddr prints every instruction that changes the 8 bytes at that guest address.
+    system.set_watch(
+        std::env::var("MURAMASA_WATCH")
+            .ok()
+            .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
+    );
 
     starts.push(("eboot".to_string(), loaded.start | 1));
 

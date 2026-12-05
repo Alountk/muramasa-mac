@@ -224,7 +224,11 @@ pub fn bind_variable(
     // Read and validate every record before the first patch.
     let mut todo = Vec::new();
     for i in 0..records {
-        let at = import.fixups + 4 + 8 * i;
+        let at = import
+            .fixups
+            .checked_add(4 + 8 * i)
+            .filter(|a| a.checked_add(8).is_some())
+            .ok_or(Error::Unmapped(import.fixups))?;
         let (word, offset) = (memory.read_u32(at)?, memory.read_u32(at + 4)?);
         let kind = match (word >> 8) & 0xff {
             0x2f => RelocationKind::ThumbMovw,
@@ -240,7 +244,7 @@ pub fn bind_variable(
             _ => address,
         };
         // The checks `patch` makes are made here too, so that nothing is written unless every record applies.
-        let target = base + offset;
+        let target = base.checked_add(offset).ok_or(Error::Unmapped(base))?;
         check_target(memory, kind, target)?;
         todo.push((kind, target, value));
     }
