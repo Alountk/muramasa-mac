@@ -227,7 +227,7 @@ pub fn bind_variable(
         let at = import
             .fixups
             .checked_add(4 + 8 * i)
-            .filter(|a| a.checked_add(8).is_some())
+            .filter(|a| a.checked_add(7).is_some())
             .ok_or(Error::Unmapped(import.fixups))?;
         let (word, offset) = (memory.read_u32(at)?, memory.read_u32(at + 4)?);
         let kind = match (word >> 8) & 0xff {

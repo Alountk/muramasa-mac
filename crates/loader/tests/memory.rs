@@ -262,3 +262,15 @@ fn a_fixup_list_at_the_end_of_the_address_space_is_an_error_not_an_overflow() {
     m.write_u32(0xffff_fffc, (1 << 8) | 0x40).unwrap();
     assert!(bind_variable(&mut m, &variable(0xffff_fffc), 0x8234_5678).is_err());
 }
+
+#[test]
+fn a_fixup_record_may_end_on_the_last_byte_of_the_address_space() {
+    let mut m = Memory::new();
+    m.map(0xffff_f000, 0x1000).unwrap();
+    m.map(0x8100_0000, 0x100).unwrap();
+    // One pair starting at 0xffffffec: the second record occupies 0xfffffff8..=0xffffffff.
+    fixups(&mut m, 0xffff_ffec, &[(0x2f, 0x10), (0x30, 0x14)]);
+    m.write_u16(0x8100_0010, 0xf240).unwrap();
+    m.write_u16(0x8100_0014, 0xf2c0).unwrap();
+    bind_variable(&mut m, &variable(0xffff_ffec), 0x8234_5678).unwrap();
+}
