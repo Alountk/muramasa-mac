@@ -997,7 +997,8 @@ impl Cpu {
             } else {
                 usize::from(l & 0xf) << 1 | m
             };
-            if first + 2 > 64 {
+            // A pair of singles must both be in the 32-single bank; a doubleword may be any of the 32 doubles.
+            if first + 2 > if double { 64 } else { 32 } {
                 return Err(unimplemented);
             }
             if load {
@@ -1389,10 +1390,21 @@ impl Cpu {
             _ => return Err(unimplemented),
         };
         let first = usize::from(h >> 6 & 1) << 4 | usize::from(l >> 12);
-        if rn == 15 || first + regs > 32 || (rm != 15 && rm != 13 && rm == rn) {
+        // The alignment hint: 0 none, otherwise 8, 16 or 32 bytes (what each size of transfer allows differs).
+        let align = match (l >> 4 & 3, regs) {
+            (0, _) => 1,
+            (1, _) => 8,
+            (2, 2 | 4) => 16,
+            (3, 2 | 4) => 32,
+            _ => return Err(unimplemented),
+        };
+        if rn == 15 || first + regs > 32 {
             return Err(unimplemented);
         }
         let base = self.r[rn];
+        if !base.is_multiple_of(align) {
+            return Err(Error::Access { pc, address: base }); // an alignment fault
+        }
         let mut loaded = [0u32; 8];
         for (k, slot) in loaded.iter_mut().take(regs * 2).enumerate() {
             let at = base.wrapping_add(4 * k as u32);
