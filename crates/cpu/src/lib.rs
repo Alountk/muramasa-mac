@@ -29,6 +29,10 @@ pub struct Cpu {
     pub c: bool,
     pub v: bool,
     pub thumb: bool,
+    /// The VFP/NEON register file as 32-bit words: `s[n]` is `Sn`, and `Dn` is `s[2n]` (low) and `s[2n + 1]`.
+    pub s: [u32; 64],
+    /// The floating-point status and control register.
+    pub fpscr: u32,
 }
 
 /// `x + y + carry_in` with the carry and signed-overflow outputs (the manual's `AddWithCarry`).
@@ -110,6 +114,8 @@ impl Cpu {
             c: false,
             v: false,
             thumb: true,
+            s: [0; 64],
+            fpscr: 0,
         }
     }
 
@@ -457,6 +463,9 @@ impl Cpu {
         if h & 0xfe00 == 0xe800 {
             return self.transfer32(memory, h, l);
         }
+        if (h & 0xfe00 == 0xec00 || h & 0xff00 == 0xee00) && l & 0x0e00 == 0x0a00 {
+            return self.vfp_transfer(memory, h, l);
+        }
         let (h32, l32) = (u32::from(h), u32::from(l));
         let next = pc.wrapping_add(4);
         let op1 = h >> 11 & 3;
@@ -709,6 +718,126 @@ impl Cpu {
             return Ok(next.wrapping_add(entry * 2));
         }
         Err(unimplemented)
+    }
+
+    /// VFP register transfers: `vmov` between a core register and a single, `vmrs`/`vmsr` of FPSCR, `vldr`/`vstr`
+    /// and `vldm`/`vstm` (`vpush`/`vpop` when the base is sp), single and double. Arithmetic is not implemented yet.
+    /// Returns the next pc.
+    fn vfp_transfer(&mut self, memory: &mut Memory, h: u16, l: u16) -> Result<u32, Error> {
+        let pc = self.r[15];
+        let unimplemented = Error::Unimplemented { pc, opcode: h };
+        let access = |address: u32| move |_| Error::Access { pc, address };
+        let next = pc.wrapping_add(4);
+        let (rn, load) = (usize::from(h & 0xf), h >> 4 & 1 != 0);
+        let double = l >> 8 & 1 != 0;
+        let (d, vd) = (usize::from(h >> 6 & 1), usize::from(l >> 12));
+        // The first register: Sd = Vd:D for singles, Dd = D:Vd (as a word index, 2 * Dd) for doubles.
+        let first = if double {
+            (d << 4 | vd) * 2
+        } else {
+            vd << 1 | d
+        };
+        if h & 0xff00 == 0xee00 {
+            let rt = usize::from(l >> 12);
+            if l & 0x0f7f == 0x0a10 && h & 0xffe0 == 0xee00 {
+                // vmov Sn, Rt / vmov Rt, Sn
+                let sn = usize::from(h & 0xf) << 1 | usize::from(l >> 7 & 1);
+                if matches!(rt, 13 | 15) {
+                    return Err(unimplemented);
+                }
+                if h >> 4 & 1 != 0 {
+                    self.r[rt] = self.s[sn];
+                } else {
+                    self.s[sn] = self.r[rt];
+                }
+                return Ok(next);
+            }
+            if l & 0x0fff == 0x0a10 && h & 0xffef == 0xeee1 && rn == 1 {
+                // vmsr fpscr, Rt / vmrs Rt, fpscr (rt = 15: the flags go to APSR)
+                if h >> 4 & 1 == 0 {
+                    if matches!(rt, 13 | 15) {
+                        return Err(unimplemented);
+                    }
+                    self.fpscr = self.r[rt];
+                } else if rt == 15 {
+                    let f = self.fpscr;
+                    (self.n, self.z, self.c, self.v) = (
+                        f >> 31 & 1 != 0,
+                        f >> 30 & 1 != 0,
+                        f >> 29 & 1 != 0,
+                        f >> 28 & 1 != 0,
+                    );
+                } else if rt != 13 {
+                    self.r[rt] = self.fpscr;
+                } else {
+                    return Err(unimplemented);
+                }
+                return Ok(next);
+            }
+            return Err(unimplemented);
+        }
+        let (p, u, w) = (h >> 8 & 1 != 0, h >> 7 & 1 != 0, h >> 5 & 1 != 0);
+        let imm = u32::from(l & 0xff);
+        let base = if rn == 15 { next & !3 } else { self.r[rn] };
+        let words = if double { 2 } else { 1 };
+        // Sixteen singles are addressable, thirty-two with D32 doubles: at most 32 or 64 words.
+        let limit = if double { 64 } else { 32 };
+        if p && !w {
+            // vldr / vstr
+            if first + words > limit || (!load && rn == 15) {
+                return Err(unimplemented);
+            }
+            let address = if u {
+                base.wrapping_add(imm * 4)
+            } else {
+                base.wrapping_sub(imm * 4)
+            };
+            let mut loaded = [0u32; 2];
+            for (k, slot) in loaded.iter_mut().take(words).enumerate() {
+                let at = address.wrapping_add(4 * k as u32);
+                if load {
+                    *slot = memory.read_u32(at).map_err(access(at))?;
+                } else {
+                    memory
+                        .write_u32(at, self.s[first + k])
+                        .map_err(access(at))?;
+                }
+            }
+            if load {
+                self.s[first..first + words].copy_from_slice(&loaded[..words]);
+            }
+            return Ok(next);
+        }
+        // vldm / vstm: increment after (p = 0, u = 1) or decrement before (p = 1, u = 0, write-back).
+        if p == u || (p && !w) || rn == 15 {
+            return Err(unimplemented);
+        }
+        let count = imm as usize;
+        if count == 0
+            || (double && (!count.is_multiple_of(2) || count > 32))
+            || first + count > limit
+        {
+            return Err(unimplemented);
+        }
+        let start = if u { base } else { base.wrapping_sub(4 * imm) };
+        let mut loaded = [0u32; 64];
+        for (k, slot) in loaded.iter_mut().take(count).enumerate() {
+            let at = start.wrapping_add(4 * k as u32);
+            if load {
+                *slot = memory.read_u32(at).map_err(access(at))?;
+            } else {
+                memory
+                    .write_u32(at, self.s[first + k])
+                    .map_err(access(at))?;
+            }
+        }
+        if load {
+            self.s[first..first + count].copy_from_slice(&loaded[..count]);
+        }
+        if w {
+            self.r[rn] = if u { base.wrapping_add(4 * imm) } else { start };
+        }
+        Ok(next)
     }
 
     /// Single loads and stores with a 32-bit encoding (`ldr`/`str`, `ldrh`/`strh`, `ldrb`/`strb`, `ldrsh`, `ldrsb`)
