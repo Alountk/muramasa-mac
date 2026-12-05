@@ -9,6 +9,7 @@
 //! Threads are cooperative and deterministic (see the `sched` module): blocking calls park the calling thread and
 //! the scheduler runs another.
 
+mod io;
 mod sched;
 mod sync;
 
@@ -19,6 +20,7 @@ use sched::{State, Thread, Wait, MAIN_PRIORITY};
 use std::collections::HashMap;
 use sync::{EventFlag, LwCond, MutexKind, MutexState};
 
+pub use io::Vfs;
 pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STEPS_PER_US, VBLANK_US};
 
 pub const SCE_KERNEL_ALLOC_MEM_BLOCK: u32 = 0xb9d5_ebde;
@@ -70,6 +72,12 @@ pub const SCE_KERNEL_GET_SYSTEM_TIME_WIDE: u32 = 0xf4ee_4fa9;
 pub const SCE_DISPLAY_WAIT_VBLANK_START: u32 = 0x5795_e898;
 pub const SCE_DISPLAY_WAIT_VBLANK_START_CB: u32 = 0x78b4_1b92;
 pub const SCE_CLIB_MEMSET: u32 = 0x6329_80d7;
+pub const SCE_IO_OPEN: u32 = 0x6c60_ac61;
+pub const SCE_IO_CLOSE: u32 = 0xc70b_8886;
+pub const SCE_IO_READ: u32 = 0xfdb3_2293;
+pub const SCE_IO_PREAD: u32 = 0x5231_5ad7;
+pub const SCE_IO_LSEEK: u32 = 0x99ba_173e;
+pub const SCE_IO_GETSTAT: u32 = 0xbca5_b623;
 
 /// The id the main thread (the one the caller's CPU starts as) has.
 const MAIN_THREAD_ID: u32 = 0x4001_0001;
@@ -128,6 +136,9 @@ pub struct Block {
 pub struct Kernel {
     /// Functions exported by loaded modules, by NID: an import with one of these NIDs runs the module's code.
     exports: HashMap<u32, u32>,
+    /// The host directories behind the guest's devices, and the files opened through them.
+    pub vfs: io::Vfs,
+    files: io::Files,
     /// Address of the executable's process parameter block (`sceKernelGetProcessParam`), once it is loaded.
     process_param: Option<u32>,
     /// Thread-local storage area per thread and `sceKernelGetTLSAddr` key.
@@ -170,6 +181,8 @@ impl Kernel {
         );
         Kernel {
             exports: HashMap::new(),
+            vfs: io::Vfs::default(),
+            files: io::Files::default(),
             process_param: None,
             tls: HashMap::new(),
             lw_mutexes: HashMap::new(),
@@ -280,6 +293,21 @@ impl Kernel {
             // `void *sceKernelGetTLSAddr(int key)`: a zeroed area per thread and key.
             SCE_KERNEL_GET_TLS_ADDR => Res::Ret(self.tls_addr(nid, a0, memory)?),
             SCE_KERNEL_GET_THREAD_ID => Res::Ret(self.cur_uid()),
+            SCE_IO_OPEN => self.io_open(a0, a1, memory)?,
+            SCE_IO_CLOSE => self.io_close(a0),
+            SCE_IO_READ => self.io_read(a0, a1, a2, None, memory)?,
+            // The 64-bit offset does not fit the remaining register, so it is on the stack.
+            SCE_IO_PREAD => {
+                let offset = u64::from(a4()?)
+                    | u64::from(memory.read_u32(cpu.r[13] + 4).map_err(Error::Memory)?) << 32;
+                self.io_read(a0, a1, a2, Some(offset), memory)?
+            }
+            // The offset takes the aligned pair r2:r3; `whence` is the first word on the stack.
+            SCE_IO_LSEEK => {
+                let offset = (u64::from(a3) << 32 | u64::from(a2)) as i64;
+                self.io_lseek(a0, offset, a4()?)
+            }
+            SCE_IO_GETSTAT => self.io_getstat(a0, a1, memory)?,
             // `int sceKernelCreateLwMutex(work, name, attr, initCount, opt)`: the work area is ours to ignore.
             SCE_KERNEL_CREATE_LW_MUTEX => self.mutex_create(MutexKind::Lw, a0, a3),
             SCE_KERNEL_DELETE_LW_MUTEX => self.mutex_delete(MutexKind::Lw, a0),
