@@ -459,10 +459,28 @@ impl Cpu {
         }
         let (rn, rd) = ((h32 & 0xf) as usize, (l32 >> 8 & 0xf) as usize);
         let set_flags = h >> 4 & 1 != 0;
-        if op1 == 2 && l >> 15 == 0 && h >> 9 & 1 == 0 {
-            // Data processing, modified immediate.
-            let imm12 = (h32 >> 10 & 1) << 11 | (l32 >> 12 & 7) << 8 | (l32 & 0xff);
-            let (imm, carry) = expand_immediate(imm12, self.c);
+        let shifted = h & 0xfe00 == 0xea00 && l >> 15 == 0;
+        if shifted || (op1 == 2 && l >> 15 == 0 && h >> 9 & 1 == 0) {
+            // Data processing, shifted register or modified immediate: both share the operation table.
+            let (imm, carry) = if shifted {
+                let rm = (l32 & 0xf) as usize;
+                if rm == 13 || rm == 15 {
+                    return Err(unimplemented);
+                }
+                let amount = (l32 >> 12 & 7) << 2 | (l32 >> 6 & 3);
+                let kind = l >> 4 & 3;
+                let value = self.r[rm];
+                match (kind, amount) {
+                    // ror #0 is rrx: rotate right through the carry flag.
+                    (3, 0) => (value >> 1 | u32::from(self.c) << 31, value & 1 != 0),
+                    // lsr/asr #0 encode a shift by 32.
+                    (1 | 2, 0) => shift(kind, value, 32, self.c),
+                    _ => shift(kind, value, amount, self.c),
+                }
+            } else {
+                let imm12 = (h32 >> 10 & 1) << 11 | (l32 >> 12 & 7) << 8 | (l32 & 0xff);
+                expand_immediate(imm12, self.c)
+            };
             let a = if rn == 15 { 0 } else { self.r[rn] };
             let op = h >> 5 & 0xf;
             // Operations whose destination is the PC with S set are the flag-only forms (tst, teq, cmn, cmp).
