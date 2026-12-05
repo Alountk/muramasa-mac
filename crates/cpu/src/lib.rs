@@ -583,6 +583,9 @@ impl Cpu {
         if size == 3 || (signed && (!load || size == 2)) {
             return Err(unimplemented);
         }
+        if rt == 15 && (!load || size != 2) {
+            return Err(unimplemented); // a preload hint (or an unpredictable store), decided before any access
+        }
         let l32 = u32::from(l);
         let base = if rn == 15 {
             pc.wrapping_add(4) & !3
@@ -638,17 +641,11 @@ impl Cpu {
                 self.r[rn] = b;
             }
             if rt == 15 {
-                if size != 2 {
-                    return Err(unimplemented); // a preload hint, not a load
-                }
                 self.thumb = value & 1 != 0;
                 return Ok(value & !1);
             }
             self.r[rt] = value;
         } else {
-            if rt == 15 {
-                return Err(unimplemented);
-            }
             let value = self.r[rt];
             match size {
                 0 => memory.write_u8(address, value as u8),

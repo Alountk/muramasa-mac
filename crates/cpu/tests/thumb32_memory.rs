@@ -263,3 +263,14 @@ fn unprivileged_and_hint_forms_stop_instead_of_guessing() {
     assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
     assert_eq!(m.cpu.r[15], BASE);
 }
+
+#[test]
+fn a_preload_hint_is_refused_before_memory_is_touched() {
+    // Byte load into pc (the `pld` shape) with an unmapped base: Unimplemented, not an access fault.
+    let mut m = machine(imm12(LDRB, 1, 15, 0), BASE);
+    m.cpu.r[1] = 0x4000_0000;
+    assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
+    let mut m = machine(imm12(STR, 1, 15, 0), BASE);
+    m.cpu.r[1] = 0x4000_0000;
+    assert!(matches!(m.step(), Err(Error::Unimplemented { .. })));
+}
