@@ -531,3 +531,23 @@ fn a_start_function_that_exits_and_deletes_itself_still_returns_its_status() {
         .unwrap();
     assert_eq!(status, 9);
 }
+
+#[test]
+fn reaping_one_thread_keeps_the_retained_status_of_another() {
+    let mut h = Harness::new();
+    h.write_code(CODE, &[0x2003, 0x4b01, 0x4798, 0, 0, 0]);
+    h.system
+        .memory
+        .write_u32(CODE + 8, stub(SCE_KERNEL_EXIT_DELETE_THREAD))
+        .unwrap();
+    let t = h.spawn(CODE, 0xb0, &[]);
+    assert!(h
+        .try_invoke(SCE_KERNEL_WAIT_THREAD_END, [t, 0xdead_0000, 0, 0])
+        .is_err());
+    h.write_code(CODE + 0x40, &[0x2009, 0x4770]);
+    h.system
+        .run_thread(&mut h.cpu, (CODE + 0x40) | 1, &[], 1000, |_, _| {})
+        .unwrap();
+    h.cpu.r[15] = CODE;
+    assert_eq!(h.join(t), 3);
+}

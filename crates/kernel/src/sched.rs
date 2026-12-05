@@ -74,7 +74,7 @@ pub(crate) struct Thread {
     pub timed_out: bool,
     pub cond: Option<CondWait>,
     /// Set when the thread this one waited for ended (or was ended and deleted): the status to hand back.
-    pub joined: Option<(u32, i32)>,
+    pub joined: Vec<(u32, i32)>,
     /// `sceKernelExitDeleteThread`: the record goes as soon as the thread has ended and been switched away from.
     pub delete_on_exit: bool,
 }
@@ -94,7 +94,7 @@ impl Thread {
             deadline: None,
             timed_out: false,
             cond: None,
-            joined: None,
+            joined: Vec::new(),
             delete_on_exit: false,
         }
     }
@@ -242,7 +242,7 @@ impl Kernel {
         // Joiners get the status handed to them, so it survives the record being deleted.
         for t in &mut self.threads {
             if t.state == State::Waiting(Wait::ThreadEnd(uid)) {
-                t.joined = Some((uid, status));
+                t.joined.push((uid, status));
             }
         }
         self.wake_all(Wait::ThreadEnd(uid));
@@ -366,11 +366,13 @@ impl Kernel {
         timeout: Option<u64>,
         memory: &mut Memory,
     ) -> Result<Res, Error> {
-        if let Some(status) = self
+        let delivered = self
             .cur()
             .joined
-            .and_then(|(who, s)| (who == uid).then_some(s))
-        {
+            .iter()
+            .find(|&&(who, _)| who == uid)
+            .map(|&(_, s)| s);
+        if let Some(status) = delivered {
             // The thread ended while this one waited (and may be gone already): this is the result. It is kept
             // until the output is written, so a bad pointer can be retried.
             if stat != 0 {
@@ -378,7 +380,7 @@ impl Kernel {
                     .write_u32(stat, status as u32)
                     .map_err(Error::Memory)?;
             }
-            self.cur().joined = None;
+            self.cur().joined.retain(|&(who, _)| who != uid);
             return Ok(Res::Ret(0));
         }
         if self.take_timeout() {
@@ -496,11 +498,11 @@ impl Kernel {
     /// Removes an ended thread and returns its exit status.
     pub fn reap_thread(&mut self, uid: u32) -> i32 {
         // An exit-and-delete child is gone already: its status was handed to this waiter when it ended.
-        let delivered = self
-            .cur()
-            .joined
-            .take()
-            .and_then(|(who, status)| (who == uid).then_some(status));
+        let joined = &mut self.cur().joined;
+        let delivered = joined
+            .iter()
+            .position(|&(who, _)| who == uid)
+            .map(|i| joined.remove(i).1);
         match self.thread_index(uid) {
             Some(i) => {
                 let status = self.threads[i].exit_status;
