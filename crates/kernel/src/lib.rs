@@ -15,6 +15,7 @@ mod ngs;
 mod sched;
 mod sync;
 mod system;
+mod texture;
 
 use cpu::Cpu;
 use loader::{Import, Loaded, Memory};
@@ -28,6 +29,7 @@ pub use io::Vfs;
 pub use ngs::*;
 pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STARVATION_SLICES, STEPS_PER_US, VBLANK_US};
 pub use system::*;
+pub use texture::*;
 
 pub const SCE_KERNEL_ALLOC_MEM_BLOCK: u32 = 0xb9d5_ebde;
 pub const SCE_KERNEL_GET_MEM_BLOCK_BASE: u32 = 0xb8ef_5818;
@@ -384,11 +386,14 @@ impl Kernel {
             }
             _ => match self.gxm_call(nid, [a0, a1, a2, a3], cpu.r[13], memory)? {
                 Some(res) => res,
-                None => match self.ngs_call(nid, [a0, a1, a2, a3], memory)? {
+                None => match texture::texture_call(nid, [a0, a1, a2, a3], cpu.r[13], memory)? {
                     Some(res) => res,
-                    None => match self.system_call(nid, [a0, a1], memory)? {
+                    None => match self.ngs_call(nid, [a0, a1, a2, a3], memory)? {
                         Some(res) => res,
-                        None => return Err(Error::Unhandled { nid }),
+                        None => match self.system_call(nid, [a0, a1], memory)? {
+                            Some(res) => res,
+                            None => return Err(Error::Unhandled { nid }),
+                        },
                     },
                 },
             },
