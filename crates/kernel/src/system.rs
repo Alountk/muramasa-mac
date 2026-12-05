@@ -28,6 +28,25 @@ pub const SCE_COREDUMP_REGISTER_COREDUMP_HANDLER: u32 = 0x031d_c61e;
 pub const SCE_RTC_GET_CURRENT_TICK: u32 = 0x23f7_9274;
 pub const SCE_SYSMODULE_IS_LOADED: u32 = 0x5309_9b7a;
 pub const SCE_APP_UTIL_DRM_OPEN: u32 = 0x2db7_be3b;
+pub const SCE_KERNEL_POWER_TICK: u32 = 0x2252_890c;
+pub const SCE_TOUCH_SET_SAMPLING_STATE: u32 = 0x1b9c_5d14;
+pub const SCE_TOUCH_ENABLE_TOUCH_FORCE: u32 = 0xb183_70c2;
+pub const SCE_TOUCH_GET_PANEL_INFO: u32 = 0x10a2_ca25;
+pub const SCE_RTC_GET_CURRENT_CLOCK_LOCAL_TIME: u32 = 0x0572_eddc;
+pub const SCE_NP_TROPHY_CREATE_HANDLE: u32 = 0x4ebc_6977;
+pub const SCE_NP_TROPHY_DESTROY_HANDLE: u32 = 0xff14_2071;
+pub const SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE: u32 = 0xc8d2_a4de;
+pub const SCE_APP_UTIL_SAVE_DATA_SLOT_GET_PARAM: u32 = 0x93f0_d89f;
+/// `SCE_APPUTIL_ERROR_SAVEDATA_SLOT_NOT_FOUND`.
+pub const ERR_SAVE_SLOT_NOT_FOUND: u32 = 0x8010_0641;
+/// The only trophy handle: there is one context, one handle.
+const TROPHY_HANDLE: u32 = 1;
+pub const SCE_NP_TROPHY_SETUP_DIALOG_INIT: u32 = 0x9e2c_02c9;
+pub const SCE_NP_TROPHY_SETUP_DIALOG_GET_STATUS: u32 = 0xc3a5_9547;
+pub const SCE_NP_TROPHY_SETUP_DIALOG_GET_RESULT: u32 = 0xe370_69d5;
+pub const SCE_NP_TROPHY_SETUP_DIALOG_TERM: u32 = 0xa810_82dd;
+pub const SCE_NP_TROPHY_SETUP_DIALOG_ABORT: u32 = 0xdc34_6979;
+pub const SCE_COMMON_DIALOG_UPDATE: u32 = 0x9053_0f2f;
 pub const SCE_APP_MGR_GET_APP_STATE: u32 = 0x5e86_319a;
 /// Largest `SceAppMgrAppState` a caller may name (the public structure is 0x80 bytes).
 const APP_STATE_MAX: u32 = 0x1000;
@@ -52,7 +71,7 @@ impl Kernel {
     pub(crate) fn system_call(
         &mut self,
         nid: u32,
-        [a0, a1]: [u32; 2],
+        [a0, a1, _, a3]: [u32; 4],
         memory: &mut Memory,
     ) -> Result<Option<Res>, Error> {
         let write = |memory: &mut Memory, at: u32, value: u32| {
@@ -91,6 +110,59 @@ impl Kernel {
                     .map_err(Error::Memory)?;
                 Res::Ret(0)
             }
+            SCE_KERNEL_POWER_TICK
+            | SCE_TOUCH_SET_SAMPLING_STATE
+            | SCE_TOUCH_ENABLE_TOUCH_FORCE
+            | SCE_NP_TROPHY_DESTROY_HANDLE => Res::Ret(0),
+            // `sceTouchGetPanelInfo(port, SceTouchPanelInfo *info)`: the active area and display area of the front
+            // (port 0) or rear (port 1) panel, then the force range.
+            SCE_TOUCH_GET_PANEL_INFO if a0 <= 1 => {
+                let max_y: i16 = if a0 == 0 { 1087 } else { 889 };
+                let mut info = [0u8; 48];
+                for (i, v) in [0i16, 0, 1919, max_y, 0, 0, 1919, max_y].iter().enumerate() {
+                    info[2 * i..2 * i + 2].copy_from_slice(&v.to_le_bytes());
+                }
+                (info[16], info[17]) = (1, 128);
+                memory.write(a1, &info).map_err(Error::Memory)?;
+                Res::Ret(0)
+            }
+            // `sceRtcGetCurrentClockLocalTime(SceDateTime *time)`: the console's fixed start date plus virtual time.
+            SCE_RTC_GET_CURRENT_CLOCK_LOCAL_TIME => {
+                let us = RTC_START_TICK + self.now_us();
+                memory.write(a0, &date_time_at(us)).map_err(Error::Memory)?;
+                Res::Ret(0)
+            }
+            // `sceNpTrophyCreateHandle(SceNpTrophyHandle *handle)`.
+            SCE_NP_TROPHY_CREATE_HANDLE => {
+                write(memory, a0, TROPHY_HANDLE)?;
+                Res::Ret(0)
+            }
+            // `sceNpTrophyGetTrophyUnlockState(context, handle, flags, uint32_t *count)`: nothing is unlocked.
+            SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE => {
+                write(memory, a3, 0)?;
+                Res::Ret(0)
+            }
+            // `sceAppUtilSaveDataSlotGetParam(slotId, param, mountPoint)`: there is no save data yet.
+            SCE_APP_UTIL_SAVE_DATA_SLOT_GET_PARAM => Res::Ret(ERR_SAVE_SLOT_NOT_FOUND),
+            // The trophy set-up dialog opens and is finished at once: the console shows nothing to a game that has
+            // no trophies to install. `SceCommonDialogStatus`: 0 none, 2 finished.
+            SCE_NP_TROPHY_SETUP_DIALOG_INIT => {
+                self.trophy_dialog = true;
+                Res::Ret(0)
+            }
+            SCE_NP_TROPHY_SETUP_DIALOG_GET_STATUS => {
+                Res::Ret(if self.trophy_dialog { 2 } else { 0 })
+            }
+            // `sceNpTrophySetupDialogGetResult(result)`: only the first word of the result, the common dialog result
+            // `SCE_COMMON_DIALOG_RESULT_OK` (0), is written; the rest of the structure is not described publicly.
+            SCE_NP_TROPHY_SETUP_DIALOG_GET_RESULT if self.trophy_dialog => {
+                write(memory, a0, 0)?;
+                Res::Ret(0)
+            }
+            SCE_NP_TROPHY_SETUP_DIALOG_TERM | SCE_NP_TROPHY_SETUP_DIALOG_ABORT => {
+                self.trophy_dialog = false;
+                Res::Ret(0)
+            }
             // `sceRtcGetCurrentTick(SceRtcTick *tick)`.
             SCE_RTC_GET_CURRENT_TICK => {
                 let tick = RTC_START_TICK + self.now_us();
@@ -112,10 +184,44 @@ impl Kernel {
             | SCE_NP_TROPHY_INIT
             | SCE_APP_UTIL_INIT
             | SCE_COMMON_DIALOG_SET_CONFIG_PARAM
+            | SCE_COMMON_DIALOG_UPDATE
             | SCE_SYSMODULE_IS_LOADED
             | SCE_APP_UTIL_DRM_OPEN
             | SCE_COREDUMP_REGISTER_COREDUMP_HANDLER => Res::Ret(0),
             _ => return Ok(None),
         }))
     }
+}
+
+/// `SceDateTime` for a count of microseconds since 0001-01-01 (proleptic Gregorian calendar): six 16-bit fields,
+/// 2 bytes of padding are not part of it, then the microseconds as a 32-bit word.
+fn date_time_at(ticks: u64) -> [u8; 16] {
+    let seconds = ticks / 1_000_000;
+    let days = seconds / 86_400;
+    // Days since 0001-01-01 to a civil date: shift to days since 0000-03-01 and use 400-year eras.
+    let z = days + 306;
+    let era = z / 146_097;
+    let day_of_era = z % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let m = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * m + 2) / 5 + 1;
+    let (month, year) = if m < 10 { (m + 3, 0) } else { (m - 9, 1) };
+    let year = year_of_era + era * 400 + year;
+    let in_day = seconds % 86_400;
+    let fields = [
+        year,
+        month,
+        day,
+        in_day / 3600,
+        in_day % 3600 / 60,
+        in_day % 60,
+    ];
+    let mut out = [0u8; 16];
+    for (i, v) in fields.iter().enumerate() {
+        out[2 * i..2 * i + 2].copy_from_slice(&(*v as u16).to_le_bytes());
+    }
+    out[12..16].copy_from_slice(&((ticks % 1_000_000) as u32).to_le_bytes());
+    out
 }

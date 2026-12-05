@@ -1,0 +1,323 @@
+//! The drawing state of a context and the draw calls: what is recorded, what is refused, and what a draw keeps.
+use cpu::Cpu;
+use kernel::*;
+use loader::Memory;
+
+const STACK: u32 = 0x7000_0000;
+const SP: u32 = STACK + 0x800;
+const P: u32 = STACK + 0x100;
+const OUT: u32 = STACK + 0x400;
+const DATA: u32 = STACK + 0x1000;
+
+struct Rig {
+    kernel: Kernel,
+    memory: Memory,
+    context: u32,
+}
+
+impl Rig {
+    /// GXM initialised, a context, and a scene open on it.
+    fn new() -> Rig {
+        let mut memory = Memory::new();
+        memory.map(STACK, 0x2000).unwrap();
+        let mut r = Rig {
+            kernel: Kernel::new(),
+            memory,
+            context: 0,
+        };
+        for (i, w) in [0, 2, 0x8100_0001, 0x10, 0x4_0000].iter().enumerate() {
+            r.memory.write_u32(P + 4 * i as u32, *w).unwrap();
+        }
+        assert_eq!(r.call(SCE_GXM_INITIALIZE, [P, 0, 0, 0], &[], &[]), 0);
+        r.memory.write(P, &[0; 0x2c]).unwrap();
+        assert_eq!(r.call(SCE_GXM_CREATE_CONTEXT, [P, OUT, 0, 0], &[], &[]), 0);
+        r.context = r.memory.read_u32(OUT).unwrap();
+        r.memory.write_u32(P, 0).unwrap();
+        r.memory.write_u16(P + 4, 960).unwrap();
+        r.memory.write_u16(P + 6, 544).unwrap();
+        assert_eq!(
+            r.call(SCE_GXM_CREATE_RENDER_TARGET, [P, OUT, 0, 0], &[], &[]),
+            0
+        );
+        let target = r.memory.read_u32(OUT).unwrap();
+        let context = r.context;
+        assert_eq!(
+            r.call(
+                SCE_GXM_BEGIN_SCENE,
+                [context, 0, target, 0],
+                &[0, 0, STACK + 0x600, STACK + 0x700],
+                &[]
+            ),
+            0
+        );
+        r
+    }
+
+    /// Calls with integer arguments in `regs` and on the stack, and floating-point ones in `s0..`.
+    fn call(&mut self, nid: u32, regs: [u32; 4], stack: &[u32], floats: &[f32]) -> u32 {
+        for (i, w) in stack.iter().enumerate() {
+            self.memory.write_u32(SP + 4 * i as u32, *w).unwrap();
+        }
+        let mut cpu = Cpu::new(0);
+        cpu.r[..4].copy_from_slice(&regs);
+        cpu.r[13] = SP;
+        cpu.r[14] = 0x8100_0101;
+        for (i, f) in floats.iter().enumerate() {
+            cpu.s[i] = f.to_bits();
+        }
+        self.kernel.call(nid, &mut cpu, &mut self.memory).unwrap();
+        cpu.r[0]
+    }
+
+    fn state(&self) -> ContextState {
+        self.kernel
+            .draws()
+            .context(self.context)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn draw(&mut self, count: u32) -> u32 {
+        let c = self.context;
+        self.call(SCE_GXM_DRAW, [c, 4, 0, 0x8200_0000], &[count], &[])
+    }
+}
+
+#[test]
+fn the_viewport_comes_from_the_float_registers() {
+    let mut r = Rig::new();
+    let c = r.context;
+    // The game's own call: offset and scale of a 960 x 544 screen, with the z range unused.
+    r.call(
+        SCE_GXM_SET_VIEWPORT,
+        [c, 0, 0, 0],
+        &[],
+        &[480.0, 480.0, 272.0, -272.0, 0.0, 1.0],
+    );
+    r.call(SCE_GXM_SET_VIEWPORT_ENABLE, [c, 0x10000, 0, 0], &[], &[]);
+    let s = r.state();
+    assert_eq!(s.viewport, Some([480.0, 480.0, 272.0, -272.0, 0.0, 1.0]));
+    assert_eq!(s.viewport_mode, 0x10000);
+}
+
+#[test]
+fn programs_streams_stencil_and_polygon_mode_are_kept_per_context() {
+    let mut r = Rig::new();
+    let c = r.context;
+    r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, 0x6020_0040, 0, 0], &[], &[]);
+    r.call(
+        SCE_GXM_SET_FRAGMENT_PROGRAM,
+        [c, 0x6020_0080, 0, 0],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 1, 0x8300_0000, 0], &[], &[]),
+        0
+    );
+    r.call(SCE_GXM_SET_FRONT_STENCIL_REF, [c, 7, 0, 0], &[], &[]);
+    r.call(
+        SCE_GXM_SET_FRONT_STENCIL_FUNC,
+        [c, 5, 1, 2],
+        &[3, 0xf0, 0x0f],
+        &[],
+    );
+    r.call(SCE_GXM_SET_FRONT_POLYGON_MODE, [c, 0x8000, 0, 0], &[], &[]);
+    r.call(SCE_GXM_SET_BACK_POLYGON_MODE, [c, 0x28000, 0, 0], &[], &[]);
+    r.call(SCE_GXM_SET_CULL_MODE, [c, 2, 0, 0], &[], &[]);
+    r.call(SCE_GXM_SET_FRONT_DEPTH_FUNC, [c, 6, 0, 0], &[], &[]);
+    r.call(SCE_GXM_SET_FRONT_DEPTH_WRITE_ENABLE, [c, 1, 0, 0], &[], &[]);
+    let s = r.state();
+    assert_eq!(
+        (s.cull_mode, s.front_depth_func, s.front_depth_write),
+        (2, 6, 1)
+    );
+    assert_eq!(
+        (s.vertex_program, s.fragment_program),
+        (0x6020_0040, 0x6020_0080)
+    );
+    assert_eq!(s.streams[1], 0x8300_0000);
+    assert_eq!(
+        s.front_stencil,
+        Stencil {
+            func: 5,
+            stencil_fail: 1,
+            depth_fail: 2,
+            depth_pass: 3,
+            compare_mask: 0xf0,
+            write_mask: 0x0f,
+            reference: 7
+        }
+    );
+    assert_eq!(
+        (s.front_polygon_mode, s.back_polygon_mode),
+        (0x8000, 0x28000)
+    );
+    // A stream index past the eighth is refused and changes nothing.
+    assert_eq!(
+        r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 8, 0x1, 0], &[], &[]),
+        0x805b_0003
+    );
+    assert_eq!(r.state(), s);
+}
+
+#[test]
+fn a_draw_keeps_the_state_it_ran_with_and_needs_both_programs_and_a_scene() {
+    let mut r = Rig::new();
+    let c = r.context;
+    assert_eq!(r.draw(6), 0x805b_0003, "no programs yet");
+    r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, 0x6020_0040, 0, 0], &[], &[]);
+    r.call(
+        SCE_GXM_SET_FRAGMENT_PROGRAM,
+        [c, 0x6020_0080, 0, 0],
+        &[],
+        &[],
+    );
+    r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 0, 0x8300_0000, 0], &[], &[]);
+    assert_eq!(r.draw(6), 0);
+    // Changing the state afterwards does not change the draw already made.
+    r.call(
+        SCE_GXM_SET_FRAGMENT_PROGRAM,
+        [c, 0x6020_00c0, 0, 0],
+        &[],
+        &[],
+    );
+    assert_eq!(r.draw(3), 0);
+    let draws = r.kernel.draws().current.clone();
+    assert_eq!(draws.len(), 2);
+    assert_eq!(
+        (
+            draws[0].index_count,
+            draws[0].primitive,
+            draws[0].index_data
+        ),
+        (6, 4, 0x8200_0000)
+    );
+    assert_eq!(draws[0].state.fragment_program, 0x6020_0080);
+    assert_eq!(draws[1].state.fragment_program, 0x6020_00c0);
+    assert_eq!(draws[0].state.streams[0], 0x8300_0000);
+    // Ending the scene moves its draws to the last scene; outside a scene a draw is refused.
+    assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
+    assert_eq!(r.kernel.draws().last_scene.len(), 2);
+    assert!(r.kernel.draws().current.is_empty());
+    assert_eq!(r.draw(3), ERR_NOT_WITHIN_SCENE);
+    assert_eq!(r.kernel.draws().total, 2);
+}
+
+#[test]
+fn the_default_uniform_buffer_is_mapped_once_and_takes_float_data() {
+    let mut r = Rig::new();
+    let c = r.context;
+    assert_eq!(
+        r.call(
+            SCE_GXM_RESERVE_FRAGMENT_DEFAULT_UNIFORM_BUFFER,
+            [c, OUT, 0, 0],
+            &[],
+            &[]
+        ),
+        0
+    );
+    let buffer = r.memory.read_u32(OUT).unwrap();
+    assert!(
+        r.memory.write_u32(buffer, 1).is_ok(),
+        "the buffer is real guest memory"
+    );
+    assert_eq!(r.state().fragment_uniform_buffer, buffer);
+    // The vertex stage has a buffer of its own, in the same region.
+    assert_eq!(
+        r.call(
+            SCE_GXM_RESERVE_VERTEX_DEFAULT_UNIFORM_BUFFER,
+            [c, OUT + 8, 0, 0],
+            &[],
+            &[]
+        ),
+        0
+    );
+    let vertex = r.memory.read_u32(OUT + 8).unwrap();
+    assert_ne!(vertex, buffer);
+    assert!(r.memory.write_u32(vertex, 1).is_ok());
+    assert_eq!(r.state().vertex_uniform_buffer, vertex);
+    // The same buffer comes back, without mapping the region a second time.
+    assert_eq!(
+        r.call(
+            SCE_GXM_RESERVE_FRAGMENT_DEFAULT_UNIFORM_BUFFER,
+            [c, OUT + 4, 0, 0],
+            &[],
+            &[]
+        ),
+        0
+    );
+    assert_eq!(r.memory.read_u32(OUT + 4).unwrap(), buffer);
+    // A parameter entry whose resource index (fourth word) is 2, written with an offset of 1: word 3.
+    r.memory.write_u32(DATA + 12, 2).unwrap();
+    let floats = [1.5f32, -2.0, 4.25];
+    for (i, f) in floats.iter().enumerate() {
+        r.memory
+            .write_u32(DATA + 0x100 + 4 * i as u32, f.to_bits())
+            .unwrap();
+    }
+    assert_eq!(
+        r.call(
+            SCE_GXM_SET_UNIFORM_DATA_F,
+            [buffer, DATA, 1, 3],
+            &[DATA + 0x100],
+            &[]
+        ),
+        0
+    );
+    let got: Vec<u32> = (0..3)
+        .map(|i| r.memory.read_u32(buffer + 12 + 4 * i).unwrap())
+        .collect();
+    assert_eq!(got, floats.map(f32::to_bits));
+    // No floats, or too many, is refused and writes nothing.
+    assert_eq!(
+        r.call(
+            SCE_GXM_SET_UNIFORM_DATA_F,
+            [buffer, DATA, 0, 0],
+            &[DATA + 0x100],
+            &[]
+        ),
+        0x805b_0003
+    );
+}
+
+#[test]
+fn calls_on_an_unknown_context_are_refused_and_state_dies_with_the_context() {
+    let mut r = Rig::new();
+    let c = r.context;
+    assert_eq!(
+        r.call(SCE_GXM_SET_VERTEX_STREAM, [c ^ 0x40, 0, 1, 0], &[], &[]),
+        0x805b_0003
+    );
+    assert_eq!(
+        r.call(SCE_GXM_DRAW, [c ^ 0x40, 4, 0, 0], &[3], &[]),
+        0x805b_0003
+    );
+    r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, 0x6020_0040, 0, 0], &[], &[]);
+    assert_eq!(r.call(SCE_GXM_DESTROY_CONTEXT, [c, 0, 0, 0], &[], &[]), 0);
+    assert!(r.kernel.draws().context(c).is_none());
+}
+
+#[test]
+fn a_fragment_texture_is_copied_when_it_is_set() {
+    let mut r = Rig::new();
+    let c = r.context;
+    for (i, w) in [1u32, 2, 3, 4].iter().enumerate() {
+        r.memory.write_u32(DATA + 4 * i as u32, *w).unwrap();
+    }
+    assert_eq!(
+        r.call(SCE_GXM_SET_FRAGMENT_TEXTURE, [c, 3, DATA, 0], &[], &[]),
+        0
+    );
+    // Changing the descriptor afterwards does not change what the unit holds.
+    r.memory.write_u32(DATA, 99).unwrap();
+    let s = r.state();
+    assert_eq!(s.fragment_textures[3], Some([1, 2, 3, 4]));
+    assert_eq!(s.fragment_textures[2], None);
+    // A unit past the sixteenth, or an unreadable descriptor, changes nothing.
+    assert_eq!(
+        r.call(SCE_GXM_SET_FRAGMENT_TEXTURE, [c, 16, DATA, 0], &[], &[]),
+        0x805b_0003
+    );
+    assert_eq!(r.state(), s);
+}

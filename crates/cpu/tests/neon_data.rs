@@ -679,3 +679,52 @@ fn extrema_of_signed_zeros() {
         [0x8000_0000; 2]
     ); // vmin: -0
 }
+
+/// `vcvt.<dt>.<dt>` between f32 and 32-bit integers: `1111 1111 1 D 11 10 11 Vd | 0 11 op Q M 0 Vm`, `op` in 0..=3
+/// for s32 to f32, u32 to f32, f32 to s32 and f32 to u32.
+fn vcvt(op: u16, q: u16, vd: u16, vm: u16) -> [u16; 2] {
+    [
+        0xffbb | (vd >> 4) << 6,
+        (vd & 0xf) << 12 | 0x600 | op << 7 | q << 6 | (vm >> 4) << 5 | (vm & 0xf),
+    ]
+}
+
+#[test]
+fn vcvt_float_to_integer_truncates_saturates_and_maps_nan_to_zero() {
+    // The encoding the game uses: vcvt.s32.f32 d1, d1.
+    assert_eq!(vcvt(2, 0, 1, 1), [0xffbb, 0x1701]);
+    let (c, _) = run(vcvt(2, 0, 1, 1), |_, c| setf(c, 1, [1.9, -2.7]));
+    assert_eq!(d(&c, 1), u64::from((-2i32) as u32) << 32 | 1);
+    let (c, _) = run(vcvt(2, 0, 0, 1), |_, c| setf(c, 1, [f32::NAN, 3.0e9]));
+    assert_eq!(
+        d(&c, 0),
+        u64::from(i32::MAX as u32) << 32,
+        "NaN is 0, a large value saturates"
+    );
+    // Unsigned: a negative value saturates at 0 and a large one at the maximum.
+    let (c, _) = run(vcvt(3, 0, 0, 1), |_, c| setf(c, 1, [-5.5, 5.0e9]));
+    assert_eq!(d(&c, 0), u64::from(u32::MAX) << 32);
+}
+
+#[test]
+fn vcvt_integer_to_float_rounds_to_nearest_and_works_on_four_lanes() {
+    let (c, _) = run(vcvt(0, 0, 0, 1), |_, c| {
+        set(c, 1, u64::from((-3i32) as u32) << 32 | 7)
+    });
+    assert_eq!(getf(&c, 0), [7.0, -3.0]);
+    let (c, _) = run(vcvt(1, 0, 0, 1), |_, c| {
+        set(c, 1, u64::from(u32::MAX) << 32 | 1)
+    });
+    assert_eq!(
+        getf(&c, 0),
+        [1.0, 4_294_967_296.0],
+        "u32::MAX rounds to 2^32"
+    );
+    // q registers: vcvt.f32.s32 q0, q1 converts four lanes.
+    let (c, _) = run(vcvt(0, 1, 0, 2), |_, c| {
+        set(c, 2, 1 | 2 << 32);
+        set(c, 3, 3 | 4 << 32);
+    });
+    assert_eq!(getf(&c, 0), [1.0, 2.0]);
+    assert_eq!(getf(&c, 1), [3.0, 4.0]);
+}

@@ -84,6 +84,21 @@ pub struct Gxm {
 }
 
 impl Gxm {
+    /// Whether `context` is a live context handle.
+    pub(crate) fn has_context(&self, context: u32) -> bool {
+        self.contexts.contains(&context)
+    }
+
+    /// Position of a context among the live ones.
+    pub(crate) fn context_slot(&self, context: u32) -> Option<usize> {
+        self.contexts.iter().position(|&c| c == context)
+    }
+
+    /// The context whose scene is being recorded.
+    pub(crate) fn scene_context(&self) -> Option<u32> {
+        self.scene.as_ref().map(|s| s.context)
+    }
+
     pub fn is_initialized(&self) -> bool {
         self.initialized
     }
@@ -189,6 +204,7 @@ impl Kernel {
                     ..Gxm::default()
                 };
                 self.patchers_reset();
+                self.draw_reset();
                 return ret(if was { 0 } else { ERR_UNINITIALIZED });
             }
             _ => {}
@@ -257,6 +273,7 @@ impl Kernel {
                 if self.gxm.scene.as_ref().is_some_and(|sc| sc.context == a0) {
                     self.gxm.scene = None;
                 }
+                self.draw_forget(a0);
                 self.gxm_release_handle(a0);
                 ret(0)
             }
@@ -340,6 +357,7 @@ impl Kernel {
                 {
                     return ret(ERR_INVALID_VALUE);
                 }
+                self.draw_begin_scene();
                 self.gxm.scene = Some(Scene {
                     context: a0,
                     target: a2,
@@ -350,6 +368,7 @@ impl Kernel {
             }
             SCE_GXM_END_SCENE => match self.gxm.scene.take() {
                 Some(scene) if scene.context == a0 => {
+                    self.draw_end_scene();
                     self.gxm.finished_scenes.push(scene);
                     ret(0)
                 }

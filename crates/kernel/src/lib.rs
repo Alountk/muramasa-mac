@@ -11,6 +11,7 @@
 
 mod audio;
 mod ctrl;
+mod draw;
 mod gxm;
 mod io;
 mod ngs;
@@ -30,6 +31,7 @@ use sync::{EventFlag, LwCond, MutexKind, MutexState};
 
 pub use audio::*;
 pub use ctrl::*;
+pub use draw::*;
 pub use gxm::*;
 pub use io::Vfs;
 pub use ngs::*;
@@ -160,6 +162,9 @@ pub struct Kernel {
     pub trace_libc: bool,
     files: io::Files,
     gxm: gxm::Gxm,
+    draws: draw::Draws,
+    /// The trophy set-up dialog has been initialised.
+    trophy_dialog: bool,
     ngs: ngs::Ngs,
     audio: audio::AudioOut,
     patchers: patcher::Patchers,
@@ -213,6 +218,8 @@ impl Kernel {
             ngs: ngs::Ngs::default(),
             audio: audio::AudioOut::default(),
             patchers: patcher::Patchers::default(),
+            draws: draw::Draws::default(),
+            trophy_dialog: false,
             process_param: None,
             tls: HashMap::new(),
             lw_mutexes: HashMap::new(),
@@ -299,6 +306,43 @@ impl Kernel {
         }
         let us = memory.read_u32(pointer).map_err(Error::Memory)?;
         Ok(Some(u64::from(us)))
+    }
+
+    /// Offers the call to each service in turn; `None` when none of them knows `nid`.
+    fn service_call(
+        &mut self,
+        nid: u32,
+        args: [u32; 4],
+        sp: u32,
+        fp: [u32; 6],
+        memory: &mut Memory,
+    ) -> Result<Option<Res>, Error> {
+        let [a0, a1, a2, _] = args;
+        if let Some(res) = self.gxm_call(nid, args, sp, memory)? {
+            return Ok(Some(res));
+        }
+        if let Some(res) = self.draw_call(nid, args, sp, fp, memory)? {
+            return Ok(Some(res));
+        }
+        if let Some(res) = self.patcher_call(nid, args, sp, memory)? {
+            return Ok(Some(res));
+        }
+        if let Some(res) = texture::texture_call(nid, args, sp, memory)? {
+            return Ok(Some(res));
+        }
+        if let Some(res) = program::program_call(nid, [a0, a1], memory)? {
+            return Ok(Some(res));
+        }
+        if let Some(res) = self.ngs_call(nid, args, memory)? {
+            return Ok(Some(res));
+        }
+        if let Some(res) = self.audio_call(nid, args, memory)? {
+            return Ok(Some(res));
+        }
+        if let Some(res) = self.ctrl_call(nid, [a0, a1, a2], memory)? {
+            return Ok(Some(res));
+        }
+        self.system_call(nid, args, memory)
     }
 
     /// Runs the import `nid` for the thread whose registers are in `cpu` (which has just arrived at the stub):
@@ -423,28 +467,9 @@ impl Kernel {
             _ => {
                 let args = [a0, a1, a2, a3];
                 let sp = cpu.r[13];
-                let answer = match self.gxm_call(nid, args, sp, memory)? {
-                    Some(res) => Some(res),
-                    None => match self.patcher_call(nid, args, sp, memory)? {
-                        Some(res) => Some(res),
-                        None => match texture::texture_call(nid, args, sp, memory)? {
-                            Some(res) => Some(res),
-                            None => match program::program_call(nid, [a0, a1], memory)? {
-                                Some(res) => Some(res),
-                                None => match self.ngs_call(nid, args, memory)? {
-                                    Some(res) => Some(res),
-                                    None => match self.audio_call(nid, args, memory)? {
-                                        Some(res) => Some(res),
-                                        None => match self.ctrl_call(nid, [a0, a1, a2], memory)? {
-                                            Some(res) => Some(res),
-                                            None => self.system_call(nid, [a0, a1], memory)?,
-                                        },
-                                    },
-                                },
-                            },
-                        },
-                    },
-                };
+                let mut fp = [0; 6];
+                fp.copy_from_slice(&cpu.s[..6]);
+                let answer = self.service_call(nid, args, sp, fp, memory)?;
                 answer.ok_or(Error::Unhandled { nid })?
             }
         };
