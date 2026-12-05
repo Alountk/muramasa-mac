@@ -2,7 +2,7 @@
 //! Thumb state only so far, and only the 16-bit data-processing and branch-exchange forms listed in [`Cpu::step`];
 //! everything else stops with [`Error::Unimplemented`] rather than guessing.
 //!
-//! Not modelled yet: the IT block (flag setting inside one differs), ARM state, 32-bit Thumb-2, `svc`, VFP and NEON.
+//! Not modelled yet: ARM state, `svc`, exclusive accesses, NEON, the fused VFP operations, and parts of Thumb-2 (see the tests for what is covered).
 //! Loads and stores of one word or halfword may be unaligned (as with `SCTLR.A` clear); `ldm`/`stm`/`push`/`pop`
 //! are not checked for alignment either.
 
@@ -33,6 +33,9 @@ pub struct Cpu {
     pub s: [u32; 64],
     /// The floating-point status and control register.
     pub fpscr: u32,
+    /// The IT block state (`ITSTATE`): the condition in bits 7:4 and the remaining-block mask in bits 3:0; 0 outside a
+    /// block.
+    pub it: u8,
 }
 
 /// `x + y + carry_in` with the carry and signed-overflow outputs (the manual's `AddWithCarry`).
@@ -186,6 +189,7 @@ impl Cpu {
             thumb: true,
             s: [0; 64],
             fpscr: 0,
+            it: 0,
         }
     }
 
@@ -237,6 +241,37 @@ impl Cpu {
     /// `add rd, sp, #imm`, `add`/`sub sp, #imm`, `push`, `pop`, `ldm`, `stm`, `cbz`/`cbnz`, conditional and
     /// unconditional `b`.
     pub fn step(&mut self, memory: &mut Memory) -> Result<(), Error> {
+        if self.it == 0 {
+            return self.execute(memory);
+        }
+        // Inside an IT block: run the instruction only when its condition holds, then advance the block state.
+        let pc = self.r[15];
+        let op = memory.read_u16(pc).map_err(Error::Fetch)?;
+        let cond = u16::from(self.it >> 4);
+        if cond == 0xe || self.condition(cond) {
+            // 16-bit data processing does not set the flags inside an IT block, except the comparisons.
+            let alu =
+                op >> 11 == 0b01000 && op >> 10 & 1 == 0 && !matches!(op >> 6 & 0xf, 8 | 10 | 11);
+            let sets_flags = matches!(op >> 11, 0b00000..=0b00100 | 0b00110 | 0b00111) || alu;
+            let saved = (self.n, self.z, self.c, self.v);
+            self.execute(memory)?;
+            if sets_flags {
+                (self.n, self.z, self.c, self.v) = saved;
+            }
+        } else {
+            let length = if op >> 11 >= 0b11101 { 4 } else { 2 };
+            self.r[15] = pc.wrapping_add(length);
+        }
+        self.it = if self.it & 7 == 0 {
+            0
+        } else {
+            self.it & 0xe0 | (self.it << 1) & 0x1f
+        };
+        Ok(())
+    }
+
+    /// Executes the instruction at `pc` unconditionally (the IT block logic is in [`Cpu::step`]).
+    fn execute(&mut self, memory: &mut Memory) -> Result<(), Error> {
         let pc = self.r[15];
         let unimplemented = |opcode| Error::Unimplemented { pc, opcode };
         let access = |address: u32| move |_| Error::Access { pc, address };
@@ -384,6 +419,40 @@ impl Cpu {
             }
             // Miscellaneous 16-bit instructions.
             0b10110 | 0b10111 => match op >> 8 & 0xf {
+                // sxth, sxtb, uxth, uxtb rd, rm
+                0x2 => {
+                    let v = self.r[rm3];
+                    self.r[rd] = match op >> 6 & 3 {
+                        0 => v as u16 as i16 as i32 as u32,
+                        1 => v as u8 as i8 as i32 as u32,
+                        2 => v & 0xffff,
+                        _ => v & 0xff,
+                    };
+                }
+                // rev, rev16, revsh rd, rm
+                0xa => {
+                    let v = self.r[rm3];
+                    self.r[rd] = match op >> 6 & 3 {
+                        0 => v.swap_bytes(),
+                        1 => (v & 0x00ff_00ff) << 8 | (v >> 8) & 0x00ff_00ff,
+                        3 => (v as u16).swap_bytes() as i16 as i32 as u32,
+                        _ => return Err(unimplemented(op)),
+                    };
+                }
+                // it, and the hints nop, yield, sev
+                0xf => {
+                    if op & 0xf != 0 {
+                        // `it` inside an IT block is unpredictable; so is `it al` with a multi-instruction mask,
+                        // and a condition of 0b1111 never executes.
+                        let firstcond = op >> 4 & 0xf;
+                        if self.it != 0 || firstcond == 0xf || (firstcond == 0xe && op & 0xf != 8) {
+                            return Err(unimplemented(op));
+                        }
+                        self.it = (op & 0xff) as u8;
+                    } else if !matches!(op >> 4 & 0xf, 0 | 1 | 4) {
+                        return Err(unimplemented(op));
+                    }
+                }
                 0x0 => {
                     let delta = u32::from(op & 0x7f) * 4;
                     self.r[13] = if op >> 7 & 1 == 0 {
@@ -532,6 +601,9 @@ impl Cpu {
         }
         if h & 0xfe00 == 0xe800 {
             return self.transfer32(memory, h, l);
+        }
+        if h & 0xfe00 == 0xfa00 {
+            return self.register32(h, l).ok_or(unimplemented);
         }
         if h & 0xff00 == 0xee00 && l & 0x0e10 == 0x0a00 {
             return self.vfp_data(h, l).ok_or(unimplemented);
@@ -1103,6 +1175,111 @@ impl Cpu {
             _ => return false,
         }
         true
+    }
+
+    /// The `0xfaxx`/`0xfbxx` group: shifts by a register, sign and zero extension (with optional add), `rev`, `rev16`,
+    /// `revsh`, `rbit`, `clz`, `mul`, `mla`, `mls`, the long multiplies and `sdiv`/`udiv` (division by zero gives 0).
+    /// The parallel add/subtract, saturating and 16-bit extension forms are not implemented. Returns the next pc, or
+    /// `None` for an unsupported or unpredictable form (nothing has been changed then).
+    fn register32(&mut self, h: u16, l: u16) -> Option<u32> {
+        let next = self.r[15].wrapping_add(4);
+        let (rn, rd, rm) = (
+            usize::from(h & 0xf),
+            usize::from(l >> 8 & 0xf),
+            usize::from(l & 0xf),
+        );
+        let (op1, op2) = (h >> 4 & 0xf, l >> 4 & 0xf);
+        let plain = |r: usize| !matches!(r, 13 | 15);
+        if h & 0xff00 == 0xfa00 {
+            if l & 0xf000 != 0xf000 && !(op1 & 8 == 0 && op2 & 8 != 0) {
+                return None;
+            }
+            if op1 & 8 == 0 && op2 == 0 {
+                // lsl, lsr, asr, ror rd, rn, rm
+                if !(plain(rd) && plain(rn) && plain(rm)) {
+                    return None;
+                }
+                let (value, carry) = shift(op1 >> 1 & 3, self.r[rn], self.r[rm] & 0xff, self.c);
+                self.r[rd] = value;
+                if op1 & 1 != 0 {
+                    self.set_nz(value);
+                    self.c = carry;
+                }
+            } else if op1 & 8 == 0 && op2 & 8 != 0 {
+                // sxtah, uxtah, sxtab, uxtab and the forms without an addend (rn = pc)
+                if !(plain(rd) && plain(rm)) || rn == 13 || l >> 12 != 0xf {
+                    return None;
+                }
+                let value = self.r[rm].rotate_right(u32::from(op2 & 3) * 8);
+                let extended = match op1 {
+                    0 => value as u16 as i16 as i32 as u32,
+                    1 => value & 0xffff,
+                    4 => value as u8 as i8 as i32 as u32,
+                    5 => value & 0xff,
+                    _ => return None,
+                };
+                let addend = if rn == 15 { 0 } else { self.r[rn] };
+                self.r[rd] = addend.wrapping_add(extended);
+            } else if op1 & 0xc == 8 && op2 & 0xc == 8 && rn == rm && plain(rd) && plain(rm) {
+                let v = self.r[rm];
+                self.r[rd] = match (op1, op2) {
+                    (9, 8) => v.swap_bytes(),
+                    (9, 9) => (v & 0x00ff_00ff) << 8 | (v >> 8) & 0x00ff_00ff,
+                    (9, 10) => v.reverse_bits(),
+                    (9, 11) => (v as u16).swap_bytes() as i16 as i32 as u32,
+                    (11, 8) => v.leading_zeros(),
+                    _ => return None,
+                };
+            } else {
+                return None;
+            }
+            return Some(next);
+        }
+        if h & 0xff00 != 0xfb00 {
+            return None;
+        }
+        let (ra, rdlo, rdhi) = (
+            usize::from(l >> 12),
+            usize::from(l >> 12),
+            usize::from(l >> 8 & 0xf),
+        );
+        let (a, b) = (self.r[rn], self.r[rm]);
+        match (op1, op2) {
+            (0, 0 | 1) if plain(rd) && plain(rn) && plain(rm) && (op2 == 0 || ra != 15) => {
+                let product = a.wrapping_mul(b);
+                self.r[rd] = match (op2, ra) {
+                    (0, 15) => product,
+                    (0, _) => product.wrapping_add(self.r[ra]),
+                    _ => self.r[ra].wrapping_sub(product),
+                };
+            }
+            (0x9 | 0xb, 0xf) if plain(rd) && plain(rn) && plain(rm) && l >> 12 == 0xf => {
+                self.r[rd] = match (op1, b) {
+                    (_, 0) => 0,
+                    (9, _) => (a as i32).wrapping_div(b as i32) as u32,
+                    _ => a / b,
+                };
+            }
+            (0x8 | 0xa | 0xc | 0xe, 0)
+                if plain(rdlo) && plain(rdhi) && rdlo != rdhi && plain(rn) && plain(rm) =>
+            {
+                let signed = op1 & 2 == 0;
+                let product = if signed {
+                    i64::from(a as i32).wrapping_mul(i64::from(b as i32)) as u64
+                } else {
+                    u64::from(a) * u64::from(b)
+                };
+                let accumulated = if op1 >= 0xc {
+                    product.wrapping_add(u64::from(self.r[rdhi]) << 32 | u64::from(self.r[rdlo]))
+                } else {
+                    product
+                };
+                self.r[rdlo] = accumulated as u32;
+                self.r[rdhi] = (accumulated >> 32) as u32;
+            }
+            _ => return None,
+        }
+        Some(next)
     }
 
     /// Single loads and stores with a 32-bit encoding (`ldr`/`str`, `ldrh`/`strh`, `ldrb`/`strb`, `ldrsh`, `ldrsb`)

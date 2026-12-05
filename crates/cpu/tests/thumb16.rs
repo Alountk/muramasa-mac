@@ -324,13 +324,13 @@ fn high_register_forms_and_branch_exchange() {
 fn what_is_not_implemented_stops_instead_of_guessing() {
     let mut m = Memory::new();
     m.map(BASE, 0x10).unwrap();
-    m.write_u16(BASE, 0xb200).unwrap(); // sxth r0, r0: not implemented yet
+    m.write_u16(BASE, 0xdf00).unwrap(); // svc #0: not implemented yet
     let mut c = Cpu::new(BASE);
     assert_eq!(
         c.step(&mut m),
         Err(Error::Unimplemented {
             pc: BASE,
-            opcode: 0xb200
+            opcode: 0xdf00
         })
     );
     assert_eq!(c.r[15], BASE, "state is unchanged");
