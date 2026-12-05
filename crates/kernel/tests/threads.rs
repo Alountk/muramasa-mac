@@ -275,16 +275,57 @@ fn event_flags_wake_a_waiter_and_clear_what_it_asked_for() {
     // A thread of lower priority than main sets bits 0x6 once main is waiting.
     let t = h.spawn(CODE, 0xb0, &[flag, 0x6]);
     h.system.memory.write_u32(h.cpu.r[13], 0).unwrap(); // no timeout
-                                                        // wait: any of bits 0x2, then clear all (mode 0x01 | 0x20)
-    let r = h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x2, 0x21, DATA + 0x20]);
+                                                        // wait: any of bits 0x2, then clear all (mode OR | CLEAR = 0x03)
+    let r = h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x2, 0x03, DATA + 0x20]);
     assert_eq!(r, 0);
     assert_eq!(h.system.memory.read_u32(DATA + 0x20).unwrap(), 0x6);
     assert_eq!(h.join(t), 0);
     // Cleared by the wait: a poll-like wait with a timeout of zero now times out.
     h.system.memory.write_u32(DATA + 0x10, 0).unwrap();
     h.system.memory.write_u32(h.cpu.r[13], DATA + 0x10).unwrap();
-    let r = h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x2, 0x21, DATA + 0x20]);
+    let r = h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x2, 0x03, DATA + 0x20]);
     assert_eq!(r, 0x8002_8005);
+}
+
+#[test]
+fn clear_pat_clears_only_the_awaited_bits_and_and_waits_for_all() {
+    let mut h = Harness::new();
+    let flag = h.invoke(SCE_KERNEL_CREATE_EVENT_FLAG, [0, 0, 0, 0]);
+    let set = |h: &mut Harness, bits: u32| {
+        h.invoke(SCE_KERNEL_SET_EVENT_FLAG, [flag, bits, 0, 0]);
+    };
+    h.system.memory.write_u32(h.cpu.r[13], 0).unwrap(); // no timeout pointer
+    set(&mut h, 0x7);
+    // Mode 5 is OR | CLEAR_PAT, what the game itself uses: bit 0 is awaited and only bit 0 is cleared.
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x1, 0x5, DATA + 0x20]),
+        0
+    );
+    assert_eq!(
+        h.system.memory.read_u32(DATA + 0x20).unwrap(),
+        0x7,
+        "the value seen"
+    );
+    // Bit 0 is gone, bits 1 and 2 stay: waiting for bit 0 again would block, waiting for bit 1 does not.
+    h.system.memory.write_u32(DATA + 0x10, 0).unwrap();
+    h.system.memory.write_u32(h.cpu.r[13], DATA + 0x10).unwrap();
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x1, 0x5, DATA + 0x20]),
+        0x8002_8005
+    );
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x2, 0x1, DATA + 0x20]),
+        0
+    );
+    // AND (mode 0) needs every awaited bit: 0x6 is present, 0x9 is not.
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x6, 0x0, DATA + 0x20]),
+        0
+    );
+    assert_eq!(
+        h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x9, 0x0, DATA + 0x20]),
+        0x8002_8005
+    );
 }
 
 #[test]
@@ -387,14 +428,14 @@ fn a_bad_output_pointer_leaves_the_event_flag_alone() {
     let mut h = Harness::new();
     let flag = h.invoke(SCE_KERNEL_CREATE_EVENT_FLAG, [0, 0, 0x5, 0]);
     h.system.memory.write_u32(h.cpu.r[13], 0).unwrap();
-    let bad = h.try_invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x1, 0x21, 0xdead_0000]);
+    let bad = h.try_invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x1, 0x03, 0xdead_0000]);
     assert!(matches!(bad, Err(SystemError::Kernel(Error::Memory(_)))));
     // The failed call cleared nothing: the same wait with a valid pointer still sees the pattern.
     h.cpu = Cpu::new(CODE);
     h.cpu.r[13] = STACK + 0x1_0000 - 8;
     h.system.memory.write_u32(h.cpu.r[13], 0).unwrap();
     assert_eq!(
-        h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x1, 0x21, DATA + 0x20]),
+        h.invoke(SCE_KERNEL_WAIT_EVENT_FLAG, [flag, 0x1, 0x03, DATA + 0x20]),
         0
     );
     assert_eq!(h.system.memory.read_u32(DATA + 0x20).unwrap(), 0x5);

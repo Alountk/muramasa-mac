@@ -76,12 +76,12 @@ pub(crate) struct LwCond {
     pub waiters: VecDeque<u32>,
 }
 
-/// Wait-mode bits of the event flag calls. The public headers name the type but not the values; these are the
-/// values every console of the family is observed to use (bit 0: any bit satisfies, else all bits are needed).
+/// Wait-mode bits of the event flag calls (`SceEventFlagWaitTypes` in the public headers): bit 0 set waits for any
+/// of the bits, otherwise for all of them.
 const EVF_OR: u32 = 0x01;
-/// After a successful wait: clear every bit, or only the awaited bits.
-const EVF_CLEAR_ALL: u32 = 0x20;
-const EVF_CLEAR_PAT: u32 = 0x40;
+/// After a successful wait: `SCE_EVENT_WAITCLEAR` clears every bit, `SCE_EVENT_WAITCLEAR_PAT` only the awaited ones.
+const EVF_CLEAR_ALL: u32 = 0x02;
+const EVF_CLEAR_PAT: u32 = 0x04;
 
 impl Kernel {
     fn mutex_table(&mut self, kind: MutexKind) -> &mut std::collections::HashMap<u32, MutexState> {
