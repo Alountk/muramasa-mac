@@ -497,3 +497,21 @@ fn a_join_status_survives_a_bad_output_pointer_and_a_host_wait_leaves_none_behin
     let r = h.try_invoke(SCE_KERNEL_WAIT_THREAD_END, [dormant, 0, 0, 0]);
     assert_eq!(r, Err(SystemError::Kernel(Error::Deadlock)));
 }
+
+#[test]
+fn a_retained_join_status_only_answers_for_its_own_thread() {
+    let mut h = Harness::new();
+    h.write_code(CODE, &[0x2003, 0x4b01, 0x4798, 0, 0, 0]);
+    h.system
+        .memory
+        .write_u32(CODE + 8, stub(SCE_KERNEL_EXIT_DELETE_THREAD))
+        .unwrap();
+    let t = h.spawn(CODE, 0xb0, &[]);
+    let bad = h.try_invoke(SCE_KERNEL_WAIT_THREAD_END, [t, 0xdead_0000, 0, 0]);
+    assert!(bad.is_err());
+    // Waiting for a different, never-started thread does not return the retained status.
+    let dormant = h.invoke(SCE_KERNEL_CREATE_THREAD, [0, CODE | 1, 0xa0, 0x1000]);
+    h.cpu.r[15] = CODE;
+    let r = h.try_invoke(SCE_KERNEL_WAIT_THREAD_END, [dormant, 0, 0, 0]);
+    assert_eq!(r, Err(SystemError::Kernel(Error::Deadlock)));
+}

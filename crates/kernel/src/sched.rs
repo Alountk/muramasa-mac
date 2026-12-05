@@ -74,7 +74,7 @@ pub(crate) struct Thread {
     pub timed_out: bool,
     pub cond: Option<CondWait>,
     /// Set when the thread this one waited for ended (or was ended and deleted): the status to hand back.
-    pub joined: Option<i32>,
+    pub joined: Option<(u32, i32)>,
     /// `sceKernelExitDeleteThread`: the record goes as soon as the thread has ended and been switched away from.
     pub delete_on_exit: bool,
 }
@@ -242,7 +242,7 @@ impl Kernel {
         // Joiners get the status handed to them, so it survives the record being deleted.
         for t in &mut self.threads {
             if t.state == State::Waiting(Wait::ThreadEnd(uid)) {
-                t.joined = Some(status);
+                t.joined = Some((uid, status));
             }
         }
         self.wake_all(Wait::ThreadEnd(uid));
@@ -366,7 +366,11 @@ impl Kernel {
         timeout: Option<u64>,
         memory: &mut Memory,
     ) -> Result<Res, Error> {
-        if let Some(status) = self.cur().joined {
+        if let Some(status) = self
+            .cur()
+            .joined
+            .and_then(|(who, s)| (who == uid).then_some(s))
+        {
             // The thread ended while this one waited (and may be gone already): this is the result. It is kept
             // until the output is written, so a bad pointer can be retried.
             if stat != 0 {
