@@ -135,12 +135,15 @@ reason, and a spike that runs one real function of the game and checks its resul
 - What the header shows (measured 2026-12-05): two loadable segments, code at guest address `0x81000000`
   (0x3f19b8 bytes, read and execute) and data at `0x813f2000` (0x389cc bytes in the file, 0x5cc68 in memory, so about
   148 KB of zeroed data), and a third segment of an SCE-specific type (`0x6fffff01`, 0x203d bytes).
-- **The five modules do have relocations.** libc, libface, libsmart, libult and libfios2 are position-independent:
-  their segments start at address 0, and each has two segments of type `0x60000000` (relocation data; sizes
-  divisible by 12, which suggests 12-byte records, for example libc 8,787 + 55 records, libsmart 10,909 + 84). Their
-  entry point and module information work as in the executable, so the `sce` crate already reads their imports (for
-  example libsmart imports 30 `SceLibc` functions, 24 `SceLibm`, 10 `SceLibstdcxx` and 8 `SceLibKernel`; libc imports
-  from `SceFios2` and the kernel libraries). The record format is not decoded; the loader for these modules needs it.
+- **The five modules do have relocations, and the format is decoded.** libc, libface, libsmart, libult and libfios2 are
+  position-independent: two segments of type `0x60000000` hold 12-byte records `[kind << 8 | symbol_segment << 4 |
+  target_segment << 16, addend, offset]` (kinds: 2 = 32-bit word, `0x2f` = Thumb-2 `movw`, `0x30` = Thumb-2 `movt`).
+  The file is stored as if loaded with segment 0 at `0x81000000` and segment 1 on the next 4 KiB page; a record means
+  "write `base[symbol_segment] + addend` at `offset` of `target_segment`". All 9,006 + 4,661 + 950 + 10,993 + 6,021
+  records of the five modules (31,631) agree with the value already stored in the file, so the model is confirmed, not
+  assumed. The `sce` crate reads them (`Module::relocations`); applying them is the loader's job. Their imports are
+  read as in the executable (for example libsmart imports 30 `SceLibc` functions, 24 `SceLibm`, 10 `SceLibstdcxx` and
+  8 `SceLibKernel`; libc imports from `SceFios2` and the kernel libraries).
 - **No relocations in the executable.** The ELF has no relocation segment and no section headers, and it is loaded at a fixed address:
   the import entries and 856 words of the data segment are absolute addresses into the two segments, and the running
   game passes shader-program addresses such as `0x81428734` (inside the code segment) to the graphics API unchanged.

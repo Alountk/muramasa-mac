@@ -1,5 +1,7 @@
 //! Public-interface tests with synthetic executables shaped like the measured one.
-use sce::{Error, Module, Unwind, UnwindEntry, EXPORT_ENTRY_SIZE, IMPORT_ENTRY_SIZE};
+use sce::{
+    Error, Module, RelocationKind, Unwind, UnwindEntry, EXPORT_ENTRY_SIZE, IMPORT_ENTRY_SIZE,
+};
 
 const BASE0: u32 = 0x8100_0000;
 const BASE1: u32 = 0x8140_0000;
@@ -27,6 +29,16 @@ fn words(ws: &[u32]) -> Vec<u8> {
 /// A 32-bit ARM ELF with two loadable segments. The module information sits in `info_segment`; the import table
 /// and everything it points at sit in segment 0.
 fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+    elf_with_relocations(libs, info_segment, tweak, &[])
+}
+
+/// Same, plus one segment of type `0x60000000` holding `relocations` when it is not empty.
+fn elf_with_relocations(
+    libs: &[Lib],
+    info_segment: u32,
+    tweak: impl Fn(&mut Vec<u8>),
+    relocations: &[u8],
+) -> Vec<u8> {
     let mut seg0 = vec![0u8; 0x40];
     let info_at = 0x40u32;
     let mut info = vec![0u8; 0x70];
@@ -132,7 +144,7 @@ fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8>
     }
     tweak(&mut seg0);
     // ELF header (52 bytes) + two program headers (32 each), then the segments.
-    let off0 = 0x80u32;
+    let off0 = 0xa0u32;
     let off1 = off0 + seg0.len() as u32;
     let mut f = vec![0u8; 52];
     f[..4].copy_from_slice(b"\x7fELF");
@@ -143,7 +155,8 @@ fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8>
     f[24..28].copy_from_slice(&entry.to_le_bytes());
     f[28..32].copy_from_slice(&52u32.to_le_bytes());
     f[42..44].copy_from_slice(&32u16.to_le_bytes());
-    f[44..46].copy_from_slice(&2u16.to_le_bytes());
+    let phnum = if relocations.is_empty() { 2u16 } else { 3 };
+    f[44..46].copy_from_slice(&phnum.to_le_bytes());
     for (off, va, data, mem, flags) in [
         (off0, BASE0, &seg0, seg0.len() as u32, 5u32),
         (off1, BASE1, &seg1, seg1.len() as u32 + 0x100, 6),
@@ -159,9 +172,23 @@ fn elf(libs: &[Lib], info_segment: u32, tweak: impl Fn(&mut Vec<u8>)) -> Vec<u8>
             0x10,
         ]));
     }
+    let off2 = off1 + seg1.len() as u32;
+    if !relocations.is_empty() {
+        f.extend(words(&[
+            0x6000_0000,
+            off2,
+            0,
+            0,
+            relocations.len() as u32,
+            0,
+            0,
+            4,
+        ]));
+    }
     f.resize(off0 as usize, 0);
     f.extend(&seg0);
     f.extend(&seg1);
+    f.extend(relocations);
     f
 }
 
@@ -436,4 +463,93 @@ fn rejects_a_malformed_unwind_index() {
         seg[end_field..end_field + 4].copy_from_slice(&0xffff_fff8u32.to_le_bytes());
     });
     assert_eq!(Module::parse(&bytes).unwrap_err(), Error::OutOfImage);
+}
+
+fn record(
+    kind: u32,
+    symbol_segment: u32,
+    target_segment: u32,
+    addend: u32,
+    offset: u32,
+) -> [u32; 3] {
+    [
+        kind << 8 | symbol_segment << 4 | target_segment << 16,
+        addend,
+        offset,
+    ]
+}
+
+fn flat(records: &[[u32; 3]]) -> Vec<u8> {
+    words(&records.concat())
+}
+
+#[test]
+fn relocation_records_are_decoded_and_resolve_against_a_base() {
+    let bytes = elf_with_relocations(
+        &libs(),
+        0,
+        |_| {},
+        &flat(&[
+            record(0x2f, 0, 0, 0x1_1088, 0x20),
+            record(0x30, 0, 0, 0x1_1088, 0x24),
+            record(2, 1, 1, 0x7c5d, 0x4),
+        ]),
+    );
+    let m = Module::parse(&bytes).unwrap();
+    assert_eq!(m.relocations.len(), 3);
+    let (movw, movt, abs) = (m.relocations[0], m.relocations[1], m.relocations[2]);
+    assert_eq!(movw.kind, RelocationKind::ThumbMovw);
+    assert_eq!(
+        (
+            movw.symbol_segment,
+            movw.target_segment,
+            movw.addend,
+            movw.offset
+        ),
+        (0, 0, 0x1_1088, 0x20)
+    );
+    assert_eq!(movt.kind, RelocationKind::ThumbMovt);
+    assert_eq!(abs.kind, RelocationKind::Abs32);
+    assert_eq!((abs.symbol_segment, abs.target_segment), (1, 1));
+    // Loaded at 0x9000_0000: the pair writes the two halves of 0x9001_1088, the word writes the whole address.
+    assert_eq!(movw.value(0x9000_0000), 0x1088);
+    assert_eq!(movt.value(0x9000_0000), 0x9001);
+    assert_eq!(abs.value(0x9100_0000), 0x9100_7c5d);
+    // An image without relocation segments has none.
+    assert!(Module::parse(&elf(&libs(), 0, |_| {}))
+        .unwrap()
+        .relocations
+        .is_empty());
+}
+
+#[test]
+fn malformed_relocation_segments_are_refused() {
+    let refused = |records: &[u8]| {
+        Module::parse(&elf_with_relocations(&libs(), 0, |_| {}, records)).unwrap_err()
+    };
+    // Not a whole number of 12-byte records.
+    assert_eq!(
+        refused(&flat(&[record(2, 0, 0, 0, 0)])[..11]),
+        Error::BadRelocationTable
+    );
+    // A type this reader does not know.
+    assert_eq!(
+        refused(&flat(&[record(0x28, 0, 0, 0, 0)])),
+        Error::BadRelocationTable
+    );
+    // A segment the module does not load (it loads two).
+    assert_eq!(
+        refused(&flat(&[record(2, 2, 0, 0, 0)])),
+        Error::BadRelocationTable
+    );
+    assert_eq!(
+        refused(&flat(&[record(2, 0, 2, 0, 0)])),
+        Error::BadRelocationTable
+    );
+    // A set bit in a field every measured record leaves zero.
+    let mut r = record(2, 0, 0, 0, 0);
+    r[0] |= 1;
+    assert_eq!(refused(&flat(&[r])), Error::BadRelocationTable);
+    r[0] = record(2, 0, 0, 0, 0)[0] | 1 << 24;
+    assert_eq!(refused(&flat(&[r])), Error::BadRelocationTable);
 }
