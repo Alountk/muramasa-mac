@@ -10,3 +10,4 @@ authors.workspace = true
 cpu = { path = "../cpu" }
 loader = { path = "../loader" }
 sce = { path = "../sce" }
+gxp = { path = "../gxp" }
