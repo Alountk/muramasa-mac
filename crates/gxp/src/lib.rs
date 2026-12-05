@@ -139,10 +139,20 @@ impl Header {
     }
 }
 
-/// The parameter entries of a whole program: `bytes` is the program from its signature, `header.size` long.
-/// `None` if the table or any name does not fit inside it.
-pub fn parameters(bytes: &[u8]) -> Option<Vec<Parameter>> {
+/// Longest parameter name accepted. The samples' names are under 16 bytes; the limit keeps a hostile table from
+/// making every entry scan a huge shared name.
+pub const MAX_NAME: usize = 256;
+
+/// Walks the parameter table of a whole program (`bytes` from its signature), calling `visit` with each entry's
+/// four words, category and name. Everything is read inside the program's declared size, never past it. `None` if
+/// the table or any name does not fit, a name is too long or is not UTF-8.
+fn walk(bytes: &[u8], mut visit: impl FnMut([u32; 4], Category, &str)) -> Option<()> {
     let header = Header::parse(bytes).ok()?;
+    let size = header.size as usize;
+    if size < HEADER_WORDS * 4 || size > bytes.len() {
+        return None;
+    }
+    let bytes = &bytes[..size];
     let start = header.parameters_offset()?;
     let count = header.parameter_count() as usize;
     let table_end = start.checked_add(count.checked_mul(PARAMETER_SIZE)?)?;
@@ -150,26 +160,43 @@ pub fn parameters(bytes: &[u8]) -> Option<Vec<Parameter>> {
         return None;
     }
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    (0..count)
-        .map(|i| {
-            let at = start + i * PARAMETER_SIZE;
-            let words = [word(at), word(at + 4), word(at + 8), word(at + 12)];
-            let name_at = at.checked_add(words[0] as usize)?;
-            let name_len = bytes.get(name_at..)?.iter().position(|&b| b == 0)?;
-            let name = std::str::from_utf8(&bytes[name_at..name_at + name_len]).ok()?;
-            let category = match words[1] & 0xf {
-                0 => Category::Attribute,
-                1 => Category::Uniform,
-                2 => Category::Sampler,
-                other => Category::Other(other as u8),
-            };
-            Some(Parameter {
-                name: name.to_string(),
-                category,
-                words,
-            })
-        })
-        .collect()
+    for i in 0..count {
+        let at = start + i * PARAMETER_SIZE;
+        let words = [word(at), word(at + 4), word(at + 8), word(at + 12)];
+        let name_at = at.checked_add(words[0] as usize)?;
+        let window = bytes.get(name_at..)?;
+        let window = &window[..window.len().min(MAX_NAME + 1)];
+        let name_len = window.iter().position(|&b| b == 0)?;
+        let name = std::str::from_utf8(&window[..name_len]).ok()?;
+        let category = match words[1] & 0xf {
+            0 => Category::Attribute,
+            1 => Category::Uniform,
+            2 => Category::Sampler,
+            other => Category::Other(other as u8),
+        };
+        visit(words, category, name);
+    }
+    Some(())
+}
+
+/// The parameter entries of a whole program: `bytes` is the program from its signature, at least `header.size`
+/// long (only that many bytes are read). `None` if the table or any name does not fit inside it.
+pub fn parameters(bytes: &[u8]) -> Option<Vec<Parameter>> {
+    let mut found = Vec::new();
+    walk(bytes, |words, category, name| {
+        found.push(Parameter {
+            name: name.to_string(),
+            category,
+            words,
+        });
+    })?;
+    Some(found)
+}
+
+/// Whether the parameter table of the program is well formed, without building any [`Parameter`]: nothing is
+/// allocated, so a hostile table costs only time bounded by its entry count times [`MAX_NAME`].
+pub fn parameters_are_valid(bytes: &[u8]) -> bool {
+    walk(bytes, |_, _, _| {}).is_some()
 }
 
 impl Program<'_> {

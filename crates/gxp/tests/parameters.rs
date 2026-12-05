@@ -97,3 +97,29 @@ fn truncated_tables_and_wild_name_offsets_are_refused() {
     assert!(parameters(&many).is_none(), "the count does not fit");
     assert!(parameters(b"not a program").is_none());
 }
+
+#[test]
+fn nothing_is_read_past_the_declared_size() {
+    let bytes = program(&[("_Tex", 0x1_0402, 0)], false);
+    // The same program followed by junk that looks like a second table and name.
+    let mut longer = bytes.clone();
+    longer.extend([0u8; 64]);
+    assert_eq!(parameters(&longer).unwrap(), parameters(&bytes).unwrap());
+    // A declared size that ends inside the table: the entry and its name are outside the program.
+    let mut short = longer.clone();
+    short[8..12].copy_from_slice(&0x70u32.to_le_bytes());
+    assert!(parameters(&short).is_none());
+    assert!(!gxp::parameters_are_valid(&short));
+}
+
+#[test]
+fn names_longer_than_the_limit_are_refused_and_validation_matches_parsing() {
+    let long = "x".repeat(gxp::MAX_NAME + 1);
+    let bytes = program(&[(&long, 0x400, 0)], false);
+    assert!(parameters(&bytes).is_none());
+    assert!(!gxp::parameters_are_valid(&bytes));
+    let ok = "y".repeat(gxp::MAX_NAME);
+    let bytes = program(&[(&ok, 0x400, 0)], false);
+    assert_eq!(parameters(&bytes).unwrap()[0].name.len(), gxp::MAX_NAME);
+    assert!(gxp::parameters_are_valid(&bytes));
+}

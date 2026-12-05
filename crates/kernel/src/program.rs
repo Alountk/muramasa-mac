@@ -30,7 +30,7 @@ fn table(memory: &Memory, at: u32) -> Result<Option<(u32, u32)>, Error> {
         return Ok(None);
     };
     // The table and every name must fit inside the program.
-    if gxp::parameters(bytes).is_none() {
+    if !gxp::parameters_are_valid(bytes) {
         return Ok(None);
     }
     let Some(start) = header.parameters_offset() else {
