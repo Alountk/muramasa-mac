@@ -28,16 +28,10 @@ pub const SCE_COREDUMP_REGISTER_COREDUMP_HANDLER: u32 = 0x031d_c61e;
 pub const SCE_RTC_GET_CURRENT_TICK: u32 = 0x23f7_9274;
 pub const SCE_SYSMODULE_IS_LOADED: u32 = 0x5309_9b7a;
 pub const SCE_APP_UTIL_DRM_OPEN: u32 = 0x2db7_be3b;
-pub const SCE_NGS_SYSTEM_GET_REQUIRED_MEMORY_SIZE: u32 = 0x6ce8_b36f;
-pub const SCE_NGS_RACK_GET_REQUIRED_MEMORY_SIZE: u32 = 0x4773_18c0;
 
 /// The clock of `sceRtcGetCurrentTick`: microseconds since 0001-01-01. The console starts at a fixed date so that
 /// runs repeat exactly; 2024-01-01 is 63_839_664_000 seconds after the epoch of that count.
 const RTC_START_TICK: u64 = 63_839_664_000 * 1_000_000;
-/// The size the audio engine is told it needs for a system or a rack. Audio is not built yet: these calls only
-/// have to succeed so the engine goes on starting up.
-const NGS_PLACEHOLDER_SIZE: u32 = 0x1000;
-
 /// Handles of the standard streams and of the process, in a range of their own.
 const STD_BASE: u32 = 0x0f00_0000;
 const PROCESS_ID: u32 = 0x0f00_1000;
@@ -55,7 +49,7 @@ impl Kernel {
     pub(crate) fn system_call(
         &mut self,
         nid: u32,
-        [a0, a1, a2]: [u32; 3],
+        [a0, a1]: [u32; 2],
         memory: &mut Memory,
     ) -> Result<Option<Res>, Error> {
         let write = |memory: &mut Memory, at: u32, value: u32| {
@@ -92,16 +86,6 @@ impl Kernel {
                 memory
                     .write(a0, &tick.to_le_bytes())
                     .map_err(Error::Memory)?;
-                Res::Ret(0)
-            }
-            // `sceNgsSystemGetRequiredMemorySize(params, uint32_t *size)`.
-            SCE_NGS_SYSTEM_GET_REQUIRED_MEMORY_SIZE => {
-                write(memory, a1, NGS_PLACEHOLDER_SIZE)?;
-                Res::Ret(0)
-            }
-            // `sceNgsRackGetRequiredMemorySize(system, description, uint32_t *size)`.
-            SCE_NGS_RACK_GET_REQUIRED_MEMORY_SIZE => {
-                write(memory, a2, NGS_PLACEHOLDER_SIZE)?;
                 Res::Ret(0)
             }
             SCE_FIOS_OVERLAY_GET_LIST02
