@@ -252,6 +252,10 @@ impl Kernel {
                 if self.gxm.contexts.len() == before {
                     return ret(ERR_INVALID_VALUE);
                 }
+                // A scene the context had open ends with it, so a later context that reuses the handle cannot end it.
+                if self.gxm.scene.as_ref().is_some_and(|sc| sc.context == a0) {
+                    self.gxm.scene = None;
+                }
                 self.gxm_release_handle(a0);
                 ret(0)
             }
