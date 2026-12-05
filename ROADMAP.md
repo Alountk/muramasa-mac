@@ -16,7 +16,7 @@ firmware or anyone's GPL code enters the repository.
 | GXP shader behaviour | Round 23 of `docs/gxp-programs.md`. The game has 64 small fragment/vertex programs. The common vertex programs and fragment variants V0, V1, V2 and V5 are fitted against per-draw reference output, each pinned by a test in `crates/bench/tests/`. V3 and V4 have never appeared in a draw. Instruction encoding is **not** decoded. |
 | `sceGxm` surface | Inventoried (67 functions, `docs/game-gxm-imports.md`). Nothing implemented. |
 | Other system libraries | All 299 imported symbols (295 functions, 4 variables, 33 libraries) are named in `docs/imports.md`, from the `sce` crate's reading of the import table and the public vitasdk NID database. Biggest: SceGxm 67, SceLibc 33 (+3 variables), SceNgs 32, SceLibKernel 24, SceCommonDialog 19, SceNetCtl 12, SceLibm 11. |
-| CPU, loader, kernel layer | Loader started (`crates/loader`): guest memory, segment mapping, relocation of the five modules and the list of import stubs. CPU interpreter started (`crates/cpu`: Thumb-state registers and flags, the 16-bit data-processing forms, `bx`/`blx`, loads and stores, stack and multiple-register transfers, and branches; no 32-bit Thumb-2, IT blocks, `svc`, VFP or NEON yet). Kernel layer not started. The CPU strategy is decided (interpreter first, `docs/decisions/0001-cpu-execution.md`). |
+| CPU, loader, kernel layer | Loader started (`crates/loader`): guest memory, segment mapping, relocation of the five modules and the list of import stubs. CPU interpreter started (`crates/cpu`: Thumb-state registers and flags, the 16-bit instructions that matter for running code, and from the 32-bit forms the branches (`b.w`, `bl`, `blx`, conditional `b.w`), data processing with a modified immediate, and the plain-immediate forms `movw`, `movt`, `addw`, `subw`, `bfi`, `bfc`, `ubfx`, `sbfx`; no IT blocks, `svc`, 32-bit loads and stores, shifted-register data processing, VFP or NEON yet). Kernel layer not started. The CPU strategy is decided (interpreter first, `docs/decisions/0001-cpu-execution.md`). |
 | The game running | No. The running game is used only as a black-box oracle (Project Nativ, GPL-2.0, never read or copied). |
 
 Crates: `gxp` (program reader, 129 lines) and `bench` (headless wgpu shader bench, 244 lines). The repository holds
@@ -87,6 +87,12 @@ they were code, so counts are approximate):
   295 stubs of 16 bytes, 4,720 bytes in total. The other 16,592 functions are Thumb, 1,025,181 instructions of which 47%
   are 32-bit. A CPU for this game needs Thumb-2 plus the VFP and NEON below; ARM state is needed only if the stubs are
   executed, and the plan replaces them anyway.
+- **The 479,195 32-bit Thumb-2 instructions of the executable, by group** (measured 2026-12-05 with the same walk; the
+  group is read from the first halfword's opcode fields of the manual's 32-bit decode table): data processing with a
+  modified immediate 18.4%, VFP/NEON/coprocessor 18.2%, plain binary immediate (`movw`, `movt`, `addw`, `subw`,
+  bitfields) 17.0%, branches (`b.w`, `bl`, `blx`, conditional `b.w`) 16.7%, single stores 13.1%, single loads 11.1%,
+  `ldrd`/`strd`/exclusive/`tbb` 2.0%, data processing with a shifted register 1.9%, load/store multiple 1.0%,
+  everything else (multiplies, divides, register shifts) under 1% each. The interpreter follows this order.
 - `movw`/`movt` (ARMv6T2 and later): 40,845 and 34,438. No hardware divide instruction (`sdiv`/`udiv`) was found; the
   kernel library exports `__sce_aeabi_idiv0` and `__sce_aeabi_ldiv0`, the divide-by-zero handlers, so division is in
   software.
