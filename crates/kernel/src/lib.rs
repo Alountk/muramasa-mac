@@ -608,7 +608,7 @@ pub struct System {
     pub lenient: bool,
     /// Print the instruction that changes the 8 bytes at this guest address, with their old and new values (and the
     /// registers); a diagnostic aid, slow.
-    pub watch: Option<u32>,
+    watch: Option<u32>,
     watch_last: [u8; 8],
 }
 
@@ -671,19 +671,53 @@ impl System {
     /// address into the importer's slot. The rest stay pending for a module loaded later.
     fn bind_variables(&mut self) -> Result<(), loader::Error> {
         let mut still = Vec::new();
-        for import in std::mem::take(&mut self.pending_variables) {
+        let mut failure = None;
+        let mut todo = std::mem::take(&mut self.pending_variables).into_iter();
+        for import in todo.by_ref() {
             match self.kernel.export_address(import.nid) {
-                Some(address) => loader::bind_variable(&mut self.memory, &import, address)?,
+                Some(address) => {
+                    if let Err(e) = loader::bind_variable(&mut self.memory, &import, address) {
+                        // The failing import is dropped and reported; the ones not visited stay pending.
+                        failure = Some(e);
+                        break;
+                    }
+                }
                 None => still.push(import),
             }
         }
+        still.extend(todo);
         self.pending_variables = still;
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     /// The imported variables nothing exports (yet); for diagnostics.
     pub fn unbound_variables(&self) -> &[loader::VariableImport] {
         &self.pending_variables
+    }
+
+    /// Starts (or with `None` stops) reporting every change to the 8 bytes at `address` on stderr, with the
+    /// instruction or kernel call that made it. The bytes' current value is the starting point.
+    pub fn set_watch(&mut self, address: Option<u32>) {
+        self.watch = address;
+        if let Some(at) = address {
+            if let Ok(now) = self.memory.read(at, 8) {
+                self.watch_last.copy_from_slice(now);
+            }
+        }
+    }
+
+    fn check_watch(&mut self, cpu: &Cpu, what: &str, pc: u32) {
+        let Some(at) = self.watch else { return };
+        let Ok(now) = self.memory.read(at, 8) else {
+            return;
+        };
+        if now != self.watch_last {
+            eprintln!(
+                "watch {at:#x}: {:02x?} -> {now:02x?} by {what} at {pc:#x} (r0-r3 {:#x} {:#x} {:#x} {:#x}, lr {:#x})",
+                self.watch_last, cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3], cpu.r[14]
+            );
+            self.watch_last.copy_from_slice(now);
+        }
     }
 
     /// The import whose stub is at `address`, if any.
@@ -726,6 +760,7 @@ impl System {
                 }
                 Err(e) => return Err(SystemError::Kernel(e)),
             };
+            self.check_watch(cpu, "the kernel call", cpu.r[15]);
             if self.kernel.switch_pending() {
                 self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
                 self.kernel.release(&mut self.memory);
@@ -737,17 +772,7 @@ impl System {
         }
         let before = cpu.r[15];
         cpu.step(&mut self.memory).map_err(SystemError::Cpu)?;
-        if let Some(at) = self.watch {
-            if let Ok(now) = self.memory.read(at, 8) {
-                if now != self.watch_last {
-                    eprintln!(
-                        "watch {at:#x}: {:02x?} -> {now:02x?} by the instruction at {before:#x} (r0-r3 {:#x} {:#x} {:#x} {:#x}, lr {:#x})",
-                        self.watch_last, cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3], cpu.r[14]
-                    );
-                    self.watch_last.copy_from_slice(now);
-                }
-            }
-        }
+        self.check_watch(cpu, "the instruction", before);
         // A return to `RETURN_SENTINEL` belongs to the `call` loop: the switch stays pending for the next step.
         if self.kernel.tick() && cpu.r[15] != RETURN_SENTINEL {
             self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;

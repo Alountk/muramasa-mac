@@ -113,6 +113,22 @@ impl Memory {
     }
 }
 
+/// Fails the way `patch` would, without writing: the four bytes at `at` must be mapped and, for `movw`/`movt`, hold
+/// that instruction.
+fn check_target(memory: &Memory, kind: RelocationKind, at: u32) -> Result<(), Error> {
+    memory.read(at, 4)?;
+    let opcode = match kind {
+        RelocationKind::Abs32 => return Ok(()),
+        RelocationKind::ThumbMovw => 0xf240,
+        RelocationKind::ThumbMovt => 0xf2c0,
+    };
+    let (first, second) = (memory.read_u16(at)?, memory.read_u16(at + 2)?);
+    if first & 0xfbf0 != opcode || second & 0x8000 != 0 {
+        return Err(Error::NotAnInstruction(at));
+    }
+    Ok(())
+}
+
 /// Writes `value` where `kind` says: a whole word, or half of an address into a `movw`/`movt` (the value's low 16
 /// bits).
 fn patch(memory: &mut Memory, kind: RelocationKind, at: u32, value: u32) -> Result<(), Error> {
@@ -190,7 +206,7 @@ pub struct VariableImport {
     pub segment: (u32, u32),
 }
 
-/// Most records a variable's fixup list may declare.
+/// Most pairs (`movw` and `movt`) a variable's fixup list may declare.
 const MAX_FIXUPS: u32 = 4096;
 
 /// Points the places listed in `import.fixups` at `address`, the variable's location.
@@ -201,8 +217,10 @@ pub fn bind_variable(
 ) -> Result<(), Error> {
     let (base, size) = import.segment;
     let pairs = memory.read_u32(import.fixups)? >> 8;
-    let records = pairs.checked_mul(2).filter(|&n| n <= MAX_FIXUPS);
-    let records = records.ok_or(Error::Unmapped(import.fixups))?;
+    if pairs > MAX_FIXUPS {
+        return Err(Error::Unmapped(import.fixups));
+    }
+    let records = pairs * 2;
     // Read and validate every record before the first patch.
     let mut todo = Vec::new();
     for i in 0..records {
@@ -221,7 +239,10 @@ pub fn bind_variable(
             RelocationKind::ThumbMovt => address >> 16,
             _ => address,
         };
-        todo.push((kind, base + offset, value));
+        // The checks `patch` makes are made here too, so that nothing is written unless every record applies.
+        let target = base + offset;
+        check_target(memory, kind, target)?;
+        todo.push((kind, target, value));
     }
     for (kind, at, value) in todo {
         patch(memory, kind, at, value)?;

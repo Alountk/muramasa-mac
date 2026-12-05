@@ -220,3 +220,37 @@ fn a_variable_import_with_a_bad_record_changes_nothing() {
         assert_eq!(m.read(0x8100_0010, 4).unwrap(), before.as_slice());
     }
 }
+
+#[test]
+fn a_variable_import_checks_every_instruction_before_patching_the_first() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x100).unwrap();
+    m.map(0x9000_0000, 0x100).unwrap();
+    // A real `movw` at 0x10, but no `movt` at 0x14.
+    m.write_u16(0x8100_0010, 0xf240).unwrap();
+    fixups(&mut m, 0x9000_0000, &[(0x2f, 0x10), (0x30, 0x14)]);
+    let before = m.read(0x8100_0010, 8).unwrap().to_vec();
+    assert_eq!(
+        bind_variable(&mut m, &variable(0x9000_0000), 0x8234_5678),
+        Err(Error::NotAnInstruction(0x8100_0014))
+    );
+    assert_eq!(m.read(0x8100_0010, 8).unwrap(), before.as_slice());
+}
+
+#[test]
+fn a_variable_import_counts_the_header_in_pairs() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x100).unwrap();
+    m.map(0x9000_0000, 0x2_0000).unwrap();
+    // 2049 pairs is within the limit (the records are not valid, which is a different error), 4097 is not.
+    m.write_u32(0x9000_0000, (2049 << 8) | 0x40).unwrap();
+    assert_ne!(
+        bind_variable(&mut m, &variable(0x9000_0000), 0),
+        Err(Error::Unmapped(0x9000_0000))
+    );
+    m.write_u32(0x9000_0000, (4097 << 8) | 0x40).unwrap();
+    assert_eq!(
+        bind_variable(&mut m, &variable(0x9000_0000), 0),
+        Err(Error::Unmapped(0x9000_0000))
+    );
+}
