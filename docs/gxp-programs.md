@@ -618,3 +618,27 @@ result, but it is a reading of the words and the fits, not a decoded instruction
 
 The shader surface of this game is small: 64 tiny programs. Translating them to Metal by hand or with a small
 translator is plausible if the instruction encoding can be worked out. That encoding is the open research item.
+
+## Parameter table (verified on all 64 programs)
+
+Measured with the same method (own scripts over the game's executable; no third-party description used).
+
+- Header word `+0x24` is the **number of parameters**. It equals the number of names found after the code in all 64
+  programs (0 to 4 per program).
+- The table starts where the code ends (`+0x68` plus word `+0x68`). If header word `+0x18` has bit `0x10000000`
+  set, **8 bytes of prefix** come first (it is set in the 24 programs that declare a uniform; the prefix word 0 is
+  `0x0e` in all of them, the meaning of both prefix words is not worked out).
+- Each entry is **16 bytes** (four little-endian words): word 0 is the offset of the NUL-terminated name **relative
+  to the entry itself**; the names follow the table in order. With this rule the names of all 64 programs are read
+  back exactly (100 entries).
+- The low nibble of word 1 is the kind: `0` attribute (36 entries), `1` uniform (31), `2` sampler (33), matching the
+  parameter names (`_aPosition`, `_wvp`, `_Tex`) and the public `SceGxmParameterCategory` numbering.
+- Word 3 takes the values `0, 4, 8, ... 32` for attributes (a register offset, as the attribute's `regIndex` would
+  be), `0, 16, 18, 22` for uniforms and always `0` for samplers. **Hypothesis, not verified:** it is the resource
+  index the SDK returns (attribute register, uniform offset, texture unit). It needs the game's own attribute
+  `regIndex` values compared with it to be confirmed.
+- Not worked out: the other bits of words 1 and 2 (types, component counts, array sizes) and the prefix.
+
+`gxp::parameters` reads the table; the kernel answers `sceGxmProgramGetParameterCount`, `sceGxmProgramGetParameter`
+and `sceGxmProgramParameterGetResourceIndex` from it (a parameter handle is the guest address of its entry).
+

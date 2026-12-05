@@ -13,6 +13,7 @@ mod gxm;
 mod io;
 mod ngs;
 mod patcher;
+mod program;
 mod sched;
 mod sync;
 mod system;
@@ -29,6 +30,7 @@ pub use gxm::*;
 pub use io::Vfs;
 pub use ngs::*;
 pub use patcher::*;
+pub use program::*;
 pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STARVATION_SLICES, STEPS_PER_US, VBLANK_US};
 pub use system::*;
 pub use texture::*;
@@ -388,24 +390,28 @@ impl Kernel {
                 memory.fill(a0, a1 as u8, a2).map_err(Error::Memory)?;
                 Res::Ret(a0)
             }
-            _ => match self.gxm_call(nid, [a0, a1, a2, a3], cpu.r[13], memory)? {
-                Some(res) => res,
-                None => match self.patcher_call(nid, [a0, a1, a2, a3], cpu.r[13], memory)? {
-                    Some(res) => res,
-                    None => {
-                        match texture::texture_call(nid, [a0, a1, a2, a3], cpu.r[13], memory)? {
-                            Some(res) => res,
-                            None => match self.ngs_call(nid, [a0, a1, a2, a3], memory)? {
-                                Some(res) => res,
-                                None => match self.system_call(nid, [a0, a1], memory)? {
-                                    Some(res) => res,
-                                    None => return Err(Error::Unhandled { nid }),
+            // The service groups, in turn: the first one that knows `nid` answers.
+            _ => {
+                let args = [a0, a1, a2, a3];
+                let sp = cpu.r[13];
+                let answer = match self.gxm_call(nid, args, sp, memory)? {
+                    Some(res) => Some(res),
+                    None => match self.patcher_call(nid, args, sp, memory)? {
+                        Some(res) => Some(res),
+                        None => match texture::texture_call(nid, args, sp, memory)? {
+                            Some(res) => Some(res),
+                            None => match program::program_call(nid, [a0, a1], memory)? {
+                                Some(res) => Some(res),
+                                None => match self.ngs_call(nid, args, memory)? {
+                                    Some(res) => Some(res),
+                                    None => self.system_call(nid, [a0, a1], memory)?,
                                 },
                             },
-                        }
-                    }
-                },
-            },
+                        },
+                    },
+                };
+                answer.ok_or(Error::Unhandled { nid })?
+            }
         };
         match res {
             Res::Ret(v) => cpu.r[0] = v,
