@@ -192,15 +192,18 @@ fn surfaces_record_what_the_game_gave_them() {
         .collect();
     assert_eq!(words, [1, 0x8000_0000, 0, 960, 544, 1024, 0xa100_0000, 1]);
     let depth = STACK + 0x700;
+    // The surface is 0x14 bytes: the word after it is not ours to write.
+    r.memory.write_u32(depth + 0x14, 0x5eed).unwrap();
     r.call(
         SCE_GXM_DEPTH_STENCIL_SURFACE_INIT,
         [depth, 4, 0, 1024],
         &[0xa200_0000, 0xa210_0000],
     );
-    let words: Vec<u32> = (0..6)
+    let words: Vec<u32> = (0..5)
         .map(|i| r.memory.read_u32(depth + 4 * i).unwrap())
         .collect();
-    assert_eq!(words, [1, 4, 0, 1024, 0xa200_0000, 0xa210_0000]);
+    assert_eq!(words, [4, 0, 1024, 0xa200_0000, 0xa210_0000]);
+    assert_eq!(r.memory.read_u32(depth + 0x14).unwrap(), 0x5eed);
 }
 
 #[test]
@@ -252,4 +255,49 @@ fn presenting_and_waiting_succeed() {
     ] {
         assert_eq!(r.call(nid, [0; 4], &[]), 0);
     }
+}
+
+#[test]
+fn handle_slots_are_reused_after_destruction() {
+    let mut r = Rig::new();
+    r.init();
+    let first = r.context();
+    // Far more create/destroy cycles than the region has slots.
+    for _ in 0..3000 {
+        let ctx = r.context();
+        assert_eq!(r.call(SCE_GXM_DESTROY_CONTEXT, [ctx, 0, 0, 0], &[]), 0);
+    }
+    let live = r.context();
+    assert_ne!(live, first, "live handles stay distinct");
+    // Terminating destroys everything and a new initialisation starts clean.
+    assert_eq!(r.call(SCE_GXM_TERMINATE, [0; 4], &[]), 0);
+    r.init();
+    assert_eq!(
+        r.call(SCE_GXM_DESTROY_CONTEXT, [first, 0, 0, 0], &[]),
+        0x805b_0003
+    );
+    assert_eq!(r.context(), first, "the slots start over");
+}
+
+#[test]
+fn a_failed_output_write_does_not_consume_a_handle() {
+    let mut r = Rig::new();
+    r.init();
+    r.memory.write(P, &[0; 0x2c]).unwrap();
+    let mut cpu = Cpu::new(0);
+    cpu.r[..2].copy_from_slice(&[P, 0xdead_0000]);
+    cpu.r[13] = SP;
+    cpu.r[14] = 0x8100_0101;
+    assert!(matches!(
+        r.kernel
+            .call(SCE_GXM_CREATE_CONTEXT, &mut cpu, &mut r.memory),
+        Err(Error::Memory(_))
+    ));
+    let a = r.context();
+    r.call(SCE_GXM_DESTROY_CONTEXT, [a, 0, 0, 0], &[]);
+    assert_eq!(
+        r.context(),
+        a,
+        "the same slot, as if the failed call never happened"
+    );
 }

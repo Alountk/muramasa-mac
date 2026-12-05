@@ -4,8 +4,9 @@
 //!
 //! Handles (contexts, render targets, sync objects) are addresses in a small zeroed region of guest memory, so a
 //! stray read of one by the game finds zeros instead of faulting. Surfaces are filled into the guest's own
-//! structures with a layout of ours (the game only passes them back): word 0 is 1 when enabled, then format,
-//! type, width, height, stride in pixels, data address and output register size.
+//! structures with a layout of ours (the game only passes them back, and it stays inside their size). A colour
+//! surface: 1 when enabled, format, type, width, height, stride in pixels, data address, output register size. A
+//! depth-stencil surface (0x14 bytes): format, type, stride in samples, depth address, stencil address.
 use crate::{Error, Kernel, Res};
 use loader::Memory;
 use std::collections::HashMap;
@@ -62,7 +63,11 @@ pub struct Scene {
 #[derive(Debug, Default)]
 pub struct Gxm {
     initialized: bool,
-    next_handle: u32,
+    /// The handle region is mapped (once, for the life of the process).
+    handles_mapped: bool,
+    /// Handle slots handed out so far (the high-water mark) and slots given back, to be reused.
+    slots_used: u32,
+    free_slots: Vec<u32>,
     contexts: Vec<u32>,
     targets: HashMap<u32, Target>,
     syncs: Vec<u32>,
@@ -90,19 +95,32 @@ impl Gxm {
 }
 
 impl Kernel {
-    /// A fresh handle in the handle region (mapped on first use).
-    fn gxm_handle(&mut self, memory: &mut Memory) -> Result<u32, Error> {
-        if self.gxm.next_handle == 0 {
-            memory.map(HANDLES, HANDLES_SIZE).map_err(Error::Memory)?;
+    /// The handle the next object would get, without taking it: a call that fails later leaves nothing behind.
+    fn gxm_next_handle(&self) -> Result<u32, Error> {
+        let slot = match self.gxm.free_slots.last() {
+            Some(&slot) => slot,
+            None if (self.gxm.slots_used + 1) * HANDLE_STRIDE <= HANDLES_SIZE => {
+                self.gxm.slots_used
+            }
+            None => {
+                return Err(Error::BadArgument {
+                    nid: SCE_GXM_CREATE_CONTEXT,
+                })
+            }
+        };
+        Ok(HANDLES + slot * HANDLE_STRIDE)
+    }
+
+    /// Takes the handle [`Self::gxm_next_handle`] returned.
+    fn gxm_take_handle(&mut self) {
+        if self.gxm.free_slots.pop().is_none() {
+            self.gxm.slots_used += 1;
         }
-        if (self.gxm.next_handle + 1) * HANDLE_STRIDE > HANDLES_SIZE {
-            return Err(Error::BadArgument {
-                nid: SCE_GXM_CREATE_CONTEXT,
-            });
-        }
-        let handle = HANDLES + self.gxm.next_handle * HANDLE_STRIDE;
-        self.gxm.next_handle += 1;
-        Ok(handle)
+    }
+
+    /// Gives a handle's slot back for reuse.
+    fn gxm_release_handle(&mut self, handle: u32) {
+        self.gxm.free_slots.push((handle - HANDLES) / HANDLE_STRIDE);
     }
 
     fn word(memory: &Memory, at: u32) -> Result<u32, Error> {
@@ -156,13 +174,18 @@ impl Kernel {
                 if Self::word(memory, a0 + 16)? < MIN_PARAMETER_BUFFER {
                     return ret(ERR_INVALID_VALUE);
                 }
+                if !self.gxm.handles_mapped {
+                    memory.map(HANDLES, HANDLES_SIZE).map_err(Error::Memory)?;
+                    self.gxm.handles_mapped = true;
+                }
                 self.gxm.initialized = true;
                 return ret(0);
             }
             SCE_GXM_TERMINATE => {
-                let was = std::mem::take(&mut self.gxm.initialized);
+                let was = self.gxm.initialized;
+                // Everything is destroyed with the library; only the handle region stays mapped.
                 self.gxm = Gxm {
-                    next_handle: self.gxm.next_handle,
+                    handles_mapped: self.gxm.handles_mapped,
                     ..Gxm::default()
                 };
                 return ret(if was { 0 } else { ERR_UNINITIALIZED });
@@ -217,19 +240,20 @@ impl Kernel {
             // `int sceGxmCreateContext(const SceGxmContextParams *params, SceGxmContext **context)`.
             SCE_GXM_CREATE_CONTEXT => {
                 Self::word(memory, a0)?; // the parameters must be readable
-                let handle = self.gxm_handle(memory)?;
+                let handle = self.gxm_next_handle()?;
                 memory.write_u32(a1, handle).map_err(Error::Memory)?;
+                self.gxm_take_handle();
                 self.gxm.contexts.push(handle);
                 ret(0)
             }
             SCE_GXM_DESTROY_CONTEXT => {
                 let before = self.gxm.contexts.len();
                 self.gxm.contexts.retain(|&c| c != a0);
-                ret(if self.gxm.contexts.len() < before {
-                    0
-                } else {
-                    ERR_INVALID_VALUE
-                })
+                if self.gxm.contexts.len() == before {
+                    return ret(ERR_INVALID_VALUE);
+                }
+                self.gxm_release_handle(a0);
+                ret(0)
             }
             // `int sceGxmCreateRenderTarget(const SceGxmRenderTargetParams *params, SceGxmRenderTarget **rt)`:
             // the width and height are the halfwords at offsets 4 and 6.
@@ -241,31 +265,35 @@ impl Kernel {
                 if width == 0 || height == 0 {
                     return ret(ERR_INVALID_VALUE);
                 }
-                let handle = self.gxm_handle(memory)?;
+                let handle = self.gxm_next_handle()?;
                 memory.write_u32(a1, handle).map_err(Error::Memory)?;
+                self.gxm_take_handle();
                 self.gxm.targets.insert(handle, Target { width, height });
                 ret(0)
             }
-            SCE_GXM_DESTROY_RENDER_TARGET => ret(if self.gxm.targets.remove(&a0).is_some() {
-                0
-            } else {
-                ERR_INVALID_VALUE
-            }),
+            SCE_GXM_DESTROY_RENDER_TARGET => {
+                if self.gxm.targets.remove(&a0).is_none() {
+                    return ret(ERR_INVALID_VALUE);
+                }
+                self.gxm_release_handle(a0);
+                ret(0)
+            }
             // `int sceGxmSyncObjectCreate(SceGxmSyncObject **syncObject)`.
             SCE_GXM_SYNC_OBJECT_CREATE => {
-                let handle = self.gxm_handle(memory)?;
+                let handle = self.gxm_next_handle()?;
                 memory.write_u32(a0, handle).map_err(Error::Memory)?;
+                self.gxm_take_handle();
                 self.gxm.syncs.push(handle);
                 ret(0)
             }
             SCE_GXM_SYNC_OBJECT_DESTROY => {
                 let before = self.gxm.syncs.len();
                 self.gxm.syncs.retain(|&s| s != a0);
-                ret(if self.gxm.syncs.len() < before {
-                    0
-                } else {
-                    ERR_INVALID_VALUE
-                })
+                if self.gxm.syncs.len() == before {
+                    return ret(ERR_INVALID_VALUE);
+                }
+                self.gxm_release_handle(a0);
+                ret(0)
             }
             // `sceGxmColorSurfaceInit(surface, format, type, scaleMode, outputRegisterSize, width, height,
             // strideInPixels, data)`: five arguments are on the stack.
@@ -290,7 +318,7 @@ impl Kernel {
             }
             // `sceGxmDepthStencilSurfaceInit(surface, format, type, strideInSamples, depthData, stencilData)`.
             SCE_GXM_DEPTH_STENCIL_SURFACE_INIT => {
-                let words = [1, a1, a2, a3, arg(memory, 0)?, arg(memory, 1)?];
+                let words = [a1, a2, a3, arg(memory, 0)?, arg(memory, 1)?];
                 for (i, w) in words.iter().enumerate() {
                     memory
                         .write_u32(a0 + 4 * i as u32, *w)
