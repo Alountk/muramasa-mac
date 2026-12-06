@@ -332,3 +332,44 @@ fn a_draw_with_an_unreadable_texture_or_missing_vertices_is_skipped_without_pani
     d.stream_data = vec![Vec::new()];
     assert_eq!(render_scene(&[d], &m), Picture::black());
 }
+
+#[test]
+fn pixels_on_the_shared_diagonal_of_two_triangles_are_blended_once() {
+    // A quad mapped to the 4 x 4 pixels at the top-left corner: the diagonal runs through the pixel centres.
+    let mut d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad(WHITE),
+        uniforms([0.0, 0.0], [1.0, 1.0, 1.0, 0.5]),
+        None,
+    );
+    d.state.viewport = Some([2.0, 2.0, 2.0, -2.0, 0.0, 1.0]);
+    let p = render_scene(&[d], &memory());
+    for i in 0..4 {
+        assert_eq!(p.pixel(i, i), [128, 128, 128, 255], "diagonal pixel {i}");
+        assert_eq!(
+            p.pixel(3 - i, i),
+            [128, 128, 128, 255],
+            "anti-diagonal pixel {i}"
+        );
+    }
+    assert_eq!(p.pixel(4, 4), [0, 0, 0, 255]);
+}
+
+#[test]
+fn a_disabled_viewport_is_not_applied() {
+    let mut d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad(WHITE),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    d.state.viewport = Some([2.0, 2.0, 2.0, -2.0, 0.0, 1.0]);
+    d.state.viewport_mode = 0x10000;
+    // The set viewport would shrink the quad to 4 x 4 pixels; disabled, the default one covers the screen.
+    assert_eq!(
+        render_scene(&[d], &memory()).pixel(480, 272),
+        [255, 255, 255, 255]
+    );
+}

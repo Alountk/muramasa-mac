@@ -38,6 +38,8 @@ const FORMAT_F32: u8 = 9;
 const REG_POSITION: u16 = 0;
 const REG_COLOUR: u16 = 4;
 const REG_UV: u16 = 8;
+/// `SceGxmViewportMode`: disabled is 0x10000, enabled 0 (vita-headers `gxm.h`).
+const VIEWPORT_DISABLED: u32 = 0x0001_0000;
 const DEFAULT_VIEWPORT: [f32; 6] = [480.0, 480.0, 272.0, -272.0, 0.0, 1.0];
 
 /// An RGBA8 picture, row-major.
@@ -193,12 +195,26 @@ fn edge(a: (f32, f32), b: (f32, f32), p: (f32, f32)) -> f32 {
     (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
 }
 
+/// Whether a pixel centre exactly on the edge `from -> to` belongs to this triangle. The rule is a consistent
+/// tie-break (the two triangles that share an edge walk it in opposite directions, so exactly one owns it), so a
+/// blended pixel on a shared diagonal is drawn once, not twice.
+fn owns_edge(from: &Vertex, to: &Vertex) -> bool {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    dy > 0.0 || (dy == 0.0 && dx < 0.0)
+}
+
 fn rasterise(picture: &mut Picture, tri: [&Vertex; 3], material: &Material) {
-    let [a, b, c] = tri;
-    let area = edge((a.x, a.y), (b.x, b.y), (c.x, c.y));
+    let [a, mut b, mut c] = tri;
+    let mut area = edge((a.x, a.y), (b.x, b.y), (c.x, c.y));
     if area == 0.0 || !area.is_finite() {
         return;
     }
+    if area < 0.0 {
+        // Walk every triangle in the same direction.
+        std::mem::swap(&mut b, &mut c);
+        area = -area;
+    }
+    let owned = [owns_edge(b, c), owns_edge(c, a), owns_edge(a, b)];
     let clamp = |v: f32, hi: usize| v.max(0.0).min(hi as f32);
     let min_x = clamp(a.x.min(b.x).min(c.x).floor(), picture.width) as usize;
     let max_x = clamp(a.x.max(b.x).max(c.x).ceil(), picture.width) as usize;
@@ -207,12 +223,18 @@ fn rasterise(picture: &mut Picture, tri: [&Vertex; 3], material: &Material) {
     for y in min_y..max_y {
         for x in min_x..max_x {
             let p = (x as f32 + 0.5, y as f32 + 0.5);
-            let w0 = edge((b.x, b.y), (c.x, c.y), p) / area;
-            let w1 = edge((c.x, c.y), (a.x, a.y), p) / area;
-            let w2 = edge((a.x, a.y), (b.x, b.y), p) / area;
-            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+            let w = [
+                edge((b.x, b.y), (c.x, c.y), p),
+                edge((c.x, c.y), (a.x, a.y), p),
+                edge((a.x, a.y), (b.x, b.y), p),
+            ];
+            if w.iter()
+                .zip(owned)
+                .any(|(w, owned)| *w < 0.0 || (*w == 0.0 && !owned))
+            {
                 continue;
             }
+            let (w0, w1, w2) = (w[0] / area, w[1] / area, w[2] / area);
             let mix = |f: fn(&Vertex) -> f32| w0 * f(a) + w1 * f(b) + w2 * f(c);
             let mut rgba = [
                 mix(|v| v.colour[0]),
@@ -248,7 +270,12 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
     let mut textures: HashMap<[u32; 4], Option<Texture>> = HashMap::new();
     for draw in draws {
         let uniforms = floats(&draw.vertex_uniforms);
-        let viewport = draw.state.viewport.unwrap_or(DEFAULT_VIEWPORT);
+        // `SCE_GXM_VIEWPORT_DISABLED` (0x10000): the draw is not transformed by the viewport set earlier and covers
+        // the whole target, as the default viewport does.
+        let viewport = match draw.state.viewport {
+            Some(v) if draw.state.viewport_mode & VIEWPORT_DISABLED == 0 => v,
+            _ => DEFAULT_VIEWPORT,
+        };
         let words = draw.state.fragment_textures[0];
         // A zero scale on the texture coordinates means the program does not sample (measured on flat draws).
         let samples = uniforms

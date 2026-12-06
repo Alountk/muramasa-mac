@@ -222,11 +222,16 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
                 // Two components, in memory order; the colour decoding of them is a guess until measured.
                 FORMAT_U8U8 => [src[0], src[1], 0, 255],
                 _ => match swizzle {
-                    // ABGR, ARGB, RGBA, BGRA: the names list the components from the high byte to the low one.
-                    0 => [src[0], src[1], src[2], src[3]],
-                    1 => [src[2], src[1], src[0], src[3]],
-                    2 => [src[3], src[2], src[1], src[0]],
-                    _ => [src[1], src[2], src[3], src[0]],
+                    // `SceGxmTextureSwizzle4Mode`: the names list the components from the high byte to the low byte
+                    // of the little-endian texel; a `1` is a constant one.
+                    0 => [src[0], src[1], src[2], src[3]], // ABGR
+                    1 => [src[2], src[1], src[0], src[3]], // ARGB
+                    2 => [src[3], src[2], src[1], src[0]], // RGBA
+                    3 => [src[1], src[2], src[3], src[0]], // BGRA
+                    4 => [src[0], src[1], src[2], 255],    // 1BGR
+                    5 => [src[2], src[1], src[0], 255],    // 1RGB
+                    6 => [src[3], src[2], src[1], 255],    // RGB1
+                    _ => [src[1], src[2], src[3], 255],    // BGR1
                 },
             };
             let o = (y * width + x) * 4;

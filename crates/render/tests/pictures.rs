@@ -168,3 +168,19 @@ fn a_linear_rgba_texture_reads_row_by_row_with_its_component_order() {
     assert_eq!(t.texel(1, 0), [5, 6, 7, 8]);
     assert_eq!(t.texel(9, -4), [5, 6, 7, 8], "reads clamp to the edge");
 }
+
+#[test]
+fn the_constant_one_swizzle_modes_give_an_opaque_texel_with_the_named_component_order() {
+    let mut m = memory();
+    m.write(DATA, &[10, 20, 30, 40]).unwrap();
+    // Linear 1 x 1 U8U8U8U8, swizzle modes 4..7 in word 3 (bits 28..30).
+    let texel = |mode: u32| {
+        let words = [0, (3 << 29) | (0x0c << 24), DATA, mode << 28];
+        decode_texture(words, &m).unwrap().texel(0, 0)
+    };
+    assert_eq!(texel(4), [10, 20, 30, 255], "1BGR");
+    assert_eq!(texel(5), [30, 20, 10, 255], "1RGB");
+    assert_eq!(texel(6), [40, 30, 20, 255], "RGB1");
+    assert_eq!(texel(7), [20, 30, 40, 255], "BGR1");
+    assert_eq!(texel(3), [20, 30, 40, 10], "BGRA is still its own mode");
+}
