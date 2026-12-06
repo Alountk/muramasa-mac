@@ -66,7 +66,17 @@ fn main() {
         std::thread::Builder::new()
             .name("emulator".into())
             .stack_size(64 << 20)
-            .spawn(move || emulate(eboot, modules_dir, every, live, quit, shared))
+            .spawn(move || {
+                let done = quit.clone();
+                // A failure on this thread (a missing module, a bad ELF) must close the window, not leave it black.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    emulate(eboot, modules_dir, every, live, quit, shared)
+                }));
+                if result.is_err() {
+                    eprintln!("-- the emulator stopped on a failure (see above)");
+                }
+                done.store(true, Ordering::Relaxed);
+            })
             .expect("spawn the emulator thread")
     };
 
@@ -82,23 +92,54 @@ fn main() {
     )
     .expect("open the window");
     window.set_target_fps(60);
+    let (mut shown, mut width, mut height, mut pixels) = (0, 960, 544, vec![0u32; 960 * 544]);
     while window.is_open() && !window.is_key_down(Key::Escape) && !quit.load(Ordering::Relaxed) {
+        // A key released while another application is in front is never reported to this window, so nothing
+        // counts as held unless the window is in front.
         let mut held = 0;
-        for (key, bit) in KEYS.iter().chain(SHOULDERS.iter()) {
-            if window.is_key_down(*key) {
-                held |= bit;
+        if window.is_active() {
+            for (key, bit) in KEYS.iter().chain(SHOULDERS.iter()) {
+                if window.is_key_down(*key) {
+                    held |= bit;
+                }
             }
         }
         live.store(held, Ordering::Relaxed);
-        let s = shared.lock().expect("picture lock");
+        // Copy the newest picture and let go of the lock: `update_with_buffer` sleeps to keep 60 frames a second,
+        // and the emulator must not wait for that.
+        {
+            let s = shared.lock().expect("picture lock");
+            if s.made != shown {
+                shown = s.made;
+                (width, height) = (s.width, s.height);
+                pixels.clone_from(&s.pixels);
+            }
+        }
         window
-            .update_with_buffer(&s.pixels, s.width, s.height)
+            .update_with_buffer(&pixels, width, height)
             .expect("update the window");
     }
     // The game may be deep in a loop with no way to stop it from here: end the process, workers and all.
     drop(worker);
     std::process::exit(0);
 }
+
+/// macOS throttles the threads of a process with a window that is not in front (they ran at a few percent of a
+/// core); asking for a user-initiated quality of service keeps the emulator at full speed.
+#[cfg(target_os = "macos")]
+fn run_at_full_speed() {
+    extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+    // SAFETY: a plain system call that only changes the calling thread's scheduling class.
+    unsafe {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_at_full_speed() {}
 
 fn emulate(
     eboot: PathBuf,
@@ -108,6 +149,7 @@ fn emulate(
     quit: Arc<AtomicBool>,
     shared: Arc<Mutex<Shared>>,
 ) {
+    run_at_full_speed();
     let mut system = System::new();
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
     system.kernel.live_buttons = Some(live);
@@ -136,47 +178,54 @@ fn emulate(
 
     // Frames presented over the whole run (the kernel's counter restarts when the library is terminated).
     let (mut total, mut seen) = (0u64, 0u64);
+    // After every step: draw the frame just presented, when it is one of the Nth.
+    let mut capture = |system: &System| {
+        let now = u64::from(system.kernel.gxm().presented);
+        if now == seen {
+            return;
+        }
+        total += now.saturating_sub(if now < seen { 0 } else { seen });
+        seen = now;
+        if total % every != 0 {
+            return;
+        }
+        let draws = system.kernel.draws();
+        let Some(scene) = draws
+            .scene_for_sync(system.kernel.gxm().last_presented)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let picture = render::render_scene(scene, &system.memory);
+        let mut s = shared.lock().expect("picture lock");
+        s.width = picture.width;
+        s.height = picture.height;
+        s.pixels = picture
+            .rgba
+            .chunks_exact(4)
+            .map(|p| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
+            .collect();
+        s.made += 1;
+    };
+    let mut failed = false;
     for (name, start) in starts {
         eprintln!("-- {name}: start at {start:#x}");
-        let result = system.run_thread_observed(
-            &mut cpu,
-            start,
-            &[0, 0],
-            u64::MAX,
-            |_, _| {},
-            |system| {
-                let now = u64::from(system.kernel.gxm().presented);
-                if now == seen {
-                    return;
-                }
-                total += now.saturating_sub(if now < seen { 0 } else { seen });
-                seen = now;
-                if total % every != 0 {
-                    return;
-                }
-                let draws = system.kernel.draws();
-                let Some(scene) = draws
-                    .scene_for_sync(system.kernel.gxm().last_presented)
-                    .filter(|s| !s.is_empty())
-                else {
-                    return;
-                };
-                let picture = render::render_scene(scene, &system.memory);
-                let mut s = shared.lock().expect("picture lock");
-                s.width = picture.width;
-                s.height = picture.height;
-                s.pixels = picture
-                    .rgba
-                    .chunks_exact(4)
-                    .map(|p| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
-                    .collect();
-                s.made += 1;
-            },
-        );
+        let result =
+            system.run_thread_observed(&mut cpu, start, &[0, 0], u64::MAX, |_, _| {}, &mut capture);
         if let Err(e) = result {
             eprintln!("-- {name}: stopped: {e:?}");
+            failed = true;
             break;
         }
+    }
+    // A start routine returns once its own thread ends, while the threads it created go on: keep running them
+    // until the window closes.
+    while !failed && !quit.load(Ordering::Relaxed) {
+        if let Err(e) = system.step(&mut cpu) {
+            eprintln!("-- stopped: {e:?}");
+            break;
+        }
+        capture(&system);
     }
     quit.store(true, Ordering::Relaxed);
 }
