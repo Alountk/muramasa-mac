@@ -816,7 +816,21 @@ impl System {
         entry: u32,
         args: &[u32],
         max_steps: u64,
+        on_event: impl FnMut(&Cpu, &Event),
+    ) -> Result<i32, SystemError> {
+        self.run_thread_observed(cpu, entry, args, max_steps, on_event, |_| {})
+    }
+
+    /// Like [`System::run_thread`], and after every step `on_step` sees the whole system (memory and kernel), for
+    /// observers that need to read guest state while the thread runs, such as a periodic screenshot.
+    pub fn run_thread_observed(
+        &mut self,
+        cpu: &mut Cpu,
+        entry: u32,
+        args: &[u32],
+        max_steps: u64,
         mut on_event: impl FnMut(&Cpu, &Event),
+        mut on_step: impl FnMut(&System),
     ) -> Result<i32, SystemError> {
         let caller = self.kernel.cur_uid_public();
         let uid = self
@@ -833,6 +847,7 @@ impl System {
             }
             let event = self.step(cpu)?;
             on_event(cpu, &event);
+            on_step(self);
             steps += 1;
         }
         let status = self.kernel.reap_thread(uid);

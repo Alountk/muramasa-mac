@@ -66,34 +66,55 @@ fn main() {
     let mut total = 0u64;
     let mut tail: std::collections::VecDeque<String> = Default::default();
     let mut calls = 0u32;
+    let png_every: Option<usize> = std::env::var("MURAMASA_PNG_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    let mut last_dumped = 0usize;
     for (name, start) in starts {
         println!("-- {name}: start at {start:#x}");
         let mut stop = None;
-        let result = system.run_thread(&mut cpu, start, &[0, 0], max_steps, |cpu, event| {
-            total += 1;
-            tail.push_back(format!("pc {:#010x} {event:?}", cpu.r[15]));
-            if tail.len() > 12 {
-                tail.pop_front();
-            }
-            if let Event::Called { library, nid, args } | Event::Unhandled { library, nid, args } =
-                event
-            {
-                let marker = if matches!(event, Event::Unhandled { .. }) {
-                    "UNHANDLED "
-                } else {
-                    ""
-                };
-                let label = names.get(nid).map_or("?", String::as_str);
-                println!(
+        let result = system.run_thread_observed(
+            &mut cpu,
+            start,
+            &[0, 0],
+            max_steps,
+            |cpu, event| {
+                total += 1;
+                tail.push_back(format!("pc {:#010x} {event:?}", cpu.r[15]));
+                if tail.len() > 12 {
+                    tail.pop_front();
+                }
+                if let Event::Called { library, nid, args }
+                | Event::Unhandled { library, nid, args } = event
+                {
+                    let marker = if matches!(event, Event::Unhandled { .. }) {
+                        "UNHANDLED "
+                    } else {
+                        ""
+                    };
+                    let label = names.get(nid).map_or("?", String::as_str);
+                    println!(
                     "{total:>9}: {marker}{library}::{label} ({nid:#x}) r0={:#x} r1={:#x} r2={:#x}",
                     args[0], args[1], args[2]
                 );
-                calls += 1;
-                if calls >= max_calls && stop.is_none() {
-                    stop = Some(());
+                    calls += 1;
+                    if calls >= max_calls && stop.is_none() {
+                        stop = Some(());
+                    }
                 }
-            }
-        });
+            },
+            |system| {
+                // MURAMASA_PNG_EVERY=N writes MURAMASA_PNG's picture again each time N more scenes have ended,
+                // as `<stem>_<scene count>.png`, to find the title screen and the menu in one run.
+                let scenes = system.kernel.gxm().finished_scenes.len();
+                if let Some(every) = png_every.filter(|&n| n > 0) {
+                    if scenes != last_dumped && scenes % every == 0 {
+                        last_dumped = scenes;
+                        write_picture(system, Some(scenes));
+                    }
+                }
+            },
+        );
         match result {
             Ok(status) => {
                 println!("-- {name}: start ended with status {status:#x}");
@@ -116,17 +137,30 @@ fn main() {
     }
 }
 
-fn gxm_report(system: &System) {
-    // MURAMASA_PNG=path writes a picture of the last scene that ended (software renderer, see crates/render).
-    if let Some(path) =
-        std::env::var_os("MURAMASA_PNG").filter(|_| !system.kernel.draws().last_scene.is_empty())
-    {
-        let picture = render::render_scene(&system.kernel.draws().last_scene, &system.memory);
-        match std::fs::write(&path, picture.to_png()) {
-            Ok(()) => println!("wrote {}", path.to_string_lossy()),
-            Err(e) => println!("cannot write {}: {e}", path.to_string_lossy()),
-        }
+/// Writes MURAMASA_PNG's picture of the last scene that ended (software renderer, see crates/render); with a
+/// scene count the file name gets `_<count>` before the extension.
+fn write_picture(system: &System, scenes: Option<usize>) {
+    let Some(mut path) = std::env::var_os("MURAMASA_PNG").map(PathBuf::from) else {
+        return;
+    };
+    if system.kernel.draws().last_scene.is_empty() {
+        return;
     }
+    if let Some(n) = scenes {
+        let stem = path
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        path.set_file_name(format!("{stem}_{n}.png"));
+    }
+    let picture = render::render_scene(&system.kernel.draws().last_scene, &system.memory);
+    match std::fs::write(&path, picture.to_png()) {
+        Ok(()) => println!("wrote {}", path.display()),
+        Err(e) => println!("cannot write {}: {e}", path.display()),
+    }
+}
+
+fn gxm_report(system: &System) {
+    write_picture(system, None);
     {
         let gxm = system.kernel.gxm();
         println!(
