@@ -637,14 +637,16 @@ fn a_scene_keeps_a_bounded_amount_of_stream_data_and_the_next_scene_starts_again
     );
     let id = r.memory.read_u32(OUT).unwrap();
     let (attrs, streams) = (DATA + 0x400, DATA + 0x440);
-    // One attribute and one stream of stride 32; the indices 0 and 32767 make every draw read 1 MiB.
+    // One attribute and two streams of stride 32; the indices 0 and 32767 make every draw read 1 MiB from each.
     r.memory.write(attrs, &[0, 0, 0, 0, 9, 2, 0, 0]).unwrap();
-    r.memory.write(streams, &[32, 0, 0, 0]).unwrap();
+    r.memory
+        .write(streams, &[32, 0, 0, 0, 32, 0, 0, 0])
+        .unwrap();
     assert_eq!(
         r.call(
             SCE_GXM_SHADER_PATCHER_CREATE_VERTEX_PROGRAM,
             [patcher, id, attrs, 1],
-            &[streams, 1, OUT],
+            &[streams, 2, OUT],
             &[]
         ),
         0
@@ -665,6 +667,7 @@ fn a_scene_keeps_a_bounded_amount_of_stream_data_and_the_next_scene_starts_again
     const BUFFER: u32 = 0x7100_0000;
     r.memory.map(BUFFER, 1 << 20).unwrap();
     r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 0, BUFFER, 0], &[], &[]);
+    r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 1, BUFFER, 0], &[], &[]);
     let indices = DATA + 0x700;
     r.memory.write(indices, &[0, 0, 0xff, 0x7f]).unwrap();
     let kept = |r: &Rig| {
@@ -675,6 +678,17 @@ fn a_scene_keeps_a_bounded_amount_of_stream_data_and_the_next_scene_starts_again
             .filter(|d| d.stream_data.iter().any(|s| !s.is_empty()))
             .count()
     };
+    let half_kept = |r: &Rig| {
+        r.kernel
+            .draws()
+            .current
+            .iter()
+            .filter(|d| {
+                d.stream_data.iter().any(Vec::is_empty)
+                    && d.stream_data.iter().any(|s| !s.is_empty())
+            })
+            .count()
+    };
     for _ in 0..40 {
         assert_eq!(r.call(SCE_GXM_DRAW, [c, 4, 0, indices], &[2], &[]), 0);
     }
@@ -683,10 +697,8 @@ fn a_scene_keeps_a_bounded_amount_of_stream_data_and_the_next_scene_starts_again
         40,
         "every draw is still recorded"
     );
-    assert_eq!(
-        kept(&r),
-        32,
-        "32 MiB of stream data, then layouts and indices only"
-    );
+    // 2 MiB a draw: 15 draws fit in 32 MiB once the indices are counted, and the 16th keeps none of its streams.
+    assert_eq!(kept(&r), 15);
+    assert_eq!(half_kept(&r), 0, "a draw keeps all of its streams or none");
     assert_eq!(r.kernel.draws().current[39].indices, [0, 32767]);
 }

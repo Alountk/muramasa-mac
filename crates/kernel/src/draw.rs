@@ -310,27 +310,39 @@ impl Kernel {
                 .vertex_layout(state.vertex_program)
                 .cloned()
                 .unwrap_or_default();
-            let indices = read_indices(memory, a2, a3, extra[0]);
-            let vertices = indices.iter().max().map_or(0, |m| *m as usize + 1);
             let mut budget = MAX_SCENE_GEOMETRY - self.draws.geometry_bytes;
-            let stream_data: Vec<Vec<u8>> = vertex_layout
+            let mut indices = read_indices(memory, a2, a3, extra[0]);
+            if indices.len() * 4 > budget {
+                indices.clear();
+            }
+            budget -= indices.len() * 4;
+            let vertices = indices.iter().max().map_or(0, |m| *m as usize + 1);
+            // A stream is kept when the address is set and its size is sane; the draw's streams are kept together
+            // or not at all, so a draw never holds half of its geometry.
+            let wanted: Vec<Option<(u32, usize)>> = vertex_layout
                 .streams
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
                     let address = state.streams.get(i).copied().unwrap_or(0);
                     let len = vertices.saturating_mul(s.stride as usize);
-                    if address == 0 || len == 0 || len > MAX_STREAM_SNAPSHOT || len > budget {
-                        return Vec::new();
-                    }
-                    let bytes = memory
-                        .read(address, len)
-                        .map(<[u8]>::to_vec)
-                        .unwrap_or_default();
-                    budget -= bytes.len();
-                    bytes
+                    (address != 0 && len != 0 && len <= MAX_STREAM_SNAPSHOT)
+                        .then_some((address, len))
                 })
                 .collect();
+            let total: usize = wanted.iter().flatten().map(|w| w.1).sum();
+            let fits = total <= budget;
+            let stream_data: Vec<Vec<u8>> = wanted
+                .iter()
+                .map(|w| match w {
+                    Some((address, len)) if fits => memory
+                        .read(*address, *len)
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            budget -= stream_data.iter().map(Vec::len).sum::<usize>();
             self.draws.total += 1;
             if self.draws.current.len() < MAX_DRAWS {
                 self.draws.geometry_bytes = MAX_SCENE_GEOMETRY - budget;
