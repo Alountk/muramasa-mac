@@ -182,6 +182,31 @@ fn report(e: &SystemError, cpu: &Cpu, system: &System) {
             system.kernel.draws().last_scene.len()
         );
     }
+    // MURAMASA_DRAWS=1 lists the draws of the last scene that ended.
+    if std::env::var_os("MURAMASA_DRAWS").is_some() {
+        let patchers = system.kernel.patchers();
+        for (i, d) in system.kernel.draws().last_scene.iter().enumerate() {
+            let prog = |h: u32| {
+                patchers
+                    .program_of(h)
+                    .map_or("?".to_string(), |(a, _)| format!("{a:#x}"))
+            };
+            let st = &d.state;
+            println!(
+                "draw {i}: prim {:#x} idx {} x{} vp {:?} vprog {} fprog {} stream0 {:#x} tex0 {:x?} uni {}+{}",
+                d.primitive,
+                d.index_format,
+                d.index_count,
+                st.viewport,
+                prog(st.vertex_program),
+                prog(st.fragment_program),
+                st.streams[0],
+                st.fragment_textures[0],
+                d.vertex_uniforms.len(),
+                d.fragment_uniforms.len()
+            );
+        }
+    }
     for v in system.unbound_variables() {
         println!("unbound imported variable {:#010x} ({})", v.nid, v.library);
     }
