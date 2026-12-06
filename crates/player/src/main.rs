@@ -218,14 +218,15 @@ fn emulate(
             break;
         }
     }
-    // A start routine returns once its own thread ends, while the threads it created go on: keep running them
-    // until the window closes.
-    while !failed && !quit.load(Ordering::Relaxed) {
-        if let Err(e) = system.step(&mut cpu) {
-            eprintln!("-- stopped: {e:?}");
-            break;
+    // The game's main loop runs inside the executable's start routine, so this is only reached when it ends or
+    // fails. The bootstrap context the routine returns to is not code (it starts at 0), and the scheduler has no
+    // idle state to run the remaining threads from here: stop, and leave the last picture in the window.
+    if !failed {
+        eprintln!("-- the start routine returned; the last picture stays in the window until it is closed");
+        while !quit.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        capture(&system);
+        return;
     }
     quit.store(true, Ordering::Relaxed);
 }
