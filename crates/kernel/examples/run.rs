@@ -73,7 +73,9 @@ fn main() {
     starts.push(("eboot".to_string(), loaded.start | 1));
 
     let mut total = 0u64;
-    let mut tail: std::collections::VecDeque<String> = Default::default();
+    // The last events, kept cheap: an executed instruction is only its address (formatting a line per instruction
+    // dominated the run time).
+    let mut tail: std::collections::VecDeque<(u32, Option<String>)> = Default::default();
     let mut calls = 0u32;
     let png_every: Option<usize> = std::env::var("MURAMASA_PNG_EVERY")
         .ok()
@@ -90,7 +92,10 @@ fn main() {
             max_steps,
             |cpu, event| {
                 total += 1;
-                tail.push_back(format!("pc {:#010x} {event:?}", cpu.r[15]));
+                tail.push_back((
+                    cpu.r[15],
+                    (!matches!(event, Event::Executed)).then(|| format!("{event:?}")),
+                ));
                 if tail.len() > 12 {
                     tail.pop_front();
                 }
@@ -139,8 +144,11 @@ fn main() {
             Err(e) => {
                 report(&e, &cpu, &system);
                 println!("last events:");
-                for line in &tail {
-                    println!("  {line}");
+                for (pc, event) in &tail {
+                    match event {
+                        Some(event) => println!("  pc {pc:#010x} {event}"),
+                        None => println!("  pc {pc:#010x} Executed"),
+                    }
                 }
                 return;
             }

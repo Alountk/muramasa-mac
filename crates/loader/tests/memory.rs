@@ -274,3 +274,45 @@ fn a_fixup_record_may_end_on_the_last_byte_of_the_address_space() {
     m.write_u16(0x8100_0014, 0xf2c0).unwrap();
     bind_variable(&mut m, &variable(0xffff_ffec), 0x8234_5678).unwrap();
 }
+
+#[test]
+fn regions_mapped_out_of_order_are_found_and_the_last_hit_never_misleads() {
+    let mut m = Memory::new();
+    // Mapped high to low, with gaps, so the address order differs from the order of mapping.
+    for (base, fill) in [(0x9000_0000u32, 9u8), (0x1000_0000, 1), (0x5000_0000, 5)] {
+        m.map(base, 0x100).unwrap();
+        m.write(base, &[fill; 0x100]).unwrap();
+    }
+    // Alternate between regions (each access changes the region the cache remembers) and check every byte class.
+    for _ in 0..3 {
+        for (base, fill) in [(0x1000_0000u32, 1u8), (0x9000_0000, 9), (0x5000_0000, 5)] {
+            assert_eq!(m.read_u8(base).unwrap(), fill);
+            assert_eq!(m.read_u8(base + 0xff).unwrap(), fill);
+            // One past the end, and a range that straddles the end, are not mapped even though the cached region
+            // starts right below them.
+            assert!(m.read_u8(base + 0x100).is_err());
+            assert!(m.read(base + 0xfe, 4).is_err());
+        }
+    }
+    // Below the lowest region and in the gaps.
+    assert!(m.read_u8(0x0fff_ffff).is_err());
+    assert!(m.read_u8(0x3000_0000).is_err());
+    assert!(m.read_u8(0xffff_ffff).is_err());
+}
+
+#[test]
+fn a_remembered_region_that_is_unmapped_is_not_read_again() {
+    let mut m = Memory::new();
+    m.map(0x1000_0000, 0x100).unwrap();
+    m.map(0x2000_0000, 0x100).unwrap();
+    assert_eq!(m.read_u8(0x2000_0000).unwrap(), 0);
+    assert!(m.unmap(0x2000_0000));
+    assert!(
+        m.read_u8(0x2000_0000).is_err(),
+        "the cache must not outlive the region"
+    );
+    // The remaining region still works, and an index the cache holds past the end is harmless.
+    assert_eq!(m.read_u8(0x1000_0000).unwrap(), 0);
+    assert!(m.unmap(0x1000_0000));
+    assert!(m.read_u8(0x1000_0000).is_err());
+}

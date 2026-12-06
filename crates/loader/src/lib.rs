@@ -27,6 +27,9 @@ struct Region {
 #[derive(Default)]
 pub struct Memory {
     regions: Vec<Region>,
+    /// Index of the region the last access hit: most accesses land in the same region as the one before, so it is
+    /// tried first (an index past the end, or a region that does not hold the range, falls back to the scan).
+    last: std::cell::Cell<usize>,
 }
 
 impl Memory {
@@ -45,22 +48,36 @@ impl Memory {
         {
             return Err(Error::BadRegion);
         }
-        self.regions.push(Region {
-            base,
-            data: vec![0; size as usize],
-        });
+        // Regions never overlap, and they are kept in address order so an access finds its region by bisection.
+        let at = self.regions.partition_point(|r| r.base < base);
+        self.regions.insert(
+            at,
+            Region {
+                base,
+                data: vec![0; size as usize],
+            },
+        );
         Ok(())
     }
 
     fn locate(&self, va: u32, len: usize) -> Result<(usize, usize), Error> {
-        self.regions
-            .iter()
-            .enumerate()
-            .find_map(|(i, r)| {
-                let at = usize::try_from(va.checked_sub(r.base)?).ok()?;
-                (at.checked_add(len)? <= r.data.len()).then_some((i, at))
-            })
-            .ok_or(Error::Unmapped(va))
+        let within = |r: &Region| {
+            let at = usize::try_from(va.checked_sub(r.base)?).ok()?;
+            (at.checked_add(len)? <= r.data.len()).then_some(at)
+        };
+        let cached = self.last.get();
+        if let Some(at) = self.regions.get(cached).and_then(within) {
+            return Ok((cached, at));
+        }
+        // The only region that can hold `va` is the last one that starts at or before it.
+        let i = self
+            .regions
+            .partition_point(|r| r.base <= va)
+            .checked_sub(1)
+            .ok_or(Error::Unmapped(va))?;
+        let at = within(&self.regions[i]).ok_or(Error::Unmapped(va))?;
+        self.last.set(i);
+        Ok((i, at))
     }
 
     pub fn read(&self, va: u32, len: usize) -> Result<&[u8], Error> {
