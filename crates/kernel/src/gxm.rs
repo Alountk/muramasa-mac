@@ -81,6 +81,8 @@ pub struct Gxm {
     pub finished_scenes: Vec<Scene>,
     /// How many display-queue entries were added.
     pub presented: u32,
+    /// The buffer the latest display-queue entry shows (its `newBuffer`).
+    pub last_presented: u32,
 }
 
 impl Gxm {
@@ -363,7 +365,10 @@ impl Kernel {
             }
             SCE_GXM_END_SCENE => match self.gxm.scene.take() {
                 Some(scene) if scene.context == a0 => {
-                    self.draw_end_scene();
+                    // Word 7 of the colour surface is the address of the buffer it draws into (see
+                    // `sceGxmColorSurfaceInit` above).
+                    let buffer = memory.read_u32(scene.color_surface.wrapping_add(28)).ok();
+                    self.draw_end_scene(buffer);
                     self.gxm.finished_scenes.push(scene);
                     ret(0)
                 }
@@ -375,6 +380,7 @@ impl Kernel {
             // `sceGxmDisplayQueueAddEntry(oldBuffer, newBuffer, callbackData)`.
             SCE_GXM_DISPLAY_QUEUE_ADD_ENTRY => {
                 self.gxm.presented += 1;
+                self.gxm.last_presented = a1;
                 ret(0)
             }
             SCE_GXM_FINISH | SCE_GXM_PAD_HEARTBEAT | SCE_GXM_DISPLAY_QUEUE_FINISH => ret(0),

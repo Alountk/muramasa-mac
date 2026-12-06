@@ -27,6 +27,9 @@ fn main() {
     let names = import_names();
 
     let mut system = System::new();
+    system
+        .kernel
+        .set_keep_scenes_by_buffer(std::env::var_os("MURAMASA_PNG_EVERY").is_some());
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
     system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
@@ -184,20 +187,26 @@ fn parse_pad(spec: &str) -> Vec<kernel::PadPress> {
 
 /// Writes MURAMASA_PNG's picture of the last scene that ended (software renderer, see crates/render); with a
 /// frame count the file name gets `_<count>` before the extension.
-fn write_picture(system: &System, scenes: Option<usize>) {
+fn write_picture(system: &System, frames: Option<usize>) {
     let Some(mut path) = std::env::var_os("MURAMASA_PNG").map(PathBuf::from) else {
         return;
     };
-    if system.kernel.draws().last_scene.is_empty() {
+    // A periodic picture shows the scene that drew into the buffer just presented; the final one, the last scene.
+    let draws = system.kernel.draws();
+    let scene = match frames {
+        Some(_) => draws.scene_for_buffer(system.kernel.gxm().last_presented),
+        None => Some(draws.last_scene.as_slice()),
+    };
+    let Some(scene) = scene.filter(|s| !s.is_empty()) else {
         return;
-    }
-    if let Some(n) = scenes {
+    };
+    if let Some(n) = frames {
         let stem = path
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         path.set_file_name(format!("{stem}_{n}.png"));
     }
-    let picture = render::render_scene(&system.kernel.draws().last_scene, &system.memory);
+    let picture = render::render_scene(scene, &system.memory);
     match std::fs::write(&path, picture.to_png()) {
         Ok(()) => println!("wrote {}", path.display()),
         Err(e) => println!("cannot write {}: {e}", path.display()),
