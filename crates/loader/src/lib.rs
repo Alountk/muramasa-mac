@@ -60,9 +60,11 @@ impl Memory {
         Ok(())
     }
 
+    #[inline]
     fn locate(&self, va: u32, len: usize) -> Result<(usize, usize), Error> {
         let within = |r: &Region| {
             let at = usize::try_from(va.checked_sub(r.base)?).ok()?;
+            // `len` can be any size a caller asks for; `at` is below 2^32, so only the sum needs checking.
             (at.checked_add(len)? <= r.data.len()).then_some(at)
         };
         let cached = self.last.get();
@@ -115,28 +117,45 @@ impl Memory {
         self.regions.len() != before
     }
 
+    /// `N` bytes at `va` as an array. A fixed length lets the copy be a few loads instead of a call to `memmove`;
+    /// the scalar reads and writes below are the hottest paths of the interpreter.
+    #[inline]
+    fn load<const N: usize>(&self, va: u32) -> Result<[u8; N], Error> {
+        let (i, at) = self.locate(va, N)?;
+        let mut out = [0u8; N];
+        out.copy_from_slice(&self.regions[i].data[at..at + N]);
+        Ok(out)
+    }
+
+    #[inline]
+    fn store<const N: usize>(&mut self, va: u32, bytes: [u8; N]) -> Result<(), Error> {
+        let (i, at) = self.locate(va, N)?;
+        self.regions[i].data[at..at + N].copy_from_slice(&bytes);
+        Ok(())
+    }
+
     pub fn read_u8(&self, va: u32) -> Result<u8, Error> {
-        Ok(self.read(va, 1)?[0])
+        Ok(self.load::<1>(va)?[0])
     }
 
     pub fn write_u8(&mut self, va: u32, v: u8) -> Result<(), Error> {
-        self.write(va, &[v])
+        self.store(va, [v])
     }
 
     pub fn read_u16(&self, va: u32) -> Result<u16, Error> {
-        Ok(u16::from_le_bytes(self.read(va, 2)?.try_into().unwrap()))
+        Ok(u16::from_le_bytes(self.load(va)?))
     }
 
     pub fn read_u32(&self, va: u32) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(self.read(va, 4)?.try_into().unwrap()))
+        Ok(u32::from_le_bytes(self.load(va)?))
     }
 
     pub fn write_u16(&mut self, va: u32, v: u16) -> Result<(), Error> {
-        self.write(va, &v.to_le_bytes())
+        self.store(va, v.to_le_bytes())
     }
 
     pub fn write_u32(&mut self, va: u32, v: u32) -> Result<(), Error> {
-        self.write(va, &v.to_le_bytes())
+        self.store(va, v.to_le_bytes())
     }
 }
 

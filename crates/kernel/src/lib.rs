@@ -757,7 +757,15 @@ impl System {
         }
     }
 
+    #[inline(always)]
     fn check_watch(&mut self, cpu: &Cpu, what: &str, pc: u32) {
+        if self.watch.is_some() {
+            self.report_watch(cpu, what, pc);
+        }
+    }
+
+    #[cold]
+    fn report_watch(&mut self, cpu: &Cpu, what: &str, pc: u32) {
         let Some(at) = self.watch else { return };
         let Ok(now) = self.memory.read(at, 8) else {
             return;
