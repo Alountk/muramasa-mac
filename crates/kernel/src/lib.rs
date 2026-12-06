@@ -27,6 +27,7 @@ use loader::{Import, Loaded, Memory};
 use sce::Module;
 use sched::{State, Thread, Wait, MAIN_PRIORITY};
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use sync::{EventFlag, LwCond, MutexKind, MutexState};
 
 pub use audio::*;
@@ -626,11 +627,30 @@ pub enum SystemError {
     StepLimit,
 }
 
+/// A hasher for guest addresses: the table of stubs is looked up on every instruction, and the default hasher
+/// (SipHash) cost more than the instruction itself. Addresses are 32-bit and not attacker-chosen keys here.
+#[derive(Default)]
+struct AddressHasher(u64);
+
+impl std::hash::Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.0 = u64::from(v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
 /// The guest memory, the kernel and the table of import stubs: everything the CPU runs against.
 pub struct System {
     pub memory: Memory,
     pub kernel: Kernel,
-    stubs: HashMap<u32, Import>,
+    stubs: HashMap<u32, Import, BuildHasherDefault<AddressHasher>>,
     /// Imported variables whose exporting module is not loaded yet.
     pending_variables: Vec<loader::VariableImport>,
     next_module_base: u32,
@@ -660,7 +680,7 @@ impl System {
         System {
             memory: Memory::new(),
             kernel: Kernel::new(),
-            stubs: HashMap::new(),
+            stubs: HashMap::default(),
             pending_variables: Vec::new(),
             next_module_base: MODULE_REGION,
             lenient: false,
