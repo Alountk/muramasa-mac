@@ -275,7 +275,9 @@ impl Kernel {
                 // An empty array may come with a null pointer (a clear program has no attributes).
                 let mut layout = VertexLayout::default();
                 for i in 0..a3 {
-                    let at = a2 + i * ATTRIBUTE_SIZE;
+                    let at = a2
+                        .checked_add(i * ATTRIBUTE_SIZE)
+                        .ok_or(Error::BadArgument { nid })?;
                     let b = memory
                         .read(at, ATTRIBUTE_SIZE as usize)
                         .map_err(Error::Memory)?;
@@ -288,7 +290,9 @@ impl Kernel {
                     });
                 }
                 for i in 0..stream_count {
-                    let at = streams + i * STREAM_SIZE;
+                    let at = streams
+                        .checked_add(i * STREAM_SIZE)
+                        .ok_or(Error::BadArgument { nid })?;
                     let b = memory
                         .read(at, STREAM_SIZE as usize)
                         .map_err(Error::Memory)?;

@@ -611,3 +611,82 @@ fn a_draw_without_readable_indices_records_none_and_still_succeeds() {
     assert!(d.indices.is_empty());
     assert!(d.stream_data.is_empty() || d.stream_data.iter().all(Vec::is_empty));
 }
+
+#[test]
+fn a_scene_keeps_a_bounded_amount_of_stream_data_and_the_next_scene_starts_again() {
+    let mut r = Rig::new();
+    let c = r.context;
+    const PROGRAM: u32 = DATA + 0x200;
+    r.memory.write(PROGRAM, b"GXP\0").unwrap();
+    r.memory.write_u32(PROGRAM + 4, 0x0200_0501).unwrap();
+    r.memory.write_u32(PROGRAM + 8, 0x100).unwrap();
+    r.memory.write(P, &[0; 0x44]).unwrap();
+    assert_eq!(
+        r.call(SCE_GXM_SHADER_PATCHER_CREATE, [P, OUT, 0, 0], &[], &[]),
+        0
+    );
+    let patcher = r.memory.read_u32(OUT).unwrap();
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_REGISTER_PROGRAM,
+            [patcher, PROGRAM, OUT, 0],
+            &[],
+            &[]
+        ),
+        0
+    );
+    let id = r.memory.read_u32(OUT).unwrap();
+    let (attrs, streams) = (DATA + 0x400, DATA + 0x440);
+    // One attribute and one stream of stride 32; the indices 0 and 32767 make every draw read 1 MiB.
+    r.memory.write(attrs, &[0, 0, 0, 0, 9, 2, 0, 0]).unwrap();
+    r.memory.write(streams, &[32, 0, 0, 0]).unwrap();
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_CREATE_VERTEX_PROGRAM,
+            [patcher, id, attrs, 1],
+            &[streams, 1, OUT],
+            &[]
+        ),
+        0
+    );
+    let vertex = r.memory.read_u32(OUT).unwrap();
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_CREATE_FRAGMENT_PROGRAM,
+            [patcher, id, 0, 0],
+            &[0, 0, OUT],
+            &[]
+        ),
+        0
+    );
+    let fragment = r.memory.read_u32(OUT).unwrap();
+    r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, vertex, 0, 0], &[], &[]);
+    r.call(SCE_GXM_SET_FRAGMENT_PROGRAM, [c, fragment, 0, 0], &[], &[]);
+    const BUFFER: u32 = 0x7100_0000;
+    r.memory.map(BUFFER, 1 << 20).unwrap();
+    r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 0, BUFFER, 0], &[], &[]);
+    let indices = DATA + 0x700;
+    r.memory.write(indices, &[0, 0, 0xff, 0x7f]).unwrap();
+    let kept = |r: &Rig| {
+        r.kernel
+            .draws()
+            .current
+            .iter()
+            .filter(|d| d.stream_data.iter().any(|s| !s.is_empty()))
+            .count()
+    };
+    for _ in 0..40 {
+        assert_eq!(r.call(SCE_GXM_DRAW, [c, 4, 0, indices], &[2], &[]), 0);
+    }
+    assert_eq!(
+        r.kernel.draws().current.len(),
+        40,
+        "every draw is still recorded"
+    );
+    assert_eq!(
+        kept(&r),
+        32,
+        "32 MiB of stream data, then layouts and indices only"
+    );
+    assert_eq!(r.kernel.draws().current[39].indices, [0, 32767]);
+}

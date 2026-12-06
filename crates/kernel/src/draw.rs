@@ -111,6 +111,9 @@ pub struct DrawCall {
 
 /// The most bytes one stream of one draw snapshot keeps.
 const MAX_STREAM_SNAPSHOT: usize = 1 << 20;
+/// The most stream bytes the draws of one scene keep together (the last scene is kept too, so twice this at most).
+/// A draw that would pass it keeps its layout and indices but no stream bytes.
+const MAX_SCENE_GEOMETRY: usize = 32 << 20;
 /// The most indices one draw snapshot keeps.
 const MAX_INDICES: u32 = 1 << 16;
 
@@ -148,6 +151,8 @@ pub struct Draws {
     pub last_scene: Vec<DrawCall>,
     /// Every draw since the library started.
     pub total: u64,
+    /// Bytes of stream data the scene being recorded keeps.
+    geometry_bytes: usize,
 }
 
 impl Draws {
@@ -180,6 +185,7 @@ impl Kernel {
     /// A scene began: it starts with no draws.
     pub(crate) fn draw_begin_scene(&mut self) {
         self.draws.current.clear();
+        self.draws.geometry_bytes = 0;
     }
 
     /// The draws of the scene being recorded and of the last scene that ended.
@@ -306,24 +312,28 @@ impl Kernel {
                 .unwrap_or_default();
             let indices = read_indices(memory, a2, a3, extra[0]);
             let vertices = indices.iter().max().map_or(0, |m| *m as usize + 1);
-            let stream_data = vertex_layout
+            let mut budget = MAX_SCENE_GEOMETRY - self.draws.geometry_bytes;
+            let stream_data: Vec<Vec<u8>> = vertex_layout
                 .streams
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
                     let address = state.streams.get(i).copied().unwrap_or(0);
                     let len = vertices.saturating_mul(s.stride as usize);
-                    if address == 0 || len == 0 || len > MAX_STREAM_SNAPSHOT {
+                    if address == 0 || len == 0 || len > MAX_STREAM_SNAPSHOT || len > budget {
                         return Vec::new();
                     }
-                    memory
+                    let bytes = memory
                         .read(address, len)
                         .map(<[u8]>::to_vec)
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    budget -= bytes.len();
+                    bytes
                 })
                 .collect();
             self.draws.total += 1;
             if self.draws.current.len() < MAX_DRAWS {
+                self.draws.geometry_bytes = MAX_SCENE_GEOMETRY - budget;
                 self.draws.current.push(DrawCall {
                     vertex_layout,
                     indices,
