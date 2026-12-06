@@ -27,11 +27,20 @@ fn main() {
     let names = import_names();
 
     let mut system = System::new();
+    system
+        .kernel
+        .set_keep_scenes_by_sync(std::env::var_os("MURAMASA_PNG_EVERY").is_some());
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
     system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
     // MURAMASA_TRACE_LIBC=1 prints memcpy, strlen and strcasecmp calls with the start of their pointer arguments.
     system.kernel.trace_libc = std::env::var_os("MURAMASA_TRACE_LIBC").is_some();
+    // MURAMASA_PAD="start@30-31,cross@40-41" holds buttons between two moments of virtual time (seconds, decimals
+    // allowed), to get past screens that wait for the player. Names: start select up down left right cross circle
+    // square triangle l1 r1.
+    if let Some(spec) = std::env::var_os("MURAMASA_PAD") {
+        system.kernel.pad_script = parse_pad(&spec.to_string_lossy());
+    }
     // `app0:` is the game's own content: MURAMASA_APP0 lists host directories, a patch before its base.
     if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
         system
@@ -69,7 +78,7 @@ fn main() {
     let png_every: Option<usize> = std::env::var("MURAMASA_PNG_EVERY")
         .ok()
         .and_then(|v| v.parse().ok());
-    // Scenes ended over the whole run: `SCE_GXM_TERMINATE` empties the kernel's own list, so we count the growth.
+    // Frames presented over the whole run: `SCE_GXM_TERMINATE` restarts the kernel's own counter, so we count the growth.
     let (mut ended_total, mut ended_seen, mut last_dumped) = (0usize, 0usize, 0usize);
     for (name, start) in starts {
         println!("-- {name}: start at {start:#x}");
@@ -105,9 +114,9 @@ fn main() {
                 }
             },
             |system| {
-                // MURAMASA_PNG_EVERY=N writes MURAMASA_PNG's picture again each time N more scenes have ended,
-                // as `<stem>_<scene count>.png`, to find the title screen and the menu in one run.
-                let now = system.kernel.gxm().finished_scenes.len();
+                // MURAMASA_PNG_EVERY=N writes MURAMASA_PNG's picture again each time N more frames have been presented,
+                // as `<stem>_<frame count>.png`, to find the title screen and the menu in one run.
+                let now = system.kernel.gxm().presented as usize;
                 if now != ended_seen {
                     // A shorter list means the library was terminated and started again from zero.
                     ended_total +=
@@ -144,22 +153,62 @@ fn main() {
     }
 }
 
+fn parse_pad(spec: &str) -> Vec<kernel::PadPress> {
+    use kernel::button::*;
+    let seconds = |s: &str| (s.parse::<f64>().expect("seconds") * 1e6) as u64;
+    spec.split(',')
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            let (name, window) = item.split_once('@').expect("button@from-until");
+            let (from, until) = window.split_once('-').expect("button@from-until");
+            let buttons = match name {
+                "start" => START,
+                "select" => SELECT,
+                "up" => UP,
+                "down" => DOWN,
+                "left" => LEFT,
+                "right" => RIGHT,
+                "cross" => CROSS,
+                "circle" => CIRCLE,
+                "square" => SQUARE,
+                "triangle" => TRIANGLE,
+                "l1" => L1,
+                "r1" => R1,
+                other => panic!("unknown button {other}"),
+            };
+            kernel::PadPress {
+                from_us: seconds(from),
+                until_us: seconds(until),
+                buttons,
+            }
+        })
+        .collect()
+}
+
 /// Writes MURAMASA_PNG's picture of the last scene that ended (software renderer, see crates/render); with a
-/// scene count the file name gets `_<count>` before the extension.
-fn write_picture(system: &System, scenes: Option<usize>) {
+/// frame count the file name gets `_<count>` before the extension.
+fn write_picture(system: &System, frames: Option<usize>) {
     let Some(mut path) = std::env::var_os("MURAMASA_PNG").map(PathBuf::from) else {
         return;
     };
-    if system.kernel.draws().last_scene.is_empty() {
+    // Known limit: textures are read from guest memory now, not as the GPU read them when the scene ran, so a
+    // texture the game rewrote in between shows its new pixels (the picture is taken right after the present).
+    // A periodic picture shows the scene whose fragment sync object the display queue just named; the final one, the last scene.
+    let draws = system.kernel.draws();
+    let scene = match frames {
+        Some(_) => draws.scene_for_sync(system.kernel.gxm().last_presented),
+        None => Some(draws.last_scene.as_slice()),
+    };
+    let Some(scene) = scene.filter(|s| !s.is_empty()) else {
         return;
-    }
-    if let Some(n) = scenes {
+    };
+    if let Some(n) = frames {
         let stem = path
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         path.set_file_name(format!("{stem}_{n}.png"));
     }
-    let picture = render::render_scene(&system.kernel.draws().last_scene, &system.memory);
+    let picture = render::render_scene(scene, &system.memory);
     match std::fs::write(&path, picture.to_png()) {
         Ok(()) => println!("wrote {}", path.display()),
         Err(e) => println!("cannot write {}: {e}", path.display()),

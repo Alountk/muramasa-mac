@@ -149,6 +149,10 @@ pub struct Draws {
     /// The draws of the scene being recorded, and of the last scene that ended.
     pub current: Vec<DrawCall>,
     pub last_scene: Vec<DrawCall>,
+    /// When set, each ended scene is also kept under the fragment sync object it signalled, so the scene a
+    /// display-queue entry shows is still there after a later scene (an offscreen pass) has ended.
+    pub keep_by_sync: bool,
+    by_sync: HashMap<u32, Vec<DrawCall>>,
     /// Every draw since the library started.
     pub total: u64,
     /// Bytes of stream data the scene being recorded keeps.
@@ -158,6 +162,11 @@ pub struct Draws {
 impl Draws {
     pub fn context(&self, context: u32) -> Option<&ContextState> {
         self.contexts.get(&context)
+    }
+
+    /// The draws of the latest ended scene whose fragment sync object is `sync` (only with `keep_by_sync`).
+    pub fn scene_for_sync(&self, sync: u32) -> Option<&[DrawCall]> {
+        self.by_sync.get(&sync).map(Vec::as_slice)
     }
 }
 
@@ -170,16 +179,22 @@ impl Kernel {
 
     /// Forgets everything (the library was terminated); the uniform region stays mapped.
     pub(crate) fn draw_reset(&mut self) {
-        let mapped = self.draws.uniform_mapped;
+        let (mapped, keep) = (self.draws.uniform_mapped, self.draws.keep_by_sync);
         self.draws = Draws {
             uniform_mapped: mapped,
+            keep_by_sync: keep,
             ..Draws::default()
         };
     }
 
-    /// The scene ended: its draws are the last scene's.
-    pub(crate) fn draw_end_scene(&mut self) {
+    /// The scene ended: its draws are the last scene's, and with `keep_by_sync` the latest one for `sync`.
+    pub(crate) fn draw_end_scene(&mut self, sync: Option<u32>) {
         self.draws.last_scene = std::mem::take(&mut self.draws.current);
+        if let (true, Some(sync)) = (self.draws.keep_by_sync, sync) {
+            self.draws
+                .by_sync
+                .insert(sync, self.draws.last_scene.clone());
+        }
     }
 
     /// A scene began: it starts with no draws.
@@ -189,6 +204,12 @@ impl Kernel {
     }
 
     /// The draws of the scene being recorded and of the last scene that ended.
+    /// Keep each ended scene under the buffer it drew into (see [`Draws::scene_for_sync`]); it costs a copy of
+    /// every scene's draws, so it is off by default.
+    pub fn set_keep_scenes_by_sync(&mut self, keep: bool) {
+        self.draws.keep_by_sync = keep;
+    }
+
     pub fn draws(&self) -> &Draws {
         &self.draws
     }

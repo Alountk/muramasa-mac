@@ -229,7 +229,8 @@ fn a_scene_is_recorded_between_begin_and_end() {
             context: ctx,
             target: rt,
             color_surface: color,
-            depth_stencil: depth
+            depth_stencil: depth,
+            fragment_sync: 0
         }]
     );
     assert_eq!(

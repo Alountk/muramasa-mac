@@ -58,6 +58,9 @@ pub struct Scene {
     pub target: u32,
     pub color_surface: u32,
     pub depth_stencil: u32,
+    /// The sync object the scene's fragment work signals (0 for none): the one a display-queue entry names as its
+    /// `newBuffer` when the scene drew the frame.
+    pub fragment_sync: u32,
 }
 
 #[derive(Debug, Default)]
@@ -81,6 +84,9 @@ pub struct Gxm {
     pub finished_scenes: Vec<Scene>,
     /// How many display-queue entries were added.
     pub presented: u32,
+    /// The sync object the latest display-queue entry names as its `newBuffer`: the `fragment_sync` of the scene
+    /// that drew the frame it shows.
+    pub last_presented: u32,
 }
 
 impl Gxm {
@@ -358,12 +364,13 @@ impl Kernel {
                     target: a2,
                     color_surface: arg(memory, 2)?,
                     depth_stencil: arg(memory, 3)?,
+                    fragment_sync: arg(memory, 1)?,
                 });
                 ret(0)
             }
             SCE_GXM_END_SCENE => match self.gxm.scene.take() {
                 Some(scene) if scene.context == a0 => {
-                    self.draw_end_scene();
+                    self.draw_end_scene((scene.fragment_sync != 0).then_some(scene.fragment_sync));
                     self.gxm.finished_scenes.push(scene);
                     ret(0)
                 }
@@ -375,6 +382,7 @@ impl Kernel {
             // `sceGxmDisplayQueueAddEntry(oldBuffer, newBuffer, callbackData)`.
             SCE_GXM_DISPLAY_QUEUE_ADD_ENTRY => {
                 self.gxm.presented += 1;
+                self.gxm.last_presented = a1;
                 ret(0)
             }
             SCE_GXM_FINISH | SCE_GXM_PAD_HEARTBEAT | SCE_GXM_DISPLAY_QUEUE_FINISH => ret(0),

@@ -160,6 +160,8 @@ pub struct Kernel {
     /// Print the string and memory-copy calls of the C library with the start of their pointer arguments to stderr;
     /// a diagnostic aid.
     pub trace_libc: bool,
+    /// Buttons held at given times of virtual time; the controller reports none outside these windows.
+    pub pad_script: Vec<PadPress>,
     files: io::Files,
     gxm: gxm::Gxm,
     draws: draw::Draws,
@@ -213,6 +215,7 @@ impl Kernel {
             vfs: io::Vfs::default(),
             trace_io: false,
             trace_libc: false,
+            pad_script: Vec::new(),
             files: io::Files::default(),
             gxm: gxm::Gxm::default(),
             ngs: ngs::Ngs::default(),

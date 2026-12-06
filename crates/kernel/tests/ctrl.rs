@@ -101,3 +101,41 @@ fn bad_arguments_are_refused_before_anything_is_written_or_waited() {
     r.cpu.r[15] = stub(SCE_CTRL_PEEK_BUFFER_POSITIVE);
     assert!(r.system.step(&mut r.cpu).is_err());
 }
+
+fn buttons(r: &Rig) -> u32 {
+    u32::from_le_bytes(
+        r.system
+            .memory
+            .read(DATA + 8, 4)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn scripted_buttons_are_held_only_inside_their_window() {
+    let mut r = Rig::new();
+    r.system.kernel.pad_script = vec![
+        PadPress {
+            from_us: 0,
+            until_us: VBLANK_US - 1000,
+            buttons: button::CROSS,
+        },
+        PadPress {
+            from_us: VBLANK_US - 500,
+            until_us: 3 * VBLANK_US,
+            buttons: button::START | button::UP,
+        },
+    ];
+    // The first read answers at the first blank, after the first window ended and inside the second.
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(buttons(&r), button::START | button::UP);
+    // A peek answers at once, at the same time.
+    assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(buttons(&r), button::START | button::UP);
+    // Past every window nothing is held.
+    r.system.kernel.pad_script[1].until_us = 1;
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(buttons(&r), 0);
+}
