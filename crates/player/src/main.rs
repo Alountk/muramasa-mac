@@ -1,0 +1,182 @@
+//! Runs the game in a window. The emulator runs on a worker thread and hands every few presented frames, drawn by
+//! the software renderer, to the window; the keyboard is the controller. Usage:
+//! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content and
+//! `MURAMASA_PLAYER_EVERY=N` (default 4) drawing every Nth presented frame.
+//!
+//! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
+//! Q = L1, W = R1, Escape = quit.
+use cpu::Cpu;
+use kernel::{button, System};
+use minifb::{Key, Window, WindowOptions};
+use sce::Module;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The modules the executable's own loader brings in, in the order we start them.
+const MODULES: [&str; 5] = ["libc", "libfios2", "libult", "libface", "libsmart"];
+const KEYS: [(Key, u32); 10] = [
+    (Key::Enter, button::START),
+    (Key::RightShift, button::SELECT),
+    (Key::Up, button::UP),
+    (Key::Down, button::DOWN),
+    (Key::Left, button::LEFT),
+    (Key::Right, button::RIGHT),
+    (Key::X, button::CROSS),
+    (Key::Z, button::CIRCLE),
+    (Key::A, button::SQUARE),
+    (Key::S, button::TRIANGLE),
+];
+const SHOULDERS: [(Key, u32); 2] = [(Key::Q, button::L1), (Key::W, button::R1)];
+
+/// The picture the window shows, as `0x00RRGGBB` pixels, and how many pictures were made.
+struct Shared {
+    width: usize,
+    height: usize,
+    pixels: Vec<u32>,
+    made: u64,
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let eboot = PathBuf::from(
+        args.next()
+            .expect("usage: player <eboot.bin.elf> [modules-dir]"),
+    );
+    let modules_dir = args
+        .next()
+        .map_or_else(|| eboot.with_file_name("modules"), PathBuf::from);
+    let every: u64 = std::env::var("MURAMASA_PLAYER_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(4);
+
+    let live = Arc::new(AtomicU32::new(0));
+    let quit = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(Mutex::new(Shared {
+        width: 960,
+        height: 544,
+        pixels: vec![0; 960 * 544],
+        made: 0,
+    }));
+
+    let worker = {
+        let (live, quit, shared) = (live.clone(), quit.clone(), shared.clone());
+        std::thread::Builder::new()
+            .name("emulator".into())
+            .stack_size(64 << 20)
+            .spawn(move || emulate(eboot, modules_dir, every, live, quit, shared))
+            .expect("spawn the emulator thread")
+    };
+
+    let mut window = Window::new(
+        "muramasa-rust",
+        960,
+        544,
+        WindowOptions {
+            resize: true,
+            scale_mode: minifb::ScaleMode::AspectRatioStretch,
+            ..WindowOptions::default()
+        },
+    )
+    .expect("open the window");
+    window.set_target_fps(60);
+    while window.is_open() && !window.is_key_down(Key::Escape) && !quit.load(Ordering::Relaxed) {
+        let mut held = 0;
+        for (key, bit) in KEYS.iter().chain(SHOULDERS.iter()) {
+            if window.is_key_down(*key) {
+                held |= bit;
+            }
+        }
+        live.store(held, Ordering::Relaxed);
+        let s = shared.lock().expect("picture lock");
+        window
+            .update_with_buffer(&s.pixels, s.width, s.height)
+            .expect("update the window");
+    }
+    // The game may be deep in a loop with no way to stop it from here: end the process, workers and all.
+    drop(worker);
+    std::process::exit(0);
+}
+
+fn emulate(
+    eboot: PathBuf,
+    modules_dir: PathBuf,
+    every: u64,
+    live: Arc<AtomicU32>,
+    quit: Arc<AtomicBool>,
+    shared: Arc<Mutex<Shared>>,
+) {
+    let mut system = System::new();
+    system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
+    system.kernel.live_buttons = Some(live);
+    system.kernel.set_keep_scenes_by_sync(true);
+    if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
+        system
+            .kernel
+            .mount("app0", std::env::split_paths(&dirs).collect());
+    }
+    let mut cpu = Cpu::new(0);
+    let (stack_base, stack_size) = (0x7000_0000u32, 0x10_0000u32);
+    system.memory.map(stack_base, stack_size).expect("stack");
+    cpu.r[13] = stack_base + stack_size;
+    let mut starts = Vec::new();
+    for name in MODULES {
+        let path = modules_dir.join(format!("{name}.suprx.elf"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let module = Module::parse(&bytes).expect("parse module");
+        let loaded = system.load(&module, true).expect("load module");
+        starts.push((name.to_string(), loaded.start | 1));
+    }
+    let bytes = std::fs::read(&eboot).expect("read eboot");
+    let module = Module::parse(&bytes).expect("parse eboot");
+    let loaded = system.load(&module, false).expect("load eboot");
+    starts.push(("eboot".to_string(), loaded.start | 1));
+
+    // Frames presented over the whole run (the kernel's counter restarts when the library is terminated).
+    let (mut total, mut seen) = (0u64, 0u64);
+    for (name, start) in starts {
+        eprintln!("-- {name}: start at {start:#x}");
+        let result = system.run_thread_observed(
+            &mut cpu,
+            start,
+            &[0, 0],
+            u64::MAX,
+            |_, _| {},
+            |system| {
+                let now = u64::from(system.kernel.gxm().presented);
+                if now == seen {
+                    return;
+                }
+                total += now.saturating_sub(if now < seen { 0 } else { seen });
+                seen = now;
+                if total % every != 0 {
+                    return;
+                }
+                let draws = system.kernel.draws();
+                let Some(scene) = draws
+                    .scene_for_sync(system.kernel.gxm().last_presented)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return;
+                };
+                let picture = render::render_scene(scene, &system.memory);
+                let mut s = shared.lock().expect("picture lock");
+                s.width = picture.width;
+                s.height = picture.height;
+                s.pixels = picture
+                    .rgba
+                    .chunks_exact(4)
+                    .map(|p| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
+                    .collect();
+                s.made += 1;
+            },
+        );
+        if let Err(e) = result {
+            eprintln!("-- {name}: stopped: {e:?}");
+            break;
+        }
+    }
+    quit.store(true, Ordering::Relaxed);
+}
