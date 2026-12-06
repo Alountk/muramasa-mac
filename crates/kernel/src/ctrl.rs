@@ -1,4 +1,4 @@
-//! `sceCtrl`: a controller with nothing pressed. `sceCtrlReadBufferPositive` waits for the next vertical blank in
+//! `sceCtrl`: a controller with nothing pressed unless `Kernel::pad_script` holds buttons at that time. `sceCtrlReadBufferPositive` waits for the next vertical blank in
 //! virtual time, the way the blocking call does on hardware; `sceCtrlPeekBufferPositive` answers at once.
 //!
 //! The structure layout and error codes come from the public vita-headers (`ctrl.h`); the choices the headers do
@@ -17,7 +17,39 @@ const MAX_BUFFERS: u32 = 64;
 /// A stick at rest reports the middle of its 0..=255 range.
 const STICK_CENTRE: u8 = 0x80;
 
+/// Button bits of `SceCtrlData::buttons` (vita-headers `ctrl.h`, `SceCtrlButtons`).
+pub mod button {
+    pub const SELECT: u32 = 0x1;
+    pub const START: u32 = 0x8;
+    pub const UP: u32 = 0x10;
+    pub const RIGHT: u32 = 0x20;
+    pub const DOWN: u32 = 0x40;
+    pub const LEFT: u32 = 0x80;
+    pub const L1: u32 = 0x400;
+    pub const R1: u32 = 0x800;
+    pub const TRIANGLE: u32 = 0x1000;
+    pub const CIRCLE: u32 = 0x2000;
+    pub const CROSS: u32 = 0x4000;
+    pub const SQUARE: u32 = 0x8000;
+}
+
+/// Buttons held from `from_us` up to (not including) `until_us` of virtual time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadPress {
+    pub from_us: u64,
+    pub until_us: u64,
+    pub buttons: u32,
+}
+
 impl Kernel {
+    /// The buttons the script holds at virtual time `at_us`.
+    fn scripted_buttons(&self, at_us: u64) -> u32 {
+        self.pad_script
+            .iter()
+            .filter(|p| (p.from_us..p.until_us).contains(&at_us))
+            .fold(0, |all, p| all | p.buttons)
+    }
+
     /// The `sceCtrl` reads; `None` when `nid` is not one of them.
     pub(crate) fn ctrl_call(
         &mut self,
@@ -43,7 +75,9 @@ impl Kernel {
             }
         }
         let mut buffer = [0u8; DATA_SIZE as usize];
-        buffer[..8].copy_from_slice(&self.now_us().to_le_bytes());
+        let now = self.now_us();
+        buffer[..8].copy_from_slice(&now.to_le_bytes());
+        buffer[8..12].copy_from_slice(&self.scripted_buttons(now).to_le_bytes());
         buffer[0xc..0x10].fill(STICK_CENTRE);
         memory.write(data, &buffer).map_err(Error::Memory)?;
         // One buffer is a valid answer to a request for several.
