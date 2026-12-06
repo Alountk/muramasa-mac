@@ -1,0 +1,11 @@
+[package]
+name = "render"
+version = "0.0.1"
+description = "Software renderer for the draws the kernel records: a deterministic reference picture of a scene"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+kernel = { path = "../kernel" }
+loader = { path = "../loader" }

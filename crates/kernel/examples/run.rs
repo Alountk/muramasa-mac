@@ -117,6 +117,16 @@ fn main() {
 }
 
 fn gxm_report(system: &System) {
+    // MURAMASA_PNG=path writes a picture of the last scene that ended (software renderer, see crates/render).
+    if let Some(path) =
+        std::env::var_os("MURAMASA_PNG").filter(|_| !system.kernel.draws().last_scene.is_empty())
+    {
+        let picture = render::render_scene(&system.kernel.draws().last_scene, &system.memory);
+        match std::fs::write(&path, picture.to_png()) {
+            Ok(()) => println!("wrote {}", path.to_string_lossy()),
+            Err(e) => println!("cannot write {}: {e}", path.to_string_lossy()),
+        }
+    }
     {
         let gxm = system.kernel.gxm();
         println!(
@@ -148,6 +158,17 @@ fn gxm_report(system: &System) {
                 &d.indices[..d.indices.len().min(8)],
                 d.stream_data.iter().map(Vec::len).collect::<Vec<_>>()
             );
+            if std::env::var_os("MURAMASA_DRAWS_FLOATS").is_some() {
+                let floats = |b: &[u8]| {
+                    b.chunks_exact(4)
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect::<Vec<_>>()
+                };
+                println!("  vertex uniform floats {:?}", floats(&d.vertex_uniforms));
+                for (i, data) in d.stream_data.iter().enumerate() {
+                    println!("  stream {i} floats {:?}", floats(data));
+                }
+            }
             let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
             println!(
                 "  vertex uniforms ({}): {}\n  fragment uniforms ({}): {}",
