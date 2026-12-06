@@ -191,6 +191,8 @@ fn write_picture(system: &System, frames: Option<usize>) {
     let Some(mut path) = std::env::var_os("MURAMASA_PNG").map(PathBuf::from) else {
         return;
     };
+    // Known limit: textures are read from guest memory now, not as the GPU read them when the scene ran, so a
+    // texture the game rewrote in between shows its new pixels (the picture is taken right after the present).
     // A periodic picture shows the scene whose fragment sync object the display queue just named; the final one, the last scene.
     let draws = system.kernel.draws();
     let scene = match frames {
