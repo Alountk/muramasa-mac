@@ -790,7 +790,7 @@ fn a_scene_is_kept_under_its_fragment_sync_object_when_asked() {
     );
     r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 0, 0x8300_0000, 0], &[], &[]);
     let (target, surface) = (r.target, STACK + 0x600);
-    let mut scene = |r: &mut Rig, sync: u32, draws: &[u32]| {
+    let scene = |r: &mut Rig, sync: u32, draws: &[u32]| {
         let stack = [0, sync, surface, STACK + 0x700];
         assert_eq!(
             r.call(SCE_GXM_BEGIN_SCENE, [c, 0, target, 0], &stack, &[]),
