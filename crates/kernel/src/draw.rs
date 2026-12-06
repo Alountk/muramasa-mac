@@ -6,6 +6,7 @@
 //!
 //! Prototypes come from the public vita-headers (`gxm.h`); the choices the headers do not state are listed in
 //! docs/SOURCES.md.
+use crate::patcher::VertexLayout;
 use crate::{Error, Kernel, Res};
 use loader::Memory;
 use std::collections::HashMap;
@@ -96,9 +97,47 @@ pub struct DrawCall {
     /// handle is not a built program), because a released program's handle can be reused.
     pub vertex_program_header: u32,
     pub fragment_program_header: u32,
+    /// How the vertex program reads its streams (empty when the handle is not a built vertex program).
+    pub vertex_layout: VertexLayout,
+    /// The indices the draw used, widened to `u32`.
+    pub indices: Vec<u32>,
+    /// For each stream the program declares, the bytes of vertices `0..=max index` (empty when the stream is not
+    /// set or unreadable), so later writes to the game's buffers cannot change a recorded draw.
+    pub stream_data: Vec<Vec<u8>>,
     /// What the used part of each default uniform buffer held when the draw was made.
     pub vertex_uniforms: Vec<u8>,
     pub fragment_uniforms: Vec<u8>,
+}
+
+/// The most bytes one stream of one draw snapshot keeps.
+const MAX_STREAM_SNAPSHOT: usize = 1 << 20;
+/// The most stream bytes the draws of one scene keep together (the last scene is kept too, so twice this at most).
+/// A draw that would pass it keeps its layout and indices but no stream bytes.
+const MAX_SCENE_GEOMETRY: usize = 32 << 20;
+/// The most indices one draw snapshot keeps.
+const MAX_INDICES: u32 = 1 << 16;
+
+/// The indices a draw reads: `SCE_GXM_INDEX_FORMAT_U16` is 0 and `U32` is 0x0100_0000 (vita-headers `gxm.h`). An unreadable
+/// array, an unknown format or too many indices give none.
+fn read_indices(memory: &Memory, format: u32, data: u32, count: u32) -> Vec<u32> {
+    let width = match format {
+        0 => 2,
+        0x0100_0000 => 4,
+        _ => return Vec::new(),
+    };
+    if data == 0 || count == 0 || count > MAX_INDICES {
+        return Vec::new();
+    }
+    let Ok(bytes) = memory.read(data, count as usize * width) else {
+        return Vec::new();
+    };
+    bytes
+        .chunks_exact(width)
+        .map(|c| match width {
+            2 => u16::from_le_bytes([c[0], c[1]]) as u32,
+            _ => u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+        })
+        .collect()
 }
 
 #[derive(Debug, Default)]
@@ -112,6 +151,8 @@ pub struct Draws {
     pub last_scene: Vec<DrawCall>,
     /// Every draw since the library started.
     pub total: u64,
+    /// Bytes of stream data the scene being recorded keeps.
+    geometry_bytes: usize,
 }
 
 impl Draws {
@@ -144,6 +185,7 @@ impl Kernel {
     /// A scene began: it starts with no draws.
     pub(crate) fn draw_begin_scene(&mut self) {
         self.draws.current.clear();
+        self.draws.geometry_bytes = 0;
     }
 
     /// The draws of the scene being recorded and of the last scene that ended.
@@ -263,9 +305,61 @@ impl Kernel {
             let header = |handle: u32| self.patchers.program_of(handle).map_or(0, |(h, _)| h);
             let (vertex_program_header, fragment_program_header) =
                 (header(state.vertex_program), header(state.fragment_program));
+            let vertex_layout = self
+                .patchers
+                .vertex_layout(state.vertex_program)
+                .cloned()
+                .unwrap_or_default();
+            let mut budget = MAX_SCENE_GEOMETRY - self.draws.geometry_bytes;
+            let mut indices = read_indices(memory, a2, a3, extra[0]);
+            if indices.len() * 4 > budget {
+                // Dropped, not cleared: a cleared vector would keep its allocation outside the budget.
+                indices = Vec::new();
+            }
+            indices.shrink_to_fit();
+            budget -= indices.len() * 4;
+            let vertices = indices.iter().max().map_or(0, |m| *m as usize + 1);
+            // The draw's streams are kept together or not at all, so a draw never holds half of its geometry: one
+            // that is too large, over the scene budget or unreadable drops every stream.
+            let mut keep = true;
+            let mut wanted: Vec<Option<(u32, usize)>> = Vec::new();
+            for (i, s) in vertex_layout.streams.iter().enumerate() {
+                let address = state.streams.get(i).copied().unwrap_or(0);
+                let len = vertices.saturating_mul(s.stride as usize);
+                if address == 0 || len == 0 {
+                    wanted.push(None);
+                } else {
+                    keep &= len <= MAX_STREAM_SNAPSHOT;
+                    wanted.push(Some((address, len)));
+                }
+            }
+            keep &= wanted.iter().flatten().map(|w| w.1).sum::<usize>() <= budget;
+            let mut stream_data: Vec<Vec<u8>> = Vec::new();
+            if keep {
+                for w in &wanted {
+                    match w {
+                        None => stream_data.push(Vec::new()),
+                        Some((address, len)) => match memory.read(*address, *len) {
+                            Ok(bytes) => stream_data.push(bytes.to_vec()),
+                            Err(_) => {
+                                keep = false;
+                                break;
+                            }
+                        },
+                    }
+                }
+            }
+            if !keep {
+                stream_data = vec![Vec::new(); wanted.len()];
+            }
+            budget -= stream_data.iter().map(Vec::len).sum::<usize>();
             self.draws.total += 1;
             if self.draws.current.len() < MAX_DRAWS {
+                self.draws.geometry_bytes = MAX_SCENE_GEOMETRY - budget;
                 self.draws.current.push(DrawCall {
+                    vertex_layout,
+                    indices,
+                    stream_data,
                     vertex_program_header,
                     fragment_program_header,
                     vertex_uniforms,
