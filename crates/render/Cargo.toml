@@ -9,3 +9,4 @@ authors.workspace = true
 [dependencies]
 kernel = { path = "../kernel" }
 loader = { path = "../loader" }
+gxp = { path = "../gxp" }
