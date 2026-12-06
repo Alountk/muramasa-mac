@@ -90,6 +90,10 @@ fn main() {
             let r =
                 system.run_thread_observed(&mut cpu, start, &[0, 0], max_steps, |_, _| {}, |_| {});
             println!("{name}: {r:?}");
+            // As in the normal path, a failed start ends the run: later starts would run on a broken state.
+            if r.is_err() {
+                return;
+            }
             continue;
         }
         let result = system.run_thread_observed(
