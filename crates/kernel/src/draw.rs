@@ -313,8 +313,10 @@ impl Kernel {
             let mut budget = MAX_SCENE_GEOMETRY - self.draws.geometry_bytes;
             let mut indices = read_indices(memory, a2, a3, extra[0]);
             if indices.len() * 4 > budget {
-                indices.clear();
+                // Dropped, not cleared: a cleared vector would keep its allocation outside the budget.
+                indices = Vec::new();
             }
+            indices.shrink_to_fit();
             budget -= indices.len() * 4;
             let vertices = indices.iter().max().map_or(0, |m| *m as usize + 1);
             // The draw's streams are kept together or not at all, so a draw never holds half of its geometry: one
