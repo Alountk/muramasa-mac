@@ -699,7 +699,7 @@ fn a_scene_keeps_a_bounded_amount_of_stream_data_and_the_next_scene_starts_again
     );
     // 2 MiB a draw: 15 draws fit in 32 MiB once the indices are counted, and the 16th keeps none of its streams.
     assert_eq!(kept(&r), 15);
-    // A draw past the budget holds no index allocation at all.
+    // The kept indices hold no spare allocation.
     assert_eq!(r.kernel.draws().current[39].indices.capacity(), 2);
     assert_eq!(half_kept(&r), 0, "a draw keeps all of its streams or none");
     assert_eq!(r.kernel.draws().current[39].indices, [0, 32767]);
