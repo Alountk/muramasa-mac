@@ -317,31 +317,39 @@ impl Kernel {
             }
             budget -= indices.len() * 4;
             let vertices = indices.iter().max().map_or(0, |m| *m as usize + 1);
-            // A stream is kept when the address is set and its size is sane; the draw's streams are kept together
-            // or not at all, so a draw never holds half of its geometry.
-            let wanted: Vec<Option<(u32, usize)>> = vertex_layout
-                .streams
-                .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    let address = state.streams.get(i).copied().unwrap_or(0);
-                    let len = vertices.saturating_mul(s.stride as usize);
-                    (address != 0 && len != 0 && len <= MAX_STREAM_SNAPSHOT)
-                        .then_some((address, len))
-                })
-                .collect();
-            let total: usize = wanted.iter().flatten().map(|w| w.1).sum();
-            let fits = total <= budget;
-            let stream_data: Vec<Vec<u8>> = wanted
-                .iter()
-                .map(|w| match w {
-                    Some((address, len)) if fits => memory
-                        .read(*address, *len)
-                        .map(<[u8]>::to_vec)
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
-                })
-                .collect();
+            // The draw's streams are kept together or not at all, so a draw never holds half of its geometry: one
+            // that is too large, over the scene budget or unreadable drops every stream.
+            let mut keep = true;
+            let mut wanted: Vec<Option<(u32, usize)>> = Vec::new();
+            for (i, s) in vertex_layout.streams.iter().enumerate() {
+                let address = state.streams.get(i).copied().unwrap_or(0);
+                let len = vertices.saturating_mul(s.stride as usize);
+                if address == 0 || len == 0 {
+                    wanted.push(None);
+                } else {
+                    keep &= len <= MAX_STREAM_SNAPSHOT;
+                    wanted.push(Some((address, len)));
+                }
+            }
+            keep &= wanted.iter().flatten().map(|w| w.1).sum::<usize>() <= budget;
+            let mut stream_data: Vec<Vec<u8>> = Vec::new();
+            if keep {
+                for w in &wanted {
+                    match w {
+                        None => stream_data.push(Vec::new()),
+                        Some((address, len)) => match memory.read(*address, *len) {
+                            Ok(bytes) => stream_data.push(bytes.to_vec()),
+                            Err(_) => {
+                                keep = false;
+                                break;
+                            }
+                        },
+                    }
+                }
+            }
+            if !keep {
+                stream_data = vec![Vec::new(); wanted.len()];
+            }
             budget -= stream_data.iter().map(Vec::len).sum::<usize>();
             self.draws.total += 1;
             if self.draws.current.len() < MAX_DRAWS {
