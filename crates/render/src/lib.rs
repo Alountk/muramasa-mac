@@ -1,0 +1,292 @@
+//! A software renderer for the draws the kernel records. It exists to give a deterministic picture of a scene
+//! before any GPU work: it reads each [`DrawCall`] snapshot, transforms its vertices, rasterises the triangles and
+//! blends them over the screen.
+//!
+//! What is measured and what is assumed. Measured on the game's own draws (see docs/SOURCES.md): the vertex
+//! layouts (position in register 0, colour in register 4, texture coordinates in register 8), the primitives
+//! (triangle fans and lists), the viewport, and that the first sixteen floats of the vertex default uniform buffer
+//! behave as a column-major matrix (for example 2/812 and -2/460 on the diagonal). Assumed, and open: texture
+//! coordinates are scaled by the floats at 16..18, a tint is at 18..22, and fragment programs are replaced by
+//! "texture times vertex colour times tint, alpha blended", because the GXP instruction encoding is not decoded.
+mod png;
+mod texture;
+
+#[doc(hidden)]
+pub use png::{adler32, crc32};
+
+pub use png::encode as encode_png;
+pub use texture::{decode as decode_texture, morton, Texture};
+
+use kernel::DrawCall;
+use loader::Memory;
+use std::collections::HashMap;
+
+/// The console's screen.
+pub const WIDTH: usize = 960;
+pub const HEIGHT: usize = 544;
+
+/// `SceGxmPrimitiveType` (vita-headers `gxm.h`).
+const PRIMITIVE_TRIANGLES: u32 = 0x0000_0000;
+const PRIMITIVE_TRIANGLE_STRIP: u32 = 0x0c00_0000;
+const PRIMITIVE_TRIANGLE_FAN: u32 = 0x1000_0000;
+/// `SceGxmAttributeFormat` values used by the game.
+const FORMAT_U8: u8 = 0;
+const FORMAT_U8N: u8 = 4;
+const FORMAT_U16N: u8 = 6;
+const FORMAT_F32: u8 = 9;
+/// Vertex registers the game's programs read their inputs from.
+const REG_POSITION: u16 = 0;
+const REG_COLOUR: u16 = 4;
+const REG_UV: u16 = 8;
+const DEFAULT_VIEWPORT: [f32; 6] = [480.0, 480.0, 272.0, -272.0, 0.0, 1.0];
+
+/// An RGBA8 picture, row-major.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+impl Picture {
+    /// An opaque black picture.
+    pub fn black() -> Picture {
+        let mut rgba = vec![0u8; WIDTH * HEIGHT * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        Picture {
+            width: WIDTH,
+            height: HEIGHT,
+            rgba,
+        }
+    }
+
+    pub fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * self.width + x) * 4;
+        [
+            self.rgba[i],
+            self.rgba[i + 1],
+            self.rgba[i + 2],
+            self.rgba[i + 3],
+        ]
+    }
+
+    pub fn to_png(&self) -> Vec<u8> {
+        encode_png(self.width as u32, self.height as u32, &self.rgba)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Vertex {
+    /// Screen position in pixels.
+    x: f32,
+    y: f32,
+    colour: [f32; 4],
+    uv: [f32; 2],
+}
+
+/// One attribute value as floats (unused components are 0), or `None` for a format not supported yet.
+fn read_attribute(format: u8, count: usize, bytes: &[u8]) -> Option<[f32; 4]> {
+    let mut out = [0.0f32; 4];
+    for (i, o) in out.iter_mut().enumerate().take(count.min(4)) {
+        *o = match format {
+            FORMAT_F32 => f32::from_le_bytes(bytes.get(i * 4..i * 4 + 4)?.try_into().ok()?),
+            FORMAT_U8N => *bytes.get(i)? as f32 / 255.0,
+            FORMAT_U8 => *bytes.get(i)? as f32,
+            FORMAT_U16N => {
+                u16::from_le_bytes(bytes.get(i * 2..i * 2 + 2)?.try_into().ok()?) as f32 / 65535.0
+            }
+            _ => return None,
+        };
+    }
+    Some(out)
+}
+
+fn floats(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+/// The vertex a draw's index `i` names, after the vertex stage.
+fn shade_vertex(
+    draw: &DrawCall,
+    uniforms: &[f32],
+    viewport: [f32; 6],
+    index: u32,
+) -> Option<Vertex> {
+    let mut position = None;
+    let mut colour = [1.0f32; 4];
+    let mut uv = [0.0f32; 2];
+    for a in &draw.vertex_layout.attributes {
+        let stream = draw.stream_data.get(a.stream_index as usize)?;
+        let stride = draw
+            .vertex_layout
+            .streams
+            .get(a.stream_index as usize)?
+            .stride as usize;
+        let at = (index as usize)
+            .checked_mul(stride)?
+            .checked_add(a.offset as usize)?;
+        let bytes = stream.get(at..)?;
+        let value = read_attribute(a.format, a.component_count as usize, bytes)?;
+        match a.reg_index {
+            REG_POSITION => position = Some([value[0], value[1]]),
+            REG_COLOUR => colour = value,
+            REG_UV => uv = [value[0], value[1]],
+            _ => {}
+        }
+    }
+    let [px, py] = position?;
+    // A column-major 4x4 matrix applied to (x, y, 0, 1), when the program has one.
+    let m = |i: usize| uniforms.get(i).copied().unwrap_or(0.0);
+    let (cx, cy, cw) = if uniforms.len() >= 16 {
+        (
+            m(0) * px + m(4) * py + m(12),
+            m(1) * px + m(5) * py + m(13),
+            m(3) * px + m(7) * py + m(15),
+        )
+    } else {
+        (px, py, 1.0)
+    };
+    let w = if cw.abs() < 1e-12 { 1.0 } else { cw };
+    let (nx, ny) = (cx / w, cy / w);
+    Some(Vertex {
+        x: viewport[0] + viewport[1] * nx,
+        y: viewport[2] + viewport[3] * ny,
+        colour,
+        uv,
+    })
+}
+
+/// The triangles (as index triples into the draw's index list) a primitive makes.
+fn triangles(primitive: u32, count: usize) -> Vec<[usize; 3]> {
+    match primitive {
+        PRIMITIVE_TRIANGLES => (0..count / 3)
+            .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
+            .collect(),
+        PRIMITIVE_TRIANGLE_STRIP => (0..count.saturating_sub(2))
+            .map(|i| {
+                if i % 2 == 0 {
+                    [i, i + 1, i + 2]
+                } else {
+                    [i + 1, i, i + 2]
+                }
+            })
+            .collect(),
+        PRIMITIVE_TRIANGLE_FAN => (1..count.saturating_sub(1))
+            .map(|i| [0, i, i + 1])
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Everything one draw needs at the fragment stage.
+struct Material<'a> {
+    texture: Option<&'a Texture>,
+    tint: [f32; 4],
+}
+
+fn edge(a: (f32, f32), b: (f32, f32), p: (f32, f32)) -> f32 {
+    (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+}
+
+fn rasterise(picture: &mut Picture, tri: [&Vertex; 3], material: &Material) {
+    let [a, b, c] = tri;
+    let area = edge((a.x, a.y), (b.x, b.y), (c.x, c.y));
+    if area == 0.0 || !area.is_finite() {
+        return;
+    }
+    let clamp = |v: f32, hi: usize| v.max(0.0).min(hi as f32);
+    let min_x = clamp(a.x.min(b.x).min(c.x).floor(), picture.width) as usize;
+    let max_x = clamp(a.x.max(b.x).max(c.x).ceil(), picture.width) as usize;
+    let min_y = clamp(a.y.min(b.y).min(c.y).floor(), picture.height) as usize;
+    let max_y = clamp(a.y.max(b.y).max(c.y).ceil(), picture.height) as usize;
+    for y in min_y..max_y {
+        for x in min_x..max_x {
+            let p = (x as f32 + 0.5, y as f32 + 0.5);
+            let w0 = edge((b.x, b.y), (c.x, c.y), p) / area;
+            let w1 = edge((c.x, c.y), (a.x, a.y), p) / area;
+            let w2 = edge((a.x, a.y), (b.x, b.y), p) / area;
+            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                continue;
+            }
+            let mix = |f: fn(&Vertex) -> f32| w0 * f(a) + w1 * f(b) + w2 * f(c);
+            let mut rgba = [
+                mix(|v| v.colour[0]),
+                mix(|v| v.colour[1]),
+                mix(|v| v.colour[2]),
+                mix(|v| v.colour[3]),
+            ];
+            if let Some(t) = material.texture {
+                let u = mix(|v| v.uv[0]) * t.width as f32;
+                let v = mix(|v| v.uv[1]) * t.height as f32;
+                let texel = t.texel(u.floor() as i64, v.floor() as i64);
+                for (o, s) in rgba.iter_mut().zip(texel) {
+                    *o *= s as f32 / 255.0;
+                }
+            }
+            for (o, t) in rgba.iter_mut().zip(material.tint) {
+                *o *= t;
+            }
+            let alpha = rgba[3].clamp(0.0, 1.0);
+            let i = (y * picture.width + x) * 4;
+            for (dst, src) in picture.rgba[i..i + 3].iter_mut().zip(rgba) {
+                let src = src.clamp(0.0, 1.0) * 255.0;
+                *dst = (src * alpha + *dst as f32 * (1.0 - alpha)).round() as u8;
+            }
+        }
+    }
+}
+
+/// Renders `draws` in order over a black screen. Textures are read from `memory` when the picture is made, so it
+/// should be called while the game's memory still holds what the scene drew with.
+pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
+    let mut picture = Picture::black();
+    let mut textures: HashMap<[u32; 4], Option<Texture>> = HashMap::new();
+    for draw in draws {
+        let uniforms = floats(&draw.vertex_uniforms);
+        let viewport = draw.state.viewport.unwrap_or(DEFAULT_VIEWPORT);
+        let words = draw.state.fragment_textures[0];
+        // A zero scale on the texture coordinates means the program does not sample (measured on flat draws).
+        let samples = uniforms
+            .get(16..18)
+            .is_some_and(|s| s[0] != 0.0 || s[1] != 0.0);
+        let texture = match words {
+            Some(w) if samples => textures
+                .entry(w)
+                .or_insert_with(|| texture::decode(w, memory))
+                .as_ref(),
+            _ => None,
+        };
+        let tint = match uniforms.get(18..22) {
+            Some(t) => [t[0], t[1], t[2], t[3]],
+            None => [1.0; 4],
+        };
+        let scale = [
+            uniforms.get(16).copied().unwrap_or(1.0),
+            uniforms.get(17).copied().unwrap_or(1.0),
+        ];
+        let vertices: Vec<Option<Vertex>> = draw
+            .indices
+            .iter()
+            .map(|&i| {
+                shade_vertex(draw, &uniforms, viewport, i).map(|mut v| {
+                    if texture.is_some() {
+                        v.uv = [v.uv[0] * scale[0], v.uv[1] * scale[1]];
+                    }
+                    v
+                })
+            })
+            .collect();
+        let material = Material { texture, tint };
+        for [i, j, k] in triangles(draw.primitive, vertices.len()) {
+            if let (Some(a), Some(b), Some(c)) = (&vertices[i], &vertices[j], &vertices[k]) {
+                rasterise(&mut picture, [a, b, c], &material);
+            }
+        }
+    }
+    picture
+}

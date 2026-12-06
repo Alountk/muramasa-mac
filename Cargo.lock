@@ -340,6 +340,7 @@ dependencies = [
  "cpu",
  "gxp",
  "loader",
+ "render",
  "sce",
 ]
 
@@ -685,6 +686,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "render"
+version = "0.0.1"
+dependencies = [
+ "kernel",
+ "loader",
 ]
 
 [[package]]

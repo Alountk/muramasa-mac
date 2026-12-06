@@ -11,3 +11,6 @@ cpu = { path = "../cpu" }
 loader = { path = "../loader" }
 sce = { path = "../sce" }
 gxp = { path = "../gxp" }
+
+[dev-dependencies]
+render = { path = "../render" }

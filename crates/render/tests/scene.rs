@@ -1,0 +1,334 @@
+use kernel::{ContextState, DrawCall, VertexAttribute, VertexLayout, VertexStream};
+use loader::Memory;
+use render::*;
+
+const DATA: u32 = 0x7000_0000;
+const FAN: u32 = 0x1000_0000;
+const STRIP: u32 = 0x0c00_0000;
+const TRIANGLES: u32 = 0;
+
+fn memory() -> Memory {
+    let mut m = Memory::new();
+    m.map(DATA, 0x4000).unwrap();
+    m
+}
+
+/// Interleaved vertices: position F32x2 (register 0), colour U8Nx4 (register 4), texture coordinates F32x2
+/// (register 8): stride 16.
+fn vertices(v: &[([f32; 2], [u8; 4], [f32; 2])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (p, c, uv) in v {
+        out.extend(p[0].to_le_bytes());
+        out.extend(p[1].to_le_bytes());
+        out.extend(c);
+        out.extend(uv[0].to_le_bytes());
+        out.extend(uv[1].to_le_bytes());
+    }
+    out
+}
+
+fn layout() -> VertexLayout {
+    let attribute = |offset, format, count, reg| VertexAttribute {
+        stream_index: 0,
+        offset,
+        format,
+        component_count: count,
+        reg_index: reg,
+    };
+    VertexLayout {
+        attributes: vec![
+            attribute(0, 9, 2, 0),
+            attribute(8, 4, 4, 4),
+            attribute(12, 9, 2, 8),
+        ],
+        streams: vec![VertexStream {
+            stride: 20,
+            index_source: 0,
+        }],
+    }
+}
+
+/// Column-major matrix floats (identity scaled to the screen: x and y pass through as normalised coordinates), the
+/// texture-coordinate scale and a tint.
+fn uniforms(uv_scale: [f32; 2], tint: [f32; 4]) -> Vec<u8> {
+    let mut f = [0.0f32; 22];
+    f[0] = 1.0;
+    f[5] = 1.0;
+    f[10] = 1.0;
+    f[15] = 1.0;
+    f[16] = uv_scale[0];
+    f[17] = uv_scale[1];
+    f[18..22].copy_from_slice(&tint);
+    f.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn draw(
+    primitive: u32,
+    indices: &[u32],
+    data: Vec<u8>,
+    uniforms: Vec<u8>,
+    texture: Option<[u32; 4]>,
+) -> DrawCall {
+    let mut state = ContextState::default();
+    state.fragment_textures[0] = texture;
+    DrawCall {
+        primitive,
+        index_format: 0,
+        index_data: 0,
+        index_count: indices.len() as u32,
+        state,
+        vertex_program_header: 0,
+        fragment_program_header: 0,
+        vertex_layout: layout(),
+        indices: indices.to_vec(),
+        stream_data: vec![data],
+        vertex_uniforms: uniforms,
+        fragment_uniforms: Vec::new(),
+    }
+}
+
+const WHITE: [u8; 4] = [255; 4];
+
+/// A quad covering the whole screen (normalised coordinates -1..1), as four vertices.
+fn full_quad(colour: [u8; 4]) -> Vec<u8> {
+    vertices(&[
+        ([-1.0, 1.0], colour, [0.0, 0.0]),
+        ([-1.0, -1.0], colour, [0.0, 1.0]),
+        ([1.0, -1.0], colour, [1.0, 1.0]),
+        ([1.0, 1.0], colour, [1.0, 0.0]),
+    ])
+}
+
+#[test]
+fn an_empty_scene_is_an_opaque_black_screen() {
+    let p = render_scene(&[], &memory());
+    assert_eq!((p.width, p.height), (WIDTH, HEIGHT));
+    assert_eq!(p.pixel(0, 0), [0, 0, 0, 255]);
+    assert_eq!(p.pixel(959, 543), [0, 0, 0, 255]);
+}
+
+#[test]
+fn a_fan_covers_the_screen_through_the_default_viewport() {
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([255, 0, 0, 255]),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    let p = render_scene(&[d], &memory());
+    for (x, y) in [(0, 0), (480, 272), (959, 543), (10, 530)] {
+        assert_eq!(p.pixel(x, y), [255, 0, 0, 255], "at {x},{y}");
+    }
+}
+
+#[test]
+fn the_viewport_of_the_draw_places_the_geometry() {
+    let mut d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([0, 255, 0, 255]),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    // A viewport that maps the quad to the left half of the screen: x 0..480, full height.
+    d.state.viewport = Some([240.0, 240.0, 272.0, -272.0, 0.0, 1.0]);
+    let p = render_scene(&[d], &memory());
+    assert_eq!(p.pixel(100, 100), [0, 255, 0, 255]);
+    assert_eq!(p.pixel(700, 100), [0, 0, 0, 255]);
+}
+
+#[test]
+fn strips_and_lists_make_the_same_quad_as_fans() {
+    let quad = |primitive, indices: &[u32]| {
+        let d = draw(
+            primitive,
+            indices,
+            full_quad([0, 0, 255, 255]),
+            uniforms([0.0, 0.0], [1.0; 4]),
+            None,
+        );
+        render_scene(&[d], &memory())
+    };
+    let fan = quad(FAN, &[0, 1, 2, 3]);
+    assert_eq!(quad(STRIP, &[0, 1, 3, 2]), fan);
+    assert_eq!(quad(TRIANGLES, &[0, 1, 2, 0, 2, 3]), fan);
+}
+
+#[test]
+fn a_primitive_that_is_not_triangles_draws_nothing() {
+    let d = draw(
+        0x0400_0000,
+        &[0, 1, 2, 3],
+        full_quad(WHITE),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    assert_eq!(render_scene(&[d], &memory()), Picture::black());
+}
+
+#[test]
+fn winding_does_not_matter() {
+    let a = draw(
+        TRIANGLES,
+        &[0, 1, 2, 0, 2, 3],
+        full_quad(WHITE),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    let b = draw(
+        TRIANGLES,
+        &[2, 1, 0, 3, 2, 0],
+        full_quad(WHITE),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    assert_eq!(render_scene(&[a], &memory()), render_scene(&[b], &memory()));
+}
+
+#[test]
+fn the_tint_alpha_blends_over_what_is_there() {
+    let background = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([200, 0, 0, 255]),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    let overlay = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([0, 0, 200, 255]),
+        uniforms([0.0, 0.0], [1.0, 1.0, 1.0, 0.5]),
+        None,
+    );
+    let p = render_scene(&[background, overlay], &memory());
+    // Half of each: (200*0 + 200*0.5, 0, 200*0.5 + 0).
+    assert_eq!(p.pixel(100, 100), [100, 0, 100, 255]);
+}
+
+#[test]
+fn a_zero_alpha_draw_leaves_the_screen_alone() {
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([255, 255, 255, 0]),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    assert_eq!(render_scene(&[d], &memory()), Picture::black());
+}
+
+#[test]
+fn a_matrix_scales_and_moves_the_geometry() {
+    // Half-size quad moved right: x' = 0.5 x + 0.5 puts it on 0..1 in x, so the right half of the screen.
+    let mut f: Vec<f32> = uniforms([0.0, 0.0], [1.0; 4])
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    f[0] = 0.5;
+    f[12] = 0.5;
+    let u: Vec<u8> = f.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let d = draw(FAN, &[0, 1, 2, 3], full_quad(WHITE), u, None);
+    let p = render_scene(&[d], &memory());
+    assert_eq!(p.pixel(700, 272), [255, 255, 255, 255]);
+    assert_eq!(p.pixel(240, 272), [0, 0, 0, 255]);
+}
+
+/// A 4 x 4 swizzled BC3 texture of one block: opaque colour `c0` everywhere.
+fn solid_texture(m: &mut Memory, colour565: u16) -> [u32; 4] {
+    let mut block = vec![255u8, 0, 0, 0, 0, 0, 0, 0];
+    block.extend(colour565.to_le_bytes());
+    block.extend(0u16.to_le_bytes());
+    block.extend([0u8; 4]);
+    m.write(DATA, &block).unwrap();
+    [1 << 31, (7 << 24) | (2 << 16) | 2, DATA, 0]
+}
+
+#[test]
+fn a_texture_is_sampled_by_the_scaled_coordinates_and_modulated_by_the_colour() {
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800); // red
+                                               // Texture coordinates in texels (0..4) scaled by 1/4 to 0..1.
+    let q = vertices(&[
+        ([-1.0, 1.0], [255, 255, 255, 255], [0.0, 0.0]),
+        ([-1.0, -1.0], [255, 255, 255, 255], [0.0, 4.0]),
+        ([1.0, -1.0], [255, 255, 255, 255], [4.0, 4.0]),
+        ([1.0, 1.0], [255, 255, 255, 255], [4.0, 0.0]),
+    ]);
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        q,
+        uniforms([0.25, 0.25], [1.0, 1.0, 1.0, 1.0]),
+        Some(words),
+    );
+    let p = render_scene(&[d], &m);
+    assert_eq!(p.pixel(480, 272), [255, 0, 0, 255]);
+    // A half-grey vertex colour halves it.
+    let q = vertices(&[
+        ([-1.0, 1.0], [128, 128, 128, 255], [0.0, 0.0]),
+        ([-1.0, -1.0], [128, 128, 128, 255], [0.0, 4.0]),
+        ([1.0, -1.0], [128, 128, 128, 255], [4.0, 4.0]),
+        ([1.0, 1.0], [128, 128, 128, 255], [4.0, 0.0]),
+    ]);
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        q,
+        uniforms([0.25, 0.25], [1.0; 4]),
+        Some(words),
+    );
+    let p = render_scene(&[d], &m);
+    assert_eq!(p.pixel(480, 272)[0], 128);
+}
+
+#[test]
+fn a_zero_coordinate_scale_means_the_draw_does_not_sample_its_texture() {
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800);
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([0, 255, 0, 255]),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        Some(words),
+    );
+    assert_eq!(render_scene(&[d], &m).pixel(480, 272), [0, 255, 0, 255]);
+}
+
+#[test]
+fn a_draw_with_an_unreadable_texture_or_missing_vertices_is_skipped_without_panicking() {
+    let m = memory();
+    let words = [1 << 31, (7 << 24) | (2 << 16) | 2, 0x1000_0000, 0];
+    // The texture cannot be read: the draw is drawn untextured.
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([0, 0, 255, 255]),
+        uniforms([1.0, 1.0], [1.0; 4]),
+        Some(words),
+    );
+    assert_eq!(render_scene(&[d], &m).pixel(480, 272), [0, 0, 255, 255]);
+    // Indices past the stream data drop only the triangles that use them: (0, 1, 2) is still drawn, (0, 2, 99) is not.
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 99],
+        full_quad(WHITE),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    let p = render_scene(&[d], &m);
+    assert_eq!(p.pixel(100, 100), [255, 255, 255, 255]);
+    assert_eq!(p.pixel(860, 100), [0, 0, 0, 255]);
+    // No vertex data at all.
+    let mut d = draw(
+        FAN,
+        &[0, 1, 2],
+        Vec::new(),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    d.stream_data = vec![Vec::new()];
+    assert_eq!(render_scene(&[d], &m), Picture::black());
+}
