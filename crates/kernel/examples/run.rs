@@ -29,7 +29,7 @@ fn main() {
     let mut system = System::new();
     system
         .kernel
-        .set_keep_scenes_by_buffer(std::env::var_os("MURAMASA_PNG_EVERY").is_some());
+        .set_keep_scenes_by_sync(std::env::var_os("MURAMASA_PNG_EVERY").is_some());
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
     system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
@@ -191,10 +191,10 @@ fn write_picture(system: &System, frames: Option<usize>) {
     let Some(mut path) = std::env::var_os("MURAMASA_PNG").map(PathBuf::from) else {
         return;
     };
-    // A periodic picture shows the scene that drew into the buffer just presented; the final one, the last scene.
+    // A periodic picture shows the scene whose fragment sync object the display queue just named; the final one, the last scene.
     let draws = system.kernel.draws();
     let scene = match frames {
-        Some(_) => draws.scene_for_buffer(system.kernel.gxm().last_presented),
+        Some(_) => draws.scene_for_sync(system.kernel.gxm().last_presented),
         None => Some(draws.last_scene.as_slice()),
     };
     let Some(scene) = scene.filter(|s| !s.is_empty()) else {

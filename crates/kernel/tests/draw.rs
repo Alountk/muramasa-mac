@@ -775,12 +775,11 @@ fn a_draw_with_one_oversized_stream_keeps_none_of_its_streams() {
 }
 
 #[test]
-fn a_scene_is_kept_under_the_buffer_it_drew_into_when_asked() {
-    const SURFACE: u32 = STACK + 0x600;
+fn a_scene_is_kept_under_its_fragment_sync_object_when_asked() {
     const FRONT: u32 = 0x8400_0000;
-    const OFFSCREEN: u32 = 0x8500_0000;
+    const OLD: u32 = 0x8500_0000;
     let mut r = Rig::new();
-    r.kernel.set_keep_scenes_by_buffer(true);
+    r.kernel.set_keep_scenes_by_sync(true);
     let c = r.context;
     r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, 0x6020_0040, 0, 0], &[], &[]);
     r.call(
@@ -790,39 +789,50 @@ fn a_scene_is_kept_under_the_buffer_it_drew_into_when_asked() {
         &[],
     );
     r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 0, 0x8300_0000, 0], &[], &[]);
-    // The scene begun by the rig draws twice into FRONT; a later offscreen pass draws once into OFFSCREEN.
-    r.memory.write_u32(SURFACE + 28, FRONT).unwrap();
-    assert_eq!(r.draw(3), 0);
-    assert_eq!(r.draw(6), 0);
+    let (target, surface) = (r.target, STACK + 0x600);
+    let mut scene = |r: &mut Rig, sync: u32, draws: &[u32]| {
+        let stack = [0, sync, surface, STACK + 0x700];
+        assert_eq!(
+            r.call(SCE_GXM_BEGIN_SCENE, [c, 0, target, 0], &stack, &[]),
+            0
+        );
+        for &count in draws {
+            assert_eq!(r.draw(count), 0);
+        }
+        assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
+    };
+    // Close the scene the rig opened, then: a display scene with two draws signalling FRONT, and a later
+    // offscreen pass (no sync object) with one draw.
     assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
-    r.memory.write_u32(SURFACE + 28, OFFSCREEN).unwrap();
-    let target = r.target;
-    assert_eq!(
-        r.call(
-            SCE_GXM_BEGIN_SCENE,
-            [c, 0, target, 0],
-            &[0, 0, SURFACE, STACK + 0x700],
-            &[]
-        ),
-        0
+    scene(&mut r, FRONT, &[3, 6]);
+    scene(&mut r, 0, &[3]);
+    // The display queue names the sync object of the frame it shows.
+    r.call(
+        SCE_GXM_DISPLAY_QUEUE_ADD_ENTRY,
+        [OLD, FRONT, 0, 0],
+        &[],
+        &[],
     );
-    assert_eq!(r.draw(3), 0);
-    assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
     let draws = r.kernel.draws();
     assert_eq!(
         draws.last_scene.len(),
         1,
         "the last scene is the offscreen pass"
     );
-    assert_eq!(draws.scene_for_buffer(FRONT).map(<[_]>::len), Some(2));
-    assert_eq!(draws.scene_for_buffer(OFFSCREEN).map(<[_]>::len), Some(1));
-    assert_eq!(draws.scene_for_buffer(0x8600_0000), None);
+    assert_eq!(r.kernel.gxm().last_presented, FRONT);
+    assert_eq!(draws.scene_for_sync(FRONT).map(<[_]>::len), Some(2));
+    assert_eq!(
+        draws.scene_for_sync(0),
+        None,
+        "no sync object, nothing kept"
+    );
+    assert_eq!(draws.scene_for_sync(OLD), None);
 }
 
 #[test]
-fn scenes_are_not_kept_by_buffer_unless_asked() {
+fn scenes_are_not_kept_by_sync_unless_asked() {
     let mut r = Rig::new();
     let c = r.context;
     assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
-    assert!(r.kernel.draws().scene_for_buffer(0).is_none());
+    assert!(r.kernel.draws().scene_for_sync(0).is_none());
 }
