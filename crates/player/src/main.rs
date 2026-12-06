@@ -94,14 +94,13 @@ fn main() {
     window.set_target_fps(60);
     let (mut shown, mut width, mut height, mut pixels) = (0, 960, 544, vec![0u32; 960 * 544]);
     while window.is_open() && !window.is_key_down(Key::Escape) && !quit.load(Ordering::Relaxed) {
-        // A key released while another application is in front is never reported to this window, so nothing
-        // counts as held unless the window is in front.
+        // Known limit: a key released while another application is in front is never reported to this window,
+        // so it can stay held until it is pressed and released again. `Window::is_active` cannot be used to
+        // guard against it: in minifb 0.28 on macOS it is inverted (true only when the window is not active).
         let mut held = 0;
-        if window.is_active() {
-            for (key, bit) in KEYS.iter().chain(SHOULDERS.iter()) {
-                if window.is_key_down(*key) {
-                    held |= bit;
-                }
+        for (key, bit) in KEYS.iter().chain(SHOULDERS.iter()) {
+            if window.is_key_down(*key) {
+                held |= bit;
             }
         }
         live.store(held, Ordering::Relaxed);
