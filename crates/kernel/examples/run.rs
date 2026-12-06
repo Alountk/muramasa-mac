@@ -232,10 +232,11 @@ fn write_picture(system: &System, frames: Option<usize>) {
     // MURAMASA_PNG_DRAWS=from-to renders only that range of the scene's draws (first draw 0, `to` included).
     let range = std::env::var("MURAMASA_PNG_DRAWS").ok().and_then(|v| {
         let (a, b) = v.split_once('-')?;
-        Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?))
+        let (a, b) = (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?);
+        (a <= b).then_some((a, b))
     });
     let scene = match range {
-        Some((a, b)) => &scene[a.min(scene.len())..(b + 1).min(scene.len())],
+        Some((a, b)) => &scene[a.min(scene.len())..b.saturating_add(1).min(scene.len())],
         None => scene,
     };
     let picture = render::render_scene(scene, &system.memory);

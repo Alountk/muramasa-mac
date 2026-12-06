@@ -318,9 +318,11 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
         let words = draw.state.fragment_textures[0];
         // A zero scale on the texture coordinates means the program does not sample (measured on flat draws). A
         // program whose uniforms are the matrix alone (the game's text draws) has no scale to be zero: it samples
-        // by the coordinates as they are, when the vertices carry any.
+        // by the coordinates as they are, when the vertices carry any. Uniforms that stop in the middle of the scale
+        // (17 floats) are neither: the draw does not sample.
         let samples = match uniforms.get(16..18) {
             Some(s) => s[0] != 0.0 || s[1] != 0.0,
+            None if uniforms.len() > 16 => false,
             None => draw
                 .vertex_layout
                 .attributes
