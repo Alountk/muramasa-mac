@@ -504,3 +504,110 @@ fn a_draw_keeps_the_program_headers_even_after_the_programs_are_released() {
         (PROGRAM, PROGRAM)
     );
 }
+
+#[test]
+fn a_draw_keeps_the_vertex_layout_the_indices_and_the_stream_bytes_it_ran_with() {
+    let mut r = Rig::new();
+    let c = r.context;
+    const PROGRAM: u32 = DATA + 0x200;
+    r.memory.write(PROGRAM, b"GXP\0").unwrap();
+    r.memory.write_u32(PROGRAM + 4, 0x0200_0501).unwrap();
+    r.memory.write_u32(PROGRAM + 8, 0x100).unwrap();
+    r.memory.write(P, &[0; 0x44]).unwrap();
+    assert_eq!(
+        r.call(SCE_GXM_SHADER_PATCHER_CREATE, [P, OUT, 0, 0], &[], &[]),
+        0
+    );
+    let patcher = r.memory.read_u32(OUT).unwrap();
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_REGISTER_PROGRAM,
+            [patcher, PROGRAM, OUT, 0],
+            &[],
+            &[]
+        ),
+        0
+    );
+    let id = r.memory.read_u32(OUT).unwrap();
+    // Two attributes (position: stream 0, offset 0, float x2, register 0; colour: offset 8, u8 x4, register 1)
+    // and one stream of stride 12.
+    let attrs = DATA + 0x400;
+    let streams = DATA + 0x440;
+    let mut desc = Vec::new();
+    for (offset, format, count, reg) in [(0u16, 0x0au8, 2u8, 0u16), (8, 0x01, 4, 1)] {
+        desc.extend(0u16.to_le_bytes());
+        desc.extend(offset.to_le_bytes());
+        desc.extend([format, count]);
+        desc.extend(reg.to_le_bytes());
+    }
+    r.memory.write(attrs, &desc).unwrap();
+    r.memory.write(streams, &[12, 0, 0, 0]).unwrap();
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_CREATE_VERTEX_PROGRAM,
+            [patcher, id, attrs, 2],
+            &[streams, 1, OUT],
+            &[]
+        ),
+        0
+    );
+    let vertex = r.memory.read_u32(OUT).unwrap();
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_CREATE_FRAGMENT_PROGRAM,
+            [patcher, id, 0, 0],
+            &[0, 0, OUT],
+            &[]
+        ),
+        0
+    );
+    let fragment = r.memory.read_u32(OUT).unwrap();
+    r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, vertex, 0, 0], &[], &[]);
+    r.call(SCE_GXM_SET_FRAGMENT_PROGRAM, [c, fragment, 0, 0], &[], &[]);
+    // Three vertices of 12 bytes and the indices 2, 0, 1 (U16).
+    let (buffer, indices) = (DATA + 0x600, DATA + 0x700);
+    let bytes: Vec<u8> = (0..36).collect();
+    r.memory.write(buffer, &bytes).unwrap();
+    for (i, v) in [2u16, 0, 1].iter().enumerate() {
+        r.memory
+            .write(indices + 2 * i as u32, &v.to_le_bytes())
+            .unwrap();
+    }
+    r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 0, buffer, 0], &[], &[]);
+    assert_eq!(r.call(SCE_GXM_DRAW, [c, 4, 0, indices], &[3], &[]), 0);
+    // The game reuses both buffers afterwards.
+    r.memory.write(buffer, &[0xff; 36]).unwrap();
+    r.memory.write(indices, &[9, 0]).unwrap();
+    let d = &r.kernel.draws().current[0];
+    assert_eq!(d.indices, [2, 0, 1]);
+    assert_eq!(d.vertex_layout.attributes.len(), 2);
+    assert_eq!(
+        (
+            d.vertex_layout.attributes[1].offset,
+            d.vertex_layout.attributes[1].format,
+            d.vertex_layout.attributes[1].component_count,
+            d.vertex_layout.attributes[1].reg_index
+        ),
+        (8, 1, 4, 1)
+    );
+    assert_eq!(d.vertex_layout.streams[0].stride, 12);
+    assert_eq!(d.stream_data, [bytes]);
+}
+
+#[test]
+fn a_draw_without_readable_indices_records_none_and_still_succeeds() {
+    let mut r = Rig::new();
+    let c = r.context;
+    r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, 0x6020_0040, 0, 0], &[], &[]);
+    r.call(
+        SCE_GXM_SET_FRAGMENT_PROGRAM,
+        [c, 0x6020_0080, 0, 0],
+        &[],
+        &[],
+    );
+    // The rig's own draw points at memory that is not mapped, and the program handles are not built programs.
+    assert_eq!(r.draw(3), 0);
+    let d = &r.kernel.draws().current[0];
+    assert!(d.indices.is_empty());
+    assert!(d.stream_data.is_empty() || d.stream_data.iter().all(Vec::is_empty));
+}
