@@ -435,3 +435,72 @@ fn a_ninth_context_cannot_reserve_a_uniform_buffer_and_is_told_so() {
     );
     reserve(&mut r, contexts[8]);
 }
+
+#[test]
+fn a_draw_keeps_the_program_headers_even_after_the_programs_are_released() {
+    let mut r = Rig::new();
+    let c = r.context;
+    // A patcher, one registered program (a GXP header in memory) and a vertex and a fragment program built from it.
+    const PROGRAM: u32 = DATA + 0x200;
+    r.memory.write(PROGRAM, b"GXP\0").unwrap();
+    r.memory.write_u32(PROGRAM + 4, 0x0200_0501).unwrap();
+    r.memory.write_u32(PROGRAM + 8, 0x100).unwrap();
+    r.memory.write(P, &[0; 0x44]).unwrap();
+    assert_eq!(
+        r.call(SCE_GXM_SHADER_PATCHER_CREATE, [P, OUT, 0, 0], &[], &[]),
+        0
+    );
+    let patcher = r.memory.read_u32(OUT).unwrap();
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_REGISTER_PROGRAM,
+            [patcher, PROGRAM, OUT, 0],
+            &[],
+            &[]
+        ),
+        0
+    );
+    let id = r.memory.read_u32(OUT).unwrap();
+    let attrs = DATA + 0x400;
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_CREATE_VERTEX_PROGRAM,
+            [patcher, id, attrs, 1],
+            &[attrs, 1, OUT],
+            &[]
+        ),
+        0
+    );
+    let vertex = r.memory.read_u32(OUT).unwrap();
+    assert_eq!(
+        r.call(
+            SCE_GXM_SHADER_PATCHER_CREATE_FRAGMENT_PROGRAM,
+            [patcher, id, 0, 0],
+            &[0, 0, OUT],
+            &[]
+        ),
+        0
+    );
+    let fragment = r.memory.read_u32(OUT).unwrap();
+    r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, vertex, 0, 0], &[], &[]);
+    r.call(SCE_GXM_SET_FRAGMENT_PROGRAM, [c, fragment, 0, 0], &[], &[]);
+    assert_eq!(r.draw(3), 0);
+    // Both programs are released afterwards; the recorded draw still names the program it ran.
+    r.call(
+        SCE_GXM_SHADER_PATCHER_RELEASE_VERTEX_PROGRAM,
+        [patcher, vertex, 0, 0],
+        &[],
+        &[],
+    );
+    r.call(
+        SCE_GXM_SHADER_PATCHER_RELEASE_FRAGMENT_PROGRAM,
+        [patcher, fragment, 0, 0],
+        &[],
+        &[],
+    );
+    let draw = &r.kernel.draws().current[0];
+    assert_eq!(
+        (draw.vertex_program_header, draw.fragment_program_header),
+        (PROGRAM, PROGRAM)
+    );
+}
