@@ -94,10 +94,12 @@ fn main() {
     window.set_target_fps(60);
     let (mut shown, mut width, mut height, mut pixels) = (0, 960, 544, vec![0u32; 960 * 544]);
     while window.is_open() && !window.is_key_down(Key::Escape) && !quit.load(Ordering::Relaxed) {
-        // A key released while another application is in front is never reported to this window, so nothing
-        // counts as held unless the window is in front.
+        // A key released while another application is in front is not reported to this window, so it could stay
+        // held. `Window::is_active` guards against that, except that in minifb 0.28 on macOS it is inverted
+        // (true only when the window is NOT active), so there the keys are read regardless.
+        let focused = cfg!(target_os = "macos") || window.is_active();
         let mut held = 0;
-        if window.is_active() {
+        if focused {
             for (key, bit) in KEYS.iter().chain(SHOULDERS.iter()) {
                 if window.is_key_down(*key) {
                     held |= bit;
