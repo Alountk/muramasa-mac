@@ -92,6 +92,10 @@ pub struct DrawCall {
     pub index_data: u32,
     pub index_count: u32,
     pub state: ContextState,
+    /// The guest address of the program header behind each program handle when the draw was made (0 when the
+    /// handle is not a built program), because a released program's handle can be reused.
+    pub vertex_program_header: u32,
+    pub fragment_program_header: u32,
     /// What the used part of each default uniform buffer held when the draw was made.
     pub vertex_uniforms: Vec<u8>,
     pub fragment_uniforms: Vec<u8>,
@@ -256,9 +260,14 @@ impl Kernel {
             let vertex_uniforms = snapshot(state.vertex_uniform_buffer, state.vertex_uniform_used)?;
             let fragment_uniforms =
                 snapshot(state.fragment_uniform_buffer, state.fragment_uniform_used)?;
+            let header = |handle: u32| self.patchers.program_of(handle).map_or(0, |(h, _)| h);
+            let (vertex_program_header, fragment_program_header) =
+                (header(state.vertex_program), header(state.fragment_program));
             self.draws.total += 1;
             if self.draws.current.len() < MAX_DRAWS {
                 self.draws.current.push(DrawCall {
+                    vertex_program_header,
+                    fragment_program_header,
                     vertex_uniforms,
                     fragment_uniforms,
                     primitive: a1,

@@ -62,6 +62,13 @@ pub struct Patchers {
 }
 
 impl Patchers {
+    /// The guest address of the program header behind a built vertex or fragment program handle, with its kind.
+    pub fn program_of(&self, built: u32) -> Option<(u32, bool)> {
+        let b = self.built.get(&built)?;
+        let (_, header) = self.registered.get(&b.id)?;
+        Some((*header, b.kind == Kind::Vertex))
+    }
+
     /// Patchers, registered programs and built programs alive.
     pub fn live_objects(&self) -> usize {
         self.patchers.len() + self.registered.len() + self.built.len()

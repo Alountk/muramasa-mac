@@ -95,7 +95,10 @@ fn main() {
             }
         });
         match result {
-            Ok(status) => println!("-- {name}: start ended with status {status:#x}"),
+            Ok(status) => {
+                println!("-- {name}: start ended with status {status:#x}");
+                gxm_report(&system);
+            }
             Err(e) => {
                 report(&e, &cpu, &system);
                 println!("last events:");
@@ -107,7 +110,46 @@ fn main() {
         }
         if stop.is_some() {
             println!("import call limit");
+            gxm_report(&system);
             return;
+        }
+    }
+}
+
+fn gxm_report(system: &System) {
+    {
+        let gxm = system.kernel.gxm();
+        println!(
+            "gxm: {} scenes, {} presented, {} draws ({} in the last scene)",
+            gxm.finished_scenes.len(),
+            gxm.presented,
+            system.kernel.draws().total,
+            system.kernel.draws().last_scene.len()
+        );
+    }
+    // MURAMASA_DRAWS=1 lists the draws of the last scene that ended.
+    if std::env::var_os("MURAMASA_DRAWS").is_some() {
+        for (i, d) in system.kernel.draws().last_scene.iter().enumerate() {
+            let st = &d.state;
+            println!(
+                "draw {i}: prim {:#x} idx {} x{} vp {:?} vprog {:#x} fprog {:#x} stream0 {:#x} tex0 {:x?}",
+                d.primitive,
+                d.index_format,
+                d.index_count,
+                st.viewport,
+                d.vertex_program_header,
+                d.fragment_program_header,
+                st.streams[0],
+                st.fragment_textures[0]
+            );
+            let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            println!(
+                "  vertex uniforms ({}): {}\n  fragment uniforms ({}): {}",
+                d.vertex_uniforms.len(),
+                hex(&d.vertex_uniforms),
+                d.fragment_uniforms.len(),
+                hex(&d.fragment_uniforms)
+            );
         }
     }
 }
@@ -172,16 +214,7 @@ fn report(e: &SystemError, cpu: &Cpu, system: &System) {
             }
         }
     }
-    {
-        let gxm = system.kernel.gxm();
-        println!(
-            "gxm: {} scenes, {} presented, {} draws ({} in the last scene)",
-            gxm.finished_scenes.len(),
-            gxm.presented,
-            system.kernel.draws().total,
-            system.kernel.draws().last_scene.len()
-        );
-    }
+    gxm_report(system);
     for v in system.unbound_variables() {
         println!("unbound imported variable {:#010x} ({})", v.nid, v.library);
     }
