@@ -139,3 +139,23 @@ fn scripted_buttons_are_held_only_inside_their_window() {
     assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
     assert_eq!(buttons(&r), 0);
 }
+
+#[test]
+fn live_buttons_are_added_to_the_scripted_ones_and_follow_changes() {
+    use std::sync::{atomic::AtomicU32, atomic::Ordering, Arc};
+    let mut r = Rig::new();
+    let live = Arc::new(AtomicU32::new(button::CROSS));
+    r.system.kernel.live_buttons = Some(live.clone());
+    assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(buttons(&r), button::CROSS);
+    r.system.kernel.pad_script = vec![PadPress {
+        from_us: 0,
+        until_us: 10,
+        buttons: button::START,
+    }];
+    assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(buttons(&r), button::CROSS | button::START);
+    live.store(0, Ordering::Relaxed);
+    assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(buttons(&r), button::START);
+}

@@ -217,6 +217,11 @@ bench tests use (mean error of a few units of 255 over covered pixels).
 ### Phase 6: input, audio, saves and the rest
 
 - Controller and touch (the game's menus take touch-cursor input), on macOS game controllers and keyboard.
+  Started: `crates/player` opens a window with the software renderer's pictures and the keyboard as the pad
+  (`cargo run --release -p player -- game/eboot.bin.elf game/modules`, keys in the file's header); touch, game
+  controllers and speed are open: the interpreter ran 7 to 30 million instructions a second on this machine
+  (the console does about 200 million), so the first logo takes minutes; a faster interpreter (decoded-instruction
+  cache, direct memory access, then translating hot code) is its own piece of work.
 - Audio: the game uses the console's audio library; measure which interface (NGS or the plain output) it calls
   before choosing.
 - Save data, system dialogs, trophies and similar: stubs first, real behaviour only where the game depends on it.

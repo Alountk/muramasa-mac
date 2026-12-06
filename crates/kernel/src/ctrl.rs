@@ -44,10 +44,14 @@ pub struct PadPress {
 impl Kernel {
     /// The buttons the script holds at virtual time `at_us`.
     fn scripted_buttons(&self, at_us: u64) -> u32 {
+        let live = self
+            .live_buttons
+            .as_ref()
+            .map_or(0, |b| b.load(std::sync::atomic::Ordering::Relaxed));
         self.pad_script
             .iter()
             .filter(|p| (p.from_us..p.until_us).contains(&at_us))
-            .fold(0, |all, p| all | p.buttons)
+            .fold(live, |all, p| all | p.buttons)
     }
 
     /// The `sceCtrl` reads; `None` when `nid` is not one of them.
