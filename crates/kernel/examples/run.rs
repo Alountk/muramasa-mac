@@ -69,7 +69,8 @@ fn main() {
     let png_every: Option<usize> = std::env::var("MURAMASA_PNG_EVERY")
         .ok()
         .and_then(|v| v.parse().ok());
-    let mut last_dumped = 0usize;
+    // Scenes ended over the whole run: `SCE_GXM_TERMINATE` empties the kernel's own list, so we count the growth.
+    let (mut ended_total, mut ended_seen, mut last_dumped) = (0usize, 0usize, 0usize);
     for (name, start) in starts {
         println!("-- {name}: start at {start:#x}");
         let mut stop = None;
@@ -106,11 +107,17 @@ fn main() {
             |system| {
                 // MURAMASA_PNG_EVERY=N writes MURAMASA_PNG's picture again each time N more scenes have ended,
                 // as `<stem>_<scene count>.png`, to find the title screen and the menu in one run.
-                let scenes = system.kernel.gxm().finished_scenes.len();
+                let now = system.kernel.gxm().finished_scenes.len();
+                if now != ended_seen {
+                    // A shorter list means the library was terminated and started again from zero.
+                    ended_total +=
+                        now.saturating_sub(if now < ended_seen { 0 } else { ended_seen });
+                    ended_seen = now;
+                }
                 if let Some(every) = png_every.filter(|&n| n > 0) {
-                    if scenes != last_dumped && scenes % every == 0 {
-                        last_dumped = scenes;
-                        write_picture(system, Some(scenes));
+                    if ended_total != last_dumped && ended_total % every == 0 {
+                        last_dumped = ended_total;
+                        write_picture(system, Some(ended_total));
                     }
                 }
             },
