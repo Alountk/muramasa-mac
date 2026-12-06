@@ -69,13 +69,23 @@ impl Memory {
         if let Some(at) = self.regions.get(cached).and_then(within) {
             return Ok((cached, at));
         }
-        // The only region that can hold `va` is the last one that starts at or before it.
-        let i = self
+        // The only regions that can hold `va` start at or before it, and the nearest one is tried first. An empty
+        // region (`map(base, 0)` is allowed) can share its base with a non-empty one, so equal bases are walked.
+        let mut i = self
             .regions
             .partition_point(|r| r.base <= va)
             .checked_sub(1)
             .ok_or(Error::Unmapped(va))?;
-        let at = within(&self.regions[i]).ok_or(Error::Unmapped(va))?;
+        let base = self.regions[i].base;
+        let at = loop {
+            if let Some(at) = within(&self.regions[i]) {
+                break at;
+            }
+            match i.checked_sub(1) {
+                Some(j) if self.regions[j].base == base => i = j,
+                _ => return Err(Error::Unmapped(va)),
+            }
+        };
         self.last.set(i);
         Ok((i, at))
     }

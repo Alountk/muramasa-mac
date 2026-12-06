@@ -316,3 +316,22 @@ fn a_remembered_region_that_is_unmapped_is_not_read_again() {
     assert!(m.unmap(0x1000_0000));
     assert!(m.read_u8(0x1000_0000).is_err());
 }
+
+#[test]
+fn an_empty_region_sharing_a_base_with_a_nonempty_one_does_not_hide_it() {
+    let mut m = Memory::new();
+    m.map(0x1000, 0).unwrap();
+    m.map(0x1000, 16).unwrap();
+    m.map(0x2000, 16).unwrap();
+    // The cache now remembers the 0x2000 region; the lookup of 0x1000 must still reach the non-empty region.
+    assert_eq!(m.read_u8(0x2000).unwrap(), 0);
+    assert_eq!(m.read_u8(0x1000).unwrap(), 0);
+    assert_eq!(m.read_u8(0x100f).unwrap(), 0);
+    assert!(m.read_u8(0x1010).is_err());
+    // Mapped the other way round, the answers are the same (an empty region at the base of a mapped one overlaps
+    // nothing, so the call is allowed).
+    let mut m = Memory::new();
+    m.map(0x1000, 16).unwrap();
+    m.map(0x1000, 0).unwrap();
+    assert_eq!(m.read_u8(0x1000).unwrap(), 0);
+}
