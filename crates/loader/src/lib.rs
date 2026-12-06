@@ -30,6 +30,9 @@ pub struct Memory {
     /// Index of the region the last access hit: most accesses land in the same region as the one before, so it is
     /// tried first (an index past the end, or a region that does not hold the range, falls back to the scan).
     last: std::cell::Cell<usize>,
+    /// The same for instruction fetches, so code and data accesses (usually in different regions) do not keep
+    /// evicting each other's region from the cache.
+    last_code: std::cell::Cell<usize>,
 }
 
 impl Memory {
@@ -60,12 +63,24 @@ impl Memory {
         Ok(())
     }
 
+    #[inline]
     fn locate(&self, va: u32, len: usize) -> Result<(usize, usize), Error> {
+        self.locate_cached(&self.last, va, len)
+    }
+
+    #[inline]
+    fn locate_cached(
+        &self,
+        cache: &std::cell::Cell<usize>,
+        va: u32,
+        len: usize,
+    ) -> Result<(usize, usize), Error> {
         let within = |r: &Region| {
             let at = usize::try_from(va.checked_sub(r.base)?).ok()?;
+            // `len` can be any size a caller asks for; `at` is below 2^32, so only the sum needs checking.
             (at.checked_add(len)? <= r.data.len()).then_some(at)
         };
-        let cached = self.last.get();
+        let cached = cache.get();
         if let Some(at) = self.regions.get(cached).and_then(within) {
             return Ok((cached, at));
         }
@@ -86,7 +101,7 @@ impl Memory {
                 _ => return Err(Error::Unmapped(va)),
             }
         };
-        self.last.set(i);
+        cache.set(i);
         Ok((i, at))
     }
 
@@ -115,28 +130,62 @@ impl Memory {
         self.regions.len() != before
     }
 
+    /// `N` bytes at `va` as an array. A fixed length lets the copy be a few loads instead of a call to `memmove`;
+    /// the scalar reads and writes below are the hottest paths of the interpreter.
+    #[inline]
+    fn load<const N: usize>(&self, va: u32) -> Result<[u8; N], Error> {
+        let (i, at) = self.locate(va, N)?;
+        let mut out = [0u8; N];
+        out.copy_from_slice(&self.regions[i].data[at..at + N]);
+        Ok(out)
+    }
+
+    #[inline]
+    fn store<const N: usize>(&mut self, va: u32, bytes: [u8; N]) -> Result<(), Error> {
+        let (i, at) = self.locate(va, N)?;
+        self.regions[i].data[at..at + N].copy_from_slice(&bytes);
+        Ok(())
+    }
+
+    /// An instruction halfword: like `read_u16`, with a region cache of its own.
+    #[inline]
+    pub fn fetch_u16(&self, va: u32) -> Result<u16, Error> {
+        // Fast path: the region the previous fetch hit nearly always holds this one too.
+        if let Some(r) = self.regions.get(self.last_code.get()) {
+            if let Some(off) = va.checked_sub(r.base) {
+                let off = off as usize;
+                if let Some(b) = r.data.get(off..off + 2) {
+                    return Ok(u16::from_le_bytes([b[0], b[1]]));
+                }
+            }
+        }
+        let (i, at) = self.locate_cached(&self.last_code, va, 2)?;
+        let d = &self.regions[i].data;
+        Ok(u16::from_le_bytes([d[at], d[at + 1]]))
+    }
+
     pub fn read_u8(&self, va: u32) -> Result<u8, Error> {
-        Ok(self.read(va, 1)?[0])
+        Ok(self.load::<1>(va)?[0])
     }
 
     pub fn write_u8(&mut self, va: u32, v: u8) -> Result<(), Error> {
-        self.write(va, &[v])
+        self.store(va, [v])
     }
 
     pub fn read_u16(&self, va: u32) -> Result<u16, Error> {
-        Ok(u16::from_le_bytes(self.read(va, 2)?.try_into().unwrap()))
+        Ok(u16::from_le_bytes(self.load(va)?))
     }
 
     pub fn read_u32(&self, va: u32) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(self.read(va, 4)?.try_into().unwrap()))
+        Ok(u32::from_le_bytes(self.load(va)?))
     }
 
     pub fn write_u16(&mut self, va: u32, v: u16) -> Result<(), Error> {
-        self.write(va, &v.to_le_bytes())
+        self.store(va, v.to_le_bytes())
     }
 
     pub fn write_u32(&mut self, va: u32, v: u32) -> Result<(), Error> {
-        self.write(va, &v.to_le_bytes())
+        self.store(va, v.to_le_bytes())
     }
 }
 

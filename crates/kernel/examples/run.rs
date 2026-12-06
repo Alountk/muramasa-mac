@@ -2,6 +2,7 @@
 //! do not implement yet: an instruction the interpreter does not model, or an import the kernel lacks. Imports
 //! are logged. Usage:
 //! `cargo run --release -p kernel --example run -- game/eboot.bin.elf [modules-dir] [max-steps] [max-import-calls]`
+//! `MURAMASA_BARE=1` runs with no per-step logging at all, to time the interpreter itself.
 use cpu::Cpu;
 use kernel::{Event, System, SystemError};
 use sce::Module;
@@ -85,6 +86,16 @@ fn main() {
     for (name, start) in starts {
         println!("-- {name}: start at {start:#x}");
         let mut stop = None;
+        if std::env::var_os("MURAMASA_BARE").is_some() {
+            let r =
+                system.run_thread_observed(&mut cpu, start, &[0, 0], max_steps, |_, _| {}, |_| {});
+            println!("{name}: {r:?}");
+            // As in the normal path, a failed start ends the run: later starts would run on a broken state.
+            if r.is_err() {
+                return;
+            }
+            continue;
+        }
         let result = system.run_thread_observed(
             &mut cpu,
             start,

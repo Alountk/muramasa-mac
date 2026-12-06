@@ -117,6 +117,7 @@ impl Kernel {
         &mut self.threads[self.current]
     }
 
+    #[inline]
     pub(crate) fn cur_uid(&self) -> u32 {
         self.threads[self.current].uid
     }
@@ -126,6 +127,7 @@ impl Kernel {
     }
 
     /// Counts one executed instruction; true when the scheduler should run (a slice ended or something asked).
+    #[inline]
     pub fn tick(&mut self) -> bool {
         self.steps += 1;
         self.need_switch || self.steps - self.slice_start >= SLICE_STEPS
@@ -479,6 +481,7 @@ fn read_cstr(memory: &Memory, address: u32) -> Result<String, Error> {
 
 impl Kernel {
     /// The uid of the running thread.
+    #[inline]
     pub fn cur_uid_public(&self) -> u32 {
         self.cur_uid()
     }
