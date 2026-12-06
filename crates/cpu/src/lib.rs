@@ -252,7 +252,7 @@ impl Cpu {
         }
         // Inside an IT block: run the instruction only when its condition holds, then advance the block state.
         let pc = self.r[15];
-        let op = memory.read_u16(pc).map_err(Error::Fetch)?;
+        let op = memory.fetch_u16(pc).map_err(Error::Fetch)?;
         if op & 0xff00 == 0xbf00 && op & 0xf != 0 {
             return Err(Error::Unimplemented { pc, opcode: op }); // `it` inside an IT block, skipped or not
         }
@@ -287,10 +287,10 @@ impl Cpu {
         if !self.thumb {
             return Err(unimplemented(0));
         }
-        let op = memory.read_u16(pc).map_err(Error::Fetch)?;
+        let op = memory.fetch_u16(pc).map_err(Error::Fetch)?;
         if op >> 11 >= 0b11101 {
             // First halfword of a 32-bit Thumb-2 instruction.
-            let second = memory.read_u16(pc.wrapping_add(2)).map_err(Error::Fetch)?;
+            let second = memory.fetch_u16(pc.wrapping_add(2)).map_err(Error::Fetch)?;
             self.r[15] = self.step32(memory, op, second)?;
             return Ok(());
         }

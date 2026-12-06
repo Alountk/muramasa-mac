@@ -651,6 +651,10 @@ pub struct System {
     pub memory: Memory,
     pub kernel: Kernel,
     stubs: HashMap<u32, Import, BuildHasherDefault<AddressHasher>>,
+    /// One bit per 4 KiB page of the guest address space: set when the page holds an import stub. Every instruction
+    /// asks whether the pc is a stub, and almost all pcs are on pages that hold none, so the table is only
+    /// consulted for the pages that do.
+    stub_pages: Vec<u64>,
     /// Imported variables whose exporting module is not loaded yet.
     pending_variables: Vec<loader::VariableImport>,
     next_module_base: u32,
@@ -681,6 +685,7 @@ impl System {
             memory: Memory::new(),
             kernel: Kernel::new(),
             stubs: HashMap::default(),
+            stub_pages: vec![0; 1 << 14],
             pending_variables: Vec::new(),
             next_module_base: MODULE_REGION,
             lenient: false,
@@ -706,7 +711,7 @@ impl System {
             self.next_module_base = u32::try_from(next).map_err(|_| loader::Error::BadRegion)?;
         }
         for i in &loaded.imports {
-            self.stubs.insert(i.stub, i.clone());
+            self.add_stub(i.stub, i.clone());
         }
         self.kernel.link(&loaded);
         self.pending_variables
@@ -786,7 +791,7 @@ impl System {
 
     /// Registers an import stub by hand (the loader does it for real modules); for tests of the kernel calls.
     pub fn register_import(&mut self, stub: u32, library: &str, nid: u32) {
-        self.stubs.insert(
+        self.add_stub(
             stub,
             Import {
                 library: library.to_string(),
@@ -794,6 +799,22 @@ impl System {
                 stub,
             },
         );
+    }
+
+    fn add_stub(&mut self, address: u32, import: Import) {
+        let page = (address >> 12) as usize;
+        self.stub_pages[page >> 6] |= 1 << (page & 63);
+        self.stubs.insert(address, import);
+    }
+
+    /// The import stub at `pc`, if the page it is on holds any.
+    #[inline(always)]
+    fn stub_at(&self, pc: u32) -> Option<&Import> {
+        let page = (pc >> 12) as usize;
+        if self.stub_pages[page >> 6] >> (page & 63) & 1 == 0 {
+            return None;
+        }
+        self.stubs.get(&pc)
     }
 
     /// Runs one instruction, or one import call when the CPU stands at an import stub, and switches threads when
@@ -807,7 +828,7 @@ impl System {
             return Ok(Event::Executed);
         }
         let stub = cpu.r[15];
-        if let Some(import) = self.stubs.get(&stub) {
+        if let Some(import) = self.stub_at(stub) {
             let (library, nid) = (import.library.clone(), import.nid);
             let args = [cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]];
             let flow = match self.kernel.call(nid, cpu, &mut self.memory) {
