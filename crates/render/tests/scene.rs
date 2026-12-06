@@ -373,3 +373,74 @@ fn a_disabled_viewport_is_not_applied() {
         [255, 255, 255, 255]
     );
 }
+
+/// A GXP program of two instructions whose last one is `last` (low word, high word), at `at` in `m`.
+fn program(m: &mut Memory, at: u32, last: [u32; 2]) {
+    let code = 0x70u32;
+    let size = code + 16;
+    let mut bytes = vec![0u8; size as usize];
+    bytes[..4].copy_from_slice(b"GXP\0");
+    let mut put =
+        |word: usize, v: u32| bytes[word * 4..word * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    put(2, size);
+    put(15, 2);
+    put(16, code - 0x40);
+    put(26, size - 0x68);
+    let mut bytes_with_code = bytes;
+    bytes_with_code[code as usize + 8..code as usize + 12].copy_from_slice(&last[0].to_le_bytes());
+    bytes_with_code[code as usize + 12..code as usize + 16].copy_from_slice(&last[1].to_le_bytes());
+    m.write(at, &bytes_with_code).unwrap();
+}
+
+/// A grey background, then a grey half-transparent quad drawn with the program at `header`: the centre pixel.
+fn blended_centre(last: Option<[u32; 2]>) -> u8 {
+    let mut m = memory();
+    let header = DATA + 0x1000;
+    if let Some(last) = last {
+        program(&mut m, header, last);
+    }
+    let background = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([100, 100, 100, 255]),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    let mut quad = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([200, 200, 200, 128]),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    quad.fragment_program_header = if last.is_some() { header } else { 0 };
+    render_scene(&[background, quad], &m).pixel(480, 272)[0]
+}
+
+#[test]
+fn a_program_ending_in_the_v1_word_alpha_blends() {
+    assert_eq!(blended_centre(Some([0x6000_0000, 0x81a0_0d21])), 150);
+}
+
+#[test]
+fn a_program_ending_in_the_v0_word_adds_its_colour_weighted_by_alpha() {
+    assert_eq!(blended_centre(Some([0x6000_0000, 0x81a0_0c21])), 200);
+}
+
+#[test]
+fn a_program_ending_in_the_v2_word_subtracts_its_colour_weighted_by_alpha() {
+    assert_eq!(blended_centre(Some([0x6005_0000, 0x81a0_0c21])), 0);
+}
+
+#[test]
+fn an_unknown_or_unreadable_program_alpha_blends() {
+    assert_eq!(blended_centre(Some([0x1234_5678, 0x9abc_def0])), 150);
+    assert_eq!(blended_centre(None), 150);
+    // A header address that is not mapped.
+    let mut m = memory();
+    assert_eq!(program_blend(&m, 0x1000_0000), Blend::Alpha);
+    // A program whose size runs past the mapped memory.
+    m.write(DATA, b"GXP\0").unwrap();
+    m.write(DATA + 8, &0x00ff_ffffu32.to_le_bytes()).unwrap();
+    assert_eq!(program_blend(&m, DATA), Blend::Alpha);
+}

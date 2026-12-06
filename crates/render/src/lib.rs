@@ -189,6 +189,38 @@ fn triangles(primitive: u32, count: usize) -> Vec<[usize; 3]> {
 struct Material<'a> {
     texture: Option<&'a Texture>,
     tint: [f32; 4],
+    blend: Blend,
+}
+
+/// How a draw's fragment output meets the target. The game passes no blend description to the shader patcher
+/// (measured: all 104 fragment programs of its first second), so the blend lives in the program's last instruction
+/// word (`docs/gxp-programs.md`, rounds nine and ten): `81a00d21_60000000` alpha-blends, `81a00c21_60000000` adds
+/// the colour weighted by alpha, `81a00c21_60050000` subtracts it. Any other program is alpha-blended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blend {
+    Alpha,
+    Add,
+    Subtract,
+}
+
+/// The blend a fragment program of the guest's memory selects, from its last instruction word.
+pub fn program_blend(memory: &Memory, header: u32) -> Blend {
+    let last = (|| {
+        let head = memory.read(header, gxp::HEADER_WORDS * 4).ok()?;
+        let parsed = gxp::Header::parse(head).ok()?;
+        let bytes = memory.read(header, parsed.size as usize).ok()?;
+        let program = gxp::Program {
+            offset: 0,
+            header: parsed,
+            bytes,
+        };
+        program.instructions()?.last().copied()
+    })();
+    match last {
+        Some([0x6000_0000, 0x81a0_0c21]) => Blend::Add,
+        Some([0x6005_0000, 0x81a0_0c21]) => Blend::Subtract,
+        _ => Blend::Alpha,
+    }
 }
 
 fn edge(a: (f32, f32), b: (f32, f32), p: (f32, f32)) -> f32 {
@@ -257,7 +289,13 @@ fn rasterise(picture: &mut Picture, tri: [&Vertex; 3], material: &Material) {
             let i = (y * picture.width + x) * 4;
             for (dst, src) in picture.rgba[i..i + 3].iter_mut().zip(rgba) {
                 let src = src.clamp(0.0, 1.0) * 255.0;
-                *dst = (src * alpha + *dst as f32 * (1.0 - alpha)).round() as u8;
+                let d = *dst as f32;
+                let out = match material.blend {
+                    Blend::Alpha => src * alpha + d * (1.0 - alpha),
+                    Blend::Add => d + src * alpha,
+                    Blend::Subtract => d - src * alpha,
+                };
+                *dst = out.clamp(0.0, 255.0).round() as u8;
             }
         }
     }
@@ -268,6 +306,7 @@ fn rasterise(picture: &mut Picture, tri: [&Vertex; 3], material: &Material) {
 pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
     let mut picture = Picture::black();
     let mut textures: HashMap<[u32; 4], Option<Texture>> = HashMap::new();
+    let mut blends: HashMap<u32, Blend> = HashMap::new();
     for draw in draws {
         let uniforms = floats(&draw.vertex_uniforms);
         // `SCE_GXM_VIEWPORT_DISABLED` (0x10000): the draw is not transformed by the viewport set earlier and covers
@@ -308,7 +347,14 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
                 })
             })
             .collect();
-        let material = Material { texture, tint };
+        let blend = *blends
+            .entry(draw.fragment_program_header)
+            .or_insert_with(|| program_blend(memory, draw.fragment_program_header));
+        let material = Material {
+            texture,
+            tint,
+            blend,
+        };
         for [i, j, k] in triangles(draw.primitive, vertices.len()) {
             if let (Some(a), Some(b), Some(c)) = (&vertices[i], &vertices[j], &vertices[k]) {
                 rasterise(&mut picture, [a, b, c], &material);
