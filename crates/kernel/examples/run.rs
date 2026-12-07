@@ -292,7 +292,7 @@ fn write_picture(system: &System, frames: Option<usize>) {
         .and_then(|v| v.parse::<u32>().ok())
         .filter(|s| *s > 0 && frames.is_none())
     {
-        gpu_report(scene, &system, &picture, scale, &path);
+        gpu_report(scene, system, &picture, scale, &path);
     }
     match std::fs::write(&path, picture.to_png()) {
         Ok(()) => println!("wrote {}", path.display()),
