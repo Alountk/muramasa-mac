@@ -191,7 +191,9 @@ fn gpu_report(
         Ok(g) => g,
         Err(e) => return println!("gpu: {e}"),
     };
+    let preparing = std::time::Instant::now();
     let prepared = render::prepare_scene(scene, &system.memory);
+    let prepare_ms = preparing.elapsed().as_secs_f64() * 1000.0;
     let one = match gpu.render_image(&prepared, 1) {
         Ok(i) => i,
         Err(e) => return println!("gpu: {e}"),
@@ -212,14 +214,18 @@ fn gpu_report(
     let started = std::time::Instant::now();
     let mut image = None;
     for _ in 0..runs {
-        image = gpu.render_image(&prepared, scale).ok();
+        match gpu.render_image(&prepared, scale) {
+            Ok(i) => image = Some(i),
+            Err(e) => return println!("gpu: {e}"),
+        }
     }
     println!(
-        "gpu: {} draws at {}x{}: {:.1} ms a picture (drawing and reading it back)",
+        "gpu: {} draws at {}x{}: {:.1} ms a picture (drawing and reading it back; preparing the scene took {:.1} ms and is not counted, while the CPU figure above includes it)",
         scene.len(),
         960 * scale,
         544 * scale,
-        started.elapsed().as_secs_f64() * 1000.0 / f64::from(runs)
+        started.elapsed().as_secs_f64() * 1000.0 / f64::from(runs),
+        prepare_ms
     );
     if let Some(image) = image {
         let mut file = path.to_path_buf();

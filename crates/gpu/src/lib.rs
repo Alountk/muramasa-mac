@@ -303,14 +303,26 @@ impl Gpu {
         self.queue.submit(Some(encoder.finish()));
     }
 
-    /// Draws `scene` at `scale` times the game's 960 x 544 and reads the picture back (a headless backend only).
+    /// Draws `scene` at `scale` times the game's 960 x 544 and reads the picture back (a headless backend only). A
+    /// size over the GPU's texture limit is an error, not a panic.
     pub fn render_image(&self, scene: &PreparedScene, scale: u32) -> Result<Image, String> {
         assert!(scale >= 1, "scale is a whole number of at least 1");
         assert_eq!(
             self.format, IMAGE_FORMAT,
             "render_image needs a backend made for IMAGE_FORMAT"
         );
-        let (width, height) = (WIDTH as u32 * scale, HEIGHT as u32 * scale);
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let size = |base: usize| {
+            u32::try_from(base)
+                .ok()
+                .and_then(|b| b.checked_mul(scale))
+                .filter(|n| *n <= limit)
+        };
+        let (Some(width), Some(height)) = (size(WIDTH), size(HEIGHT)) else {
+            return Err(format!(
+                "a picture at {scale} times {WIDTH}x{HEIGHT} is over this GPU's texture limit of {limit} pixels"
+            ));
+        };
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("picture"),
             size: wgpu::Extent3d {

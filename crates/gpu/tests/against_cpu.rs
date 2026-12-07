@@ -222,3 +222,14 @@ fn at_twice_the_size_a_pixel_aligned_scene_is_the_cpu_picture_doubled() {
     }
     assert_close(&doubled, &image.rgba, 1, "scale 2");
 }
+
+#[test]
+fn a_size_over_the_texture_limit_is_an_error_not_a_panic() {
+    let Some(gpu) = gpu() else { return };
+    assert!(gpu
+        .render_image(&PreparedScene::default(), 1_000_000)
+        .is_err());
+    assert!(gpu
+        .render_image(&PreparedScene::default(), u32::MAX)
+        .is_err());
+}
