@@ -10,7 +10,7 @@ Branch: one PR per task from `main`. Delivery: ask-on-risk. Test runner: `cargo 
 
 ## Tasks
 - T1 (S3): split `render` into `prepare_scene` (vertices shaded, textures decoded, blends found) and the CPU rasteriser; output byte-identical. Route: inline. Commit: see PR (feat/prepared-scene), bench PNG `cmp` identical, 12+23 render tests
-- T2 (S2, S3): `gpu` crate: draw a `PreparedScene` with wgpu at scale N into an RGBA image; test it against the CPU picture at scale 1 within a tolerance. Route: inline. Commit: pending
+- T2 (S2, S3): `gpu` crate: draw a `PreparedScene` with wgpu at scale N into an RGBA image; test it against the CPU picture at scale 1 within a tolerance. Route: inline. Commit: see PR (feat/gpu-crate); credits scene at 4K in 10.3 ms (drawing + readback), 1.8 ms at 960x544 against 29 ms on the CPU; mean difference from the CPU picture 0.003 (largest 66 on 166 of 2088960 channels, edges); 7 tests against the CPU picture, a mutation (subtract -> add) fails one
 - T3 (S2, S3): player window on winit + wgpu presenting the GPU picture; keyboard mapping kept; resolution option. Route: inline. Commit: pending
 - T4 (S2): the emulator thread only prepares scenes; drawing happens on the render thread. Route: inline. Commit: pending
 - T5 (S4): present at 60 Hz with the 30 fps frames paced. Route: inline. Commit: pending
