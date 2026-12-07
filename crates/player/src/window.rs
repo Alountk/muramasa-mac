@@ -141,17 +141,19 @@ impl Graphics {
         self.surface.configure(self.gpu.device(), &self.config);
     }
 
-    fn draw(&mut self, scene: &PreparedScene) {
+    /// Draws and presents `scene`. False when the surface could not give a frame this time and the picture should
+    /// be tried again.
+    fn draw(&mut self, scene: &PreparedScene) -> bool {
         use wgpu::CurrentSurfaceTexture as Current;
         let frame = match self.surface.get_current_texture() {
             Current::Success(frame) | Current::Suboptimal(frame) => frame,
             Current::Outdated | Current::Lost => {
                 let size = self.window.inner_size();
                 self.resize(size.width, size.height);
-                return;
+                return false;
             }
-            // Not now (occluded, timed out): the next scene tries again.
-            _ => return,
+            // Not now (occluded, timed out): try again.
+            _ => return false,
         };
         let view = frame
             .texture
@@ -164,6 +166,14 @@ impl Graphics {
         }
         self.save_shot(&frame.texture);
         self.gpu.queue().present(frame);
+        true
+    }
+
+    /// Whether a requested picture of the window is waiting only for its time to come.
+    fn shot_due(&self) -> bool {
+        self.shot
+            .as_ref()
+            .is_some_and(|(shot, opened)| opened.elapsed() >= shot.after)
     }
 }
 
@@ -208,6 +218,8 @@ struct App {
     /// The newest scene taken from the mailbox, drawn again when the window is resized.
     scene: Option<PreparedScene>,
     redraw: bool,
+    /// Why the window could not be opened, for `run` to return.
+    failure: Option<String>,
 }
 
 /// How often the window looks in the mailbox when nothing else wakes it.
@@ -228,7 +240,7 @@ impl ApplicationHandler for App {
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
-                eprintln!("-- cannot open the window: {e}");
+                self.failure = Some(format!("cannot open the window: {e}"));
                 self.config.quit.store(true, Ordering::Relaxed);
                 event_loop.exit();
                 return;
@@ -240,7 +252,7 @@ impl ApplicationHandler for App {
                 self.graphics = Some(g);
             }
             Err(e) => {
-                eprintln!("-- {e}");
+                self.failure = Some(e);
                 self.config.quit.store(true, Ordering::Relaxed);
                 event_loop.exit();
             }
@@ -275,10 +287,11 @@ impl ApplicationHandler for App {
                 self.config.live.store(self.held.bits(), Ordering::Relaxed);
             }
             WindowEvent::RedrawRequested => {
-                if let (Some(g), Some(scene)) = (&mut self.graphics, &self.scene) {
-                    g.draw(scene);
-                }
-                self.redraw = false;
+                // A frame the surface could not give is tried again at the next wake-up.
+                self.redraw = match (&mut self.graphics, &self.scene) {
+                    (Some(g), Some(scene)) => !g.draw(scene),
+                    _ => false,
+                };
             }
             _ => {}
         }
@@ -293,7 +306,10 @@ impl ApplicationHandler for App {
             self.scene = Some(scene);
             self.redraw = true;
         }
-        if self.redraw {
+        // A requested picture of the window waits for its time with nothing else to draw: wake it up for that.
+        let shot_due =
+            self.scene.is_some() && self.graphics.as_ref().is_some_and(Graphics::shot_due);
+        if self.redraw || shot_due {
             if let Some(g) = &self.graphics {
                 g.window.request_redraw();
             }
@@ -311,10 +327,12 @@ pub fn run(config: Config) -> Result<(), String> {
         held: Held::default(),
         scene: None,
         redraw: false,
+        failure: None,
     };
     event_loop
         .run_app(&mut app)
-        .map_err(|e| format!("the event loop failed: {e}"))
+        .map_err(|e| format!("the event loop failed: {e}"))?;
+    app.failure.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
