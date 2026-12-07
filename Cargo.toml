@@ -6,3 +6,7 @@ members = ["crates/gxp", "crates/bench", "crates/sce", "crates/loader", "crates/
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["The muramasa-rust contributors"]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
