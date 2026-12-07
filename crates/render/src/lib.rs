@@ -297,8 +297,10 @@ fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
             let alpha = rgba[3].clamp(0.0, 1.0);
             // A transparent pixel leaves the target as it is under every blend (`src * 0 + d * 1`, `d + 0`,
             // `d - 0` are exact), and an opaque one replaces it under alpha blending (`src * 1 + d * 0`): both
-            // give the bytes the general formula gives, without its arithmetic.
-            if alpha == 0.0 {
+            // give the bytes the general formula gives, without its arithmetic. A NaN colour channel is the
+            // exception for the transparent case (`NaN * 0` is NaN, which the formula turns into 0), so it takes
+            // the general path.
+            if alpha == 0.0 && !rgba[..3].iter().any(|c| c.is_nan()) {
                 continue;
             }
             let i = ((y - band.y0) * band.width + x) * 4;
