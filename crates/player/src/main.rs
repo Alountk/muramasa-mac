@@ -167,6 +167,9 @@ struct Pacer {
 /// How far behind the wall clock the game may fall before the pacer stops trying to catch up (catching up would
 /// run the game too fast for a while).
 const MAX_LAG_US: i64 = 50_000;
+/// How far behind the wall clock the game must be before pictures are skipped: a sleep overshoots by a little, and
+/// that must not close the gate for a game that is keeping pace.
+const BEHIND_US: i64 = 20_000;
 /// The longest single sleep, so the window stays responsive.
 const MAX_SLEEP_US: i64 = 100_000;
 
@@ -176,6 +179,11 @@ impl Pacer {
             offset_us: 0,
             ahead_us: 0,
         }
+    }
+
+    /// Whether the game is far enough behind the wall clock that drawing a picture would make it worse.
+    fn behind(&self) -> bool {
+        self.ahead_us < -BEHIND_US
     }
 
     /// Microseconds to sleep now, given the virtual and wall time elapsed.
@@ -274,7 +282,7 @@ fn emulate(
         }
         // Drawing a picture takes the emulator's time. When the game is behind the wall clock, draw only if the
         // window has not had a new picture for a quarter of a second.
-        if paced && pacer.ahead_us < 0 && last_picture.elapsed() < Duration::from_millis(250) {
+        if paced && pacer.behind() && last_picture.elapsed() < Duration::from_millis(250) {
             return;
         }
         let draws = system.kernel.draws();
@@ -350,6 +358,17 @@ mod tests {
         let mut p = Pacer::new();
         assert_eq!(p.delay(10_000, 1_000_000), 0);
         assert!(p.ahead_us < 0, "the lag was {}", p.ahead_us);
+    }
+
+    #[test]
+    fn a_small_overshoot_after_sleeping_does_not_count_as_behind() {
+        let mut p = Pacer::new();
+        assert_eq!(p.delay(10_000, 12_000), 0); // 2 ms late
+        assert!(!p.behind());
+        assert_eq!(p.delay(10_000, 40_000), 0); // 30 ms late
+        assert!(p.behind());
+        assert_eq!(p.delay(50_000, 40_000), 10_000); // ahead again
+        assert!(!p.behind());
     }
 
     #[test]
