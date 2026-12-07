@@ -159,3 +159,41 @@ fn live_buttons_are_added_to_the_scripted_ones_and_follow_changes() {
     assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
     assert_eq!(buttons(&r), button::START);
 }
+
+fn sticks(r: &Rig) -> [u8; 4] {
+    r.system
+        .memory
+        .read(DATA + 0xc, 4)
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+#[test]
+fn the_virtual_stick_buttons_move_the_left_stick_and_are_not_reported_as_buttons() {
+    let mut r = Rig::new();
+    // At rest both sticks are centred.
+    assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(sticks(&r), [0x80; 4]);
+    let hold = |r: &mut Rig, buttons| {
+        r.system.kernel.pad_script = vec![PadPress {
+            from_us: 0,
+            until_us: u64::MAX,
+            buttons,
+        }];
+        assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    };
+    hold(&mut r, button::STICK_RIGHT | button::CROSS);
+    assert_eq!(sticks(&r), [255, 0x80, 0x80, 0x80]);
+    assert_eq!(buttons(&r), button::CROSS);
+    hold(&mut r, button::STICK_LEFT);
+    assert_eq!(sticks(&r), [0, 0x80, 0x80, 0x80]);
+    hold(&mut r, button::STICK_UP);
+    assert_eq!(sticks(&r), [0x80, 0, 0x80, 0x80]);
+    hold(&mut r, button::STICK_DOWN | button::STICK_RIGHT);
+    assert_eq!(sticks(&r), [255, 255, 0x80, 0x80]);
+    // Opposite directions held together cancel out.
+    hold(&mut r, button::STICK_LEFT | button::STICK_RIGHT);
+    assert_eq!(sticks(&r), [0x80; 4]);
+    assert_eq!(buttons(&r), 0);
+}

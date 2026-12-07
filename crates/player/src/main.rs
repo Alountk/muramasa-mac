@@ -27,7 +27,15 @@ const KEYS: [(Key, u32); 10] = [
     (Key::A, button::SQUARE),
     (Key::S, button::TRIANGLE),
 ];
-const SHOULDERS: [(Key, u32); 2] = [(Key::Q, button::L1), (Key::W, button::R1)];
+/// Shoulders, and the left stick on the I/J/K/L cluster (the arrows are the directional buttons).
+const SHOULDERS: [(Key, u32); 6] = [
+    (Key::Q, button::L1),
+    (Key::W, button::R1),
+    (Key::I, button::STICK_UP),
+    (Key::K, button::STICK_DOWN),
+    (Key::J, button::STICK_LEFT),
+    (Key::L, button::STICK_RIGHT),
+];
 
 /// The picture the window shows, as `0x00RRGGBB` pixels, and how many pictures were made.
 struct Shared {

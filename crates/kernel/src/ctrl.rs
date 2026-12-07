@@ -31,6 +31,23 @@ pub mod button {
     pub const CIRCLE: u32 = 0x2000;
     pub const CROSS: u32 = 0x4000;
     pub const SQUARE: u32 = 0x8000;
+
+    /// Not buttons of the console: bits the pad script and the live keys use to push the left stick. The kernel
+    /// turns them into axis values and never reports them in `buttons`.
+    pub const STICK_UP: u32 = 0x1000_0000;
+    pub const STICK_DOWN: u32 = 0x2000_0000;
+    pub const STICK_LEFT: u32 = 0x4000_0000;
+    pub const STICK_RIGHT: u32 = 0x8000_0000;
+    pub const STICKS: u32 = STICK_UP | STICK_DOWN | STICK_LEFT | STICK_RIGHT;
+}
+
+/// The axis value for a stick pushed towards `low`, towards `high`, both (they cancel) or neither.
+fn axis(held: u32, low: u32, high: u32) -> u8 {
+    match (held & low != 0, held & high != 0) {
+        (true, false) => 0,
+        (false, true) => 255,
+        _ => STICK_CENTRE,
+    }
 }
 
 /// Buttons held from `from_us` up to (not including) `until_us` of virtual time.
@@ -81,8 +98,11 @@ impl Kernel {
         let mut buffer = [0u8; DATA_SIZE as usize];
         let now = self.now_us();
         buffer[..8].copy_from_slice(&now.to_le_bytes());
-        buffer[8..12].copy_from_slice(&self.scripted_buttons(now).to_le_bytes());
+        let held = self.scripted_buttons(now);
+        buffer[8..12].copy_from_slice(&(held & !button::STICKS).to_le_bytes());
         buffer[0xc..0x10].fill(STICK_CENTRE);
+        buffer[0xc] = axis(held, button::STICK_LEFT, button::STICK_RIGHT);
+        buffer[0xd] = axis(held, button::STICK_UP, button::STICK_DOWN);
         memory.write(data, &buffer).map_err(Error::Memory)?;
         // One buffer is a valid answer to a request for several.
         Ok(Some(Res::Ret(1)))
