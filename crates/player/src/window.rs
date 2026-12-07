@@ -1,0 +1,376 @@
+//! The window: winit for the window and the keys, wgpu for drawing the newest prepared scene at the window's size.
+//! The emulator thread prepares scenes and leaves the newest in a mailbox; nothing here waits for it.
+use gpu::Gpu;
+use kernel::button;
+use render::{PreparedScene, HEIGHT, WIDTH};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+/// Where the emulator leaves its newest scene; the window takes it and draws it. A scene the window did not get to
+/// is replaced by a newer one.
+pub type Mailbox = Arc<Mutex<Option<PreparedScene>>>;
+
+/// The button a key stands for (the game's controller on the keyboard), or 0 for a key that is not one.
+/// Keys are physical positions, so the layout of the keyboard does not matter.
+pub fn button_for(key: KeyCode) -> u32 {
+    match key {
+        KeyCode::Enter => button::START,
+        KeyCode::ShiftRight => button::SELECT,
+        KeyCode::ArrowUp => button::UP,
+        KeyCode::ArrowDown => button::DOWN,
+        KeyCode::ArrowLeft => button::LEFT,
+        KeyCode::ArrowRight => button::RIGHT,
+        KeyCode::KeyX => button::CROSS,
+        KeyCode::KeyZ => button::CIRCLE,
+        KeyCode::KeyA => button::SQUARE,
+        KeyCode::KeyS => button::TRIANGLE,
+        KeyCode::KeyQ => button::L1,
+        KeyCode::KeyW => button::R1,
+        // The left stick on the I/J/K/L cluster (the arrows are the directional buttons).
+        KeyCode::KeyI => button::STICK_UP,
+        KeyCode::KeyK => button::STICK_DOWN,
+        KeyCode::KeyJ => button::STICK_LEFT,
+        KeyCode::KeyL => button::STICK_RIGHT,
+        _ => 0,
+    }
+}
+
+/// The buttons held right now. A key released while another application is in front is never reported to this
+/// window, so losing the focus lets go of everything.
+#[derive(Default)]
+pub struct Held(u32);
+
+impl Held {
+    pub fn press(&mut self, key: KeyCode) {
+        self.0 |= button_for(key);
+    }
+    pub fn release(&mut self, key: KeyCode) {
+        self.0 &= !button_for(key);
+    }
+    pub fn clear(&mut self) {
+        self.0 = 0;
+    }
+    pub fn bits(&self) -> u32 {
+        self.0
+    }
+}
+
+/// `MURAMASA_PLAYER_SHOT=file.png`: once the window has been open for `after`, write what it draws on its surface to
+/// a file (then carry on). The way to see the window's own picture where a screenshot of the window is not possible.
+pub struct Shot {
+    pub file: std::path::PathBuf,
+    pub after: Duration,
+}
+
+pub struct Config {
+    pub shot: Option<Shot>,
+    /// The window starts at this many times 960 x 544 (logical pixels); on a high-density display the picture is
+    /// drawn at the window's real pixels.
+    pub scale: u32,
+    pub live: Arc<AtomicU32>,
+    pub quit: Arc<AtomicBool>,
+    pub mailbox: Mailbox,
+}
+
+struct Graphics {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    gpu: Gpu,
+    /// The picture to save and when, until it has been saved.
+    shot: Option<(Shot, Instant)>,
+}
+
+impl Graphics {
+    fn new(window: Arc<Window>, shot: Option<Shot>) -> Result<Graphics, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| format!("cannot draw in the window: {e}"))?;
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("muramasa player"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|e| format!("no GPU device: {e}"))?;
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .ok_or("the window's surface is not supported by the GPU")?;
+        // The game's colours are written as they are, not as linear light: a surface format without the sRGB curve.
+        let formats = surface.get_capabilities(&adapter).formats;
+        if let Some(plain) = formats.iter().copied().find(|f| !f.is_srgb()) {
+            config.format = plain;
+        }
+        config.present_mode = wgpu::PresentMode::Fifo;
+        if shot.is_some() {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        surface.configure(&device, &config);
+        let gpu = Gpu::new(device, queue, config.format);
+        Ok(Graphics {
+            window,
+            surface,
+            config,
+            gpu,
+            shot: shot.map(|s| (s, Instant::now())),
+        })
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(self.gpu.device(), &self.config);
+    }
+
+    /// Draws and presents `scene`. True when the picture should be tried again at once: the surface was out of date
+    /// and has just been configured again. A window that cannot be drawn in (hidden, minimised) is not retried in a
+    /// loop; it is drawn when it shows again (`WindowEvent::Occluded`) or the next scene comes.
+    fn draw(&mut self, scene: &PreparedScene) -> bool {
+        use wgpu::CurrentSurfaceTexture as Current;
+        let frame = match self.surface.get_current_texture() {
+            Current::Success(frame) | Current::Suboptimal(frame) => frame,
+            Current::Outdated | Current::Lost => {
+                let size = self.window.inner_size();
+                self.resize(size.width, size.height);
+                return true;
+            }
+            // Not now (occluded, timed out).
+            _ => return false,
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        if let Err(e) = self
+            .gpu
+            .draw_fitted(scene, &view, self.config.width, self.config.height)
+        {
+            eprintln!("-- cannot draw the scene: {e}");
+        }
+        self.save_shot(&frame.texture);
+        self.gpu.queue().present(frame);
+        false
+    }
+
+    /// Whether a requested picture of the window is waiting only for its time to come.
+    fn shot_due(&self) -> bool {
+        self.shot
+            .as_ref()
+            .is_some_and(|(shot, opened)| opened.elapsed() >= shot.after)
+    }
+}
+
+impl Graphics {
+    /// Writes the surface's picture once, when the time for it has come.
+    fn save_shot(&mut self, texture: &wgpu::Texture) {
+        let Some((shot, opened)) = &self.shot else {
+            return;
+        };
+        if opened.elapsed() < shot.after {
+            return;
+        }
+        let file = shot.file.clone();
+        self.shot = None;
+        let (w, h) = (self.config.width, self.config.height);
+        match self.gpu.read_image(texture, w, h) {
+            Ok(mut image) => {
+                // The surface is usually BGRA: the PNG wants RGBA.
+                if matches!(
+                    self.config.format,
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+                ) {
+                    for px in image.rgba.chunks_exact_mut(4) {
+                        px.swap(0, 2);
+                    }
+                }
+                let png = render::encode_png(image.width as u32, image.height as u32, &image.rgba);
+                match std::fs::write(&file, png) {
+                    Ok(()) => eprintln!("-- wrote the window's picture to {}", file.display()),
+                    Err(e) => eprintln!("-- cannot write {}: {e}", file.display()),
+                }
+            }
+            Err(e) => eprintln!("-- cannot read the window's picture: {e}"),
+        }
+    }
+}
+
+struct App {
+    config: Config,
+    graphics: Option<Graphics>,
+    held: Held,
+    /// The newest scene taken from the mailbox, drawn again when the window is resized.
+    scene: Option<PreparedScene>,
+    redraw: bool,
+    /// Why the window could not be opened, for `run` to return.
+    failure: Option<String>,
+}
+
+/// How often the window looks in the mailbox when nothing else wakes it.
+const POLL: Duration = Duration::from_millis(4);
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.graphics.is_some() {
+            return;
+        }
+        let size = LogicalSize::new(
+            WIDTH as u32 * self.config.scale,
+            HEIGHT as u32 * self.config.scale,
+        );
+        let attributes = Window::default_attributes()
+            .with_title("muramasa-rust")
+            .with_inner_size(size);
+        let window = match event_loop.create_window(attributes) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                self.failure = Some(format!("cannot open the window: {e}"));
+                self.config.quit.store(true, Ordering::Relaxed);
+                event_loop.exit();
+                return;
+            }
+        };
+        match Graphics::new(window, self.config.shot.take()) {
+            Ok(g) => {
+                g.window.request_redraw();
+                self.graphics = Some(g);
+            }
+            Err(e) => {
+                self.failure = Some(e);
+                self.config.quit.store(true, Ordering::Relaxed);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(g) = &mut self.graphics {
+                    g.resize(size.width, size.height);
+                }
+                self.redraw = true;
+            }
+            // Shown again after being hidden or minimised: the picture that could not be drawn meanwhile.
+            WindowEvent::Occluded(false) => self.redraw = true,
+            WindowEvent::Focused(false) => {
+                self.held.clear();
+                self.config.live.store(0, Ordering::Relaxed);
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                if code == KeyCode::Escape && event.state == ElementState::Pressed {
+                    event_loop.exit();
+                    return;
+                }
+                match event.state {
+                    ElementState::Pressed => self.held.press(code),
+                    ElementState::Released => self.held.release(code),
+                }
+                self.config.live.store(self.held.bits(), Ordering::Relaxed);
+            }
+            WindowEvent::RedrawRequested => {
+                self.redraw = match (&mut self.graphics, &self.scene) {
+                    (Some(g), Some(scene)) => g.draw(scene),
+                    _ => false,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.config.quit.load(Ordering::Relaxed) {
+            event_loop.exit();
+            return;
+        }
+        if let Some(scene) = self.config.mailbox.lock().expect("scene mailbox").take() {
+            self.scene = Some(scene);
+            self.redraw = true;
+        }
+        // A requested picture of the window waits for its time with nothing else to draw: wake it up for that.
+        let shot_due =
+            self.scene.is_some() && self.graphics.as_ref().is_some_and(Graphics::shot_due);
+        if self.redraw || shot_due {
+            if let Some(g) = &self.graphics {
+                g.window.request_redraw();
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL));
+    }
+}
+
+/// Opens the window and runs it until it is closed (or the emulator stops).
+pub fn run(config: Config) -> Result<(), String> {
+    let event_loop = EventLoop::new().map_err(|e| format!("cannot start the event loop: {e}"))?;
+    let mut app = App {
+        config,
+        graphics: None,
+        held: Held::default(),
+        scene: None,
+        redraw: false,
+        failure: None,
+    };
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| format!("the event loop failed: {e}"))?;
+    app.failure.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_stand_for_the_buttons_they_always_did() {
+        assert_eq!(button_for(KeyCode::Enter), button::START);
+        assert_eq!(button_for(KeyCode::ShiftRight), button::SELECT);
+        assert_eq!(button_for(KeyCode::KeyX), button::CROSS);
+        assert_eq!(button_for(KeyCode::KeyL), button::STICK_RIGHT);
+        assert_eq!(button_for(KeyCode::ArrowLeft), button::LEFT);
+        assert_eq!(button_for(KeyCode::F1), 0);
+    }
+
+    #[test]
+    fn held_keys_combine_and_release_one_by_one() {
+        let mut held = Held::default();
+        held.press(KeyCode::KeyX);
+        held.press(KeyCode::ArrowLeft);
+        assert_eq!(held.bits(), button::CROSS | button::LEFT);
+        held.release(KeyCode::KeyX);
+        assert_eq!(held.bits(), button::LEFT);
+        // A key that is not a button changes nothing.
+        held.press(KeyCode::F1);
+        held.release(KeyCode::F1);
+        assert_eq!(held.bits(), button::LEFT);
+    }
+
+    #[test]
+    fn losing_the_focus_lets_go_of_everything() {
+        let mut held = Held::default();
+        held.press(KeyCode::KeyX);
+        held.press(KeyCode::KeyI);
+        held.clear();
+        assert_eq!(held.bits(), 0);
+    }
+}
