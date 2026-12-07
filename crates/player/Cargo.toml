@@ -1,7 +1,7 @@
 [package]
 name = "player"
 version = "0.0.1"
-description = "Runs the user's own game in a window: the software renderer's pictures, the keyboard as the controller"
+description = "Runs the user's own game in a window: scenes drawn on the GPU at the window's size, the keyboard as the controller"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -11,4 +11,10 @@ cpu = { path = "../cpu" }
 kernel = { path = "../kernel" }
 render = { path = "../render" }
 sce = { path = "../sce" }
-minifb = "0.28"
+gpu = { path = "../gpu" }
+wgpu = "30"
+winit = "0.30"
+pollster = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSObject"] }

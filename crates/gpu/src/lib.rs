@@ -9,6 +9,23 @@ use render::{Blend, PreparedScene, HEIGHT, WIDTH};
 /// The texture format of the images [`Gpu::render_image`] returns and of the pipelines [`Gpu::headless`] builds.
 pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// The largest rectangle with the picture's 960:544 proportions that fits a `width` x `height` target, centred, as
+/// `[x, y, width, height]`. An empty target gets an empty rectangle.
+pub fn fit(width: u32, height: u32) -> [f32; 4] {
+    let (w, h) = (width as f32, height as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return [0.0; 4];
+    }
+    let scale = (w / WIDTH as f32).min(h / HEIGHT as f32);
+    let (fw, fh) = (WIDTH as f32 * scale, HEIGHT as f32 * scale);
+    [
+        ((w - fw) / 2.0).floor(),
+        ((h - fh) / 2.0).floor(),
+        fw.floor(),
+        fh.floor(),
+    ]
+}
+
 /// One corner of a triangle as the shader reads it: pixel position, texture coordinates, colour with the tint.
 const VERTEX_BYTES: usize = 32;
 
@@ -231,8 +248,30 @@ impl Gpu {
         }))
     }
 
-    /// Draws `scene` into `target` (cleared to opaque black first), whose format is the one this backend was made for.
+    /// Draws `scene` into `target` (cleared to opaque black first), whose format is the one this backend was made for;
+    /// the 960 x 544 picture fills the whole target.
     pub fn draw(&self, scene: &PreparedScene, target: &wgpu::TextureView) -> Result<(), String> {
+        self.draw_in(scene, target, None)
+    }
+
+    /// Draws `scene` into a `width` x `height` target keeping the picture's proportions: the largest centred
+    /// rectangle that fits (see [`fit`]) gets the picture, the rest stays black.
+    pub fn draw_fitted(
+        &self,
+        scene: &PreparedScene,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        self.draw_in(scene, target, Some(fit(width, height)))
+    }
+
+    fn draw_in(
+        &self,
+        scene: &PreparedScene,
+        target: &wgpu::TextureView,
+        viewport: Option<[f32; 4]>,
+    ) -> Result<(), String> {
         // One bind group per decoded texture, and a white one for draws that do not sample.
         let white = self.texture_group(1, 1, &[255; 4])?;
         let groups = scene
@@ -314,6 +353,9 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if let Some([x, y, w, h]) = viewport {
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+            }
             if let Some(buffer) = &buffer {
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 let mut current: Option<usize> = None;
@@ -331,44 +373,15 @@ impl Gpu {
         Ok(())
     }
 
-    /// Draws `scene` at `scale` times the game's 960 x 544 and reads the picture back (a headless backend only). A
-    /// size over the GPU's texture limit is an error, not a panic.
-    pub fn render_image(&self, scene: &PreparedScene, scale: u32) -> Result<Image, String> {
-        assert!(scale >= 1, "scale is a whole number of at least 1");
-        assert_eq!(
-            self.format, IMAGE_FORMAT,
-            "render_image needs a backend made for IMAGE_FORMAT"
-        );
-        let limit = self.device.limits().max_texture_dimension_2d;
-        let size = |base: usize| {
-            u32::try_from(base)
-                .ok()
-                .and_then(|b| b.checked_mul(scale))
-                .filter(|n| *n <= limit)
-        };
-        let (Some(width), Some(height)) = (size(WIDTH), size(HEIGHT)) else {
-            return Err(format!(
-                "a picture at {scale} times {WIDTH}x{HEIGHT} is over this GPU's texture limit of {limit} pixels"
-            ));
-        };
-        let target = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("picture"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: IMAGE_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        self.draw(
-            scene,
-            &target.create_view(&wgpu::TextureViewDescriptor::default()),
-        )?;
+    /// Reads the first `width` x `height` pixels of a 4-bytes-a-pixel `texture` (made with `COPY_SRC`) back to the
+    /// CPU, in the texture's own channel order.
+    pub fn read_image(
+        &self,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+    ) -> Result<Image, String> {
+        let target = texture;
         // Rows of the copy are padded to 256 bytes.
         let row = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -424,5 +437,46 @@ impl Gpu {
             height: height as usize,
             rgba,
         })
+    }
+
+    /// Draws `scene` at `scale` times the game's 960 x 544 and reads the picture back (a headless backend only). A
+    /// size over the GPU's texture limit is an error, not a panic.
+    pub fn render_image(&self, scene: &PreparedScene, scale: u32) -> Result<Image, String> {
+        assert!(scale >= 1, "scale is a whole number of at least 1");
+        assert_eq!(
+            self.format, IMAGE_FORMAT,
+            "render_image needs a backend made for IMAGE_FORMAT"
+        );
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let size = |base: usize| {
+            u32::try_from(base)
+                .ok()
+                .and_then(|b| b.checked_mul(scale))
+                .filter(|n| *n <= limit)
+        };
+        let (Some(width), Some(height)) = (size(WIDTH), size(HEIGHT)) else {
+            return Err(format!(
+                "a picture at {scale} times {WIDTH}x{HEIGHT} is over this GPU's texture limit of {limit} pixels"
+            ));
+        };
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: IMAGE_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.draw(
+            scene,
+            &target.create_view(&wgpu::TextureViewDescriptor::default()),
+        )?;
+        self.read_image(&target, width, height)
     }
 }

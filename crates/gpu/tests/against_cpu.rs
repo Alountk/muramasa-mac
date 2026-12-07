@@ -265,3 +265,16 @@ fn a_texture_the_gpu_cannot_hold_or_that_does_not_match_its_bytes_is_an_error_no
         "a draw naming a texture that is not there"
     );
 }
+
+#[test]
+fn the_picture_is_fitted_into_a_window_keeping_its_proportions() {
+    // Exactly the picture's shape: the whole window.
+    assert_eq!(gpu::fit(1920, 1088), [0.0, 0.0, 1920.0, 1088.0]);
+    // Wider than the picture: bars at the sides.
+    assert_eq!(gpu::fit(2000, 1088), [40.0, 0.0, 1920.0, 1088.0]);
+    // Taller than the picture: bars above and below.
+    assert_eq!(gpu::fit(1920, 1200), [0.0, 56.0, 1920.0, 1088.0]);
+    // A 4K window: 960:544 is a little wider than 16:9, so the picture is 3811 pixels wide (3811.76 floored).
+    assert_eq!(gpu::fit(3840, 2160), [14.0, 0.0, 3811.0, 2160.0]);
+    assert_eq!(gpu::fit(0, 100), [0.0; 4]);
+}
