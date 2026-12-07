@@ -1,7 +1,7 @@
 //! Runs the game in a window. The emulator runs on a worker thread and hands every few presented frames, drawn by
 //! the software renderer, to the window; the keyboard is the controller. Usage:
 //! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content and
-//! `MURAMASA_PLAYER_EVERY=N` (default 4) drawing every Nth presented frame. The game's clock is held to the wall
+//! `MURAMASA_PLAYER_EVERY=N` (default 1) drawing every Nth presented frame. The game's clock is held to the wall
 //! clock; `MURAMASA_PLAYER_UNPACED=1` lets it run free and `MURAMASA_PLAYER_STATS=1` prints game time against wall
 //! time every five seconds.
 //!
@@ -61,7 +61,7 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0)
-        .unwrap_or(4);
+        .unwrap_or(1);
 
     let live = Arc::new(AtomicU32::new(0));
     let quit = Arc::new(AtomicBool::new(false));
@@ -245,6 +245,8 @@ fn emulate(
     let mut last_stats = 0u64;
     let mut last_picture = Instant::now();
     let mut tick = 0u32;
+    // For the stats: pictures drawn, pictures skipped because the game was behind, microseconds spent drawing.
+    let (mut drawn, mut skipped, mut draw_us) = (0u64, 0u64, 0u64);
     let mut capture = |system: &System| {
         tick = tick.wrapping_add(1);
         if tick.is_multiple_of(2048) {
@@ -252,9 +254,10 @@ fn emulate(
             if stats && wall / 5_000_000 != last_stats {
                 last_stats = wall / 5_000_000;
                 eprintln!(
-                    "-- stats: game time {:.1} s, wall time {:.1} s",
+                    "-- stats: game time {:.1} s, wall time {:.1} s, frames {total}, pictures {drawn}, skipped {skipped}, {:.1} ms a picture",
                     system.kernel.now_us() as f64 / 1e6,
-                    wall as f64 / 1e6
+                    wall as f64 / 1e6,
+                    draw_us as f64 / 1000.0 / drawn.max(1) as f64
                 );
             }
             if paced {
@@ -283,6 +286,7 @@ fn emulate(
         // Drawing a picture takes the emulator's time. When the game is behind the wall clock, draw only if the
         // window has not had a new picture for a quarter of a second.
         if paced && pacer.behind() && last_picture.elapsed() < Duration::from_millis(250) {
+            skipped += 1;
             return;
         }
         let draws = system.kernel.draws();
@@ -293,7 +297,10 @@ fn emulate(
             return;
         };
         last_picture = Instant::now();
+        let drawing = Instant::now();
         let picture = render::render_scene(scene, &system.memory);
+        draw_us += drawing.elapsed().as_micros() as u64;
+        drawn += 1;
         let mut s = shared.lock().expect("picture lock");
         s.width = picture.width;
         s.height = picture.height;
