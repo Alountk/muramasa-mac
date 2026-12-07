@@ -1,7 +1,9 @@
 //! Runs the game in a window. The emulator runs on a worker thread and hands every few presented frames, drawn by
 //! the software renderer, to the window; the keyboard is the controller. Usage:
 //! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content and
-//! `MURAMASA_PLAYER_EVERY=N` (default 4) drawing every Nth presented frame.
+//! `MURAMASA_PLAYER_EVERY=N` (default 4) drawing every Nth presented frame. The game's clock is held to the wall
+//! clock; `MURAMASA_PLAYER_UNPACED=1` lets it run free and `MURAMASA_PLAYER_STATS=1` prints game time against wall
+//! time every five seconds.
 //!
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
 //! Q = L1, W = R1, Escape = quit.
@@ -12,6 +14,7 @@ use sce::Module;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The modules the executable's own loader brings in, in the order we start them.
 const MODULES: [&str; 5] = ["libc", "libfios2", "libult", "libface", "libsmart"];
@@ -151,6 +154,44 @@ fn run_at_full_speed() {
 #[cfg(not(target_os = "macos"))]
 fn run_at_full_speed() {}
 
+/// Keeps the game's virtual clock from running ahead of the wall clock. The kernel jumps its clock forward whenever
+/// every thread waits, and the interpreter is faster than the game needs, so without this the game would run at
+/// several times its speed.
+struct Pacer {
+    /// Wall time minus virtual time, in microseconds, at the moment the two were last lined up.
+    offset_us: i64,
+    /// How far the game was ahead of the wall clock at the last check (negative: behind).
+    ahead_us: i64,
+}
+
+/// How far behind the wall clock the game may fall before the pacer stops trying to catch up (catching up would
+/// run the game too fast for a while).
+const MAX_LAG_US: i64 = 50_000;
+/// The longest single sleep, so the window stays responsive.
+const MAX_SLEEP_US: i64 = 100_000;
+
+impl Pacer {
+    fn new() -> Pacer {
+        Pacer {
+            offset_us: 0,
+            ahead_us: 0,
+        }
+    }
+
+    /// Microseconds to sleep now, given the virtual and wall time elapsed.
+    fn delay(&mut self, virtual_us: u64, wall_us: u64) -> u64 {
+        let ahead = virtual_us as i64 + self.offset_us - wall_us as i64;
+        self.ahead_us = ahead;
+        if ahead < -MAX_LAG_US {
+            // Behind: forget the debt.
+            self.offset_us = wall_us as i64 - virtual_us as i64;
+            self.ahead_us = 0;
+            return 0;
+        }
+        ahead.clamp(0, MAX_SLEEP_US) as u64
+    }
+}
+
 fn emulate(
     eboot: PathBuf,
     modules_dir: PathBuf,
@@ -189,7 +230,30 @@ fn emulate(
     // Frames presented over the whole run (the kernel's counter restarts when the library is terminated).
     let (mut total, mut seen) = (0u64, 0u64);
     // After every step: draw the frame just presented, when it is one of the Nth.
+    let started = Instant::now();
+    let mut pacer = Pacer::new();
+    let paced = std::env::var_os("MURAMASA_PLAYER_UNPACED").is_none();
+    let stats = std::env::var_os("MURAMASA_PLAYER_STATS").is_some();
+    let mut last_stats = 0u64;
+    let mut last_picture = Instant::now();
+    let mut tick = 0u32;
     let mut capture = |system: &System| {
+        tick = tick.wrapping_add(1);
+        if paced && tick.is_multiple_of(2048) {
+            let wall = started.elapsed().as_micros() as u64;
+            if stats && wall / 5_000_000 != last_stats {
+                last_stats = wall / 5_000_000;
+                eprintln!(
+                    "-- stats: game time {:.1} s, wall time {:.1} s",
+                    system.kernel.now_us() as f64 / 1e6,
+                    wall as f64 / 1e6
+                );
+            }
+            let wait = pacer.delay(system.kernel.now_us(), wall);
+            if wait > 0 {
+                std::thread::sleep(Duration::from_micros(wait));
+            }
+        }
         let now = u64::from(system.kernel.gxm().presented);
         if now == seen {
             return;
@@ -199,6 +263,12 @@ fn emulate(
         if total % every != 0 {
             return;
         }
+        // Drawing a picture takes the emulator's time. When the game is behind the wall clock, draw only if the
+        // window has not had a new picture for a quarter of a second.
+        if paced && pacer.ahead_us < 0 && last_picture.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        last_picture = Instant::now();
         let draws = system.kernel.draws();
         let Some(scene) = draws
             .scene_for_sync(system.kernel.gxm().last_presented)
@@ -239,4 +309,36 @@ fn emulate(
         return;
     }
     quit.store(true, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_ahead_of_the_wall_clock_sleeps_the_difference() {
+        let mut p = Pacer::new();
+        assert_eq!(p.delay(10_000, 4_000), 6_000);
+        // On time or slightly behind: no sleep, and the debt is kept.
+        assert_eq!(p.delay(10_000, 10_000), 0);
+        assert_eq!(p.delay(10_000, 40_000), 0);
+        assert_eq!(p.delay(50_000, 40_000), 10_000);
+    }
+
+    #[test]
+    fn a_game_far_behind_forgets_the_debt_instead_of_running_fast_to_catch_up() {
+        let mut p = Pacer::new();
+        // Loading took a second of wall time for 10 ms of game time.
+        assert_eq!(p.delay(10_000, 1_000_000), 0);
+        // From here the game is lined up again: 20 ms of game time against 10 ms of wall time is 10 ms ahead...
+        assert_eq!(p.delay(30_000, 1_010_000), 10_000);
+        // ...and once the wall clock has caught up there is nothing to sleep.
+        assert_eq!(p.delay(40_000, 1_030_000), 0);
+    }
+
+    #[test]
+    fn one_sleep_is_never_longer_than_a_tenth_of_a_second() {
+        let mut p = Pacer::new();
+        assert_eq!(p.delay(5_000_000, 0), 100_000);
+    }
 }
