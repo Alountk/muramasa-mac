@@ -14,3 +14,4 @@ gxp = { path = "../gxp" }
 
 [dev-dependencies]
 render = { path = "../render" }
+gpu = { path = "../gpu" }

@@ -1,0 +1,12 @@
+[package]
+name = "gpu"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Draws a prepared scene on the GPU (Metal through wgpu) at any multiple of the game's 960 x 544"
+
+[dependencies]
+render = { path = "../render" }
+wgpu = "30"
+pollster = "1"

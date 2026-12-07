@@ -5,6 +5,8 @@
 //! `MURAMASA_PNG_DRAWS=from-to` limits `MURAMASA_PNG` to that range of the scene's draws.
 //! `MURAMASA_TEXTURE=w0,w1,w2,w3` with `MURAMASA_TEXTURE_PNG=file.png` writes one texture at the end.
 //! `MURAMASA_RENDER_BENCH=n` times the rendering of the last scene (with `MURAMASA_PNG` set).
+//! `MURAMASA_GPU=scale` (with `MURAMASA_PNG`) draws the last scene on the GPU at that multiple of 960 x 544, times it
+//! and compares the scale-1 picture with the CPU one.
 //! `MURAMASA_BARE=1` runs with no per-step logging at all, to time the interpreter itself.
 use cpu::Cpu;
 use kernel::{Event, System, SystemError};
@@ -176,6 +178,70 @@ fn main() {
     }
 }
 
+/// `MURAMASA_GPU`: draws the scene on the GPU, prints the time of a picture at `scale` and how far the scale-1 picture
+/// is from the CPU one, and writes the scaled picture next to `path` as `<stem>_gpu<scale>.png`.
+fn gpu_report(
+    scene: &[kernel::DrawCall],
+    system: &System,
+    cpu: &render::Picture,
+    scale: u32,
+    path: &std::path::Path,
+) {
+    let gpu = match gpu::Gpu::headless() {
+        Ok(g) => g,
+        Err(e) => return println!("gpu: {e}"),
+    };
+    let preparing = std::time::Instant::now();
+    let prepared = render::prepare_scene(scene, &system.memory);
+    let prepare_ms = preparing.elapsed().as_secs_f64() * 1000.0;
+    let one = match gpu.render_image(&prepared, 1) {
+        Ok(i) => i,
+        Err(e) => return println!("gpu: {e}"),
+    };
+    let (mut worst, mut off, mut total) = (0u8, 0usize, 0u64);
+    for (a, b) in cpu.rgba.iter().zip(&one.rgba) {
+        let d = a.abs_diff(*b);
+        worst = worst.max(d);
+        off += usize::from(d > 8);
+        total += u64::from(d);
+    }
+    println!(
+        "gpu: scale 1 against the CPU picture: mean difference {:.3}, largest {worst}, {off} of {} channels off by more than 8",
+        total as f64 / cpu.rgba.len() as f64,
+        cpu.rgba.len()
+    );
+    let runs = 20;
+    let started = std::time::Instant::now();
+    let mut image = None;
+    for _ in 0..runs {
+        match gpu.render_image(&prepared, scale) {
+            Ok(i) => image = Some(i),
+            Err(e) => return println!("gpu: {e}"),
+        }
+    }
+    println!(
+        "gpu: {} draws at {}x{}: {:.1} ms a picture (drawing and reading it back; preparing the scene took {:.1} ms and is not counted, while the CPU figure above includes it)",
+        scene.len(),
+        960 * scale,
+        544 * scale,
+        started.elapsed().as_secs_f64() * 1000.0 / f64::from(runs),
+        prepare_ms
+    );
+    if let Some(image) = image {
+        let mut file = path.to_path_buf();
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        file.set_file_name(format!("{stem}_gpu{scale}.png"));
+        let png = render::encode_png(image.width as u32, image.height as u32, &image.rgba);
+        match std::fs::write(&file, png) {
+            Ok(()) => println!("wrote {}", file.display()),
+            Err(e) => println!("cannot write {}: {e}", file.display()),
+        }
+    }
+}
+
 /// Writes MURAMASA_PNG's picture of the last scene that ended (software renderer, see crates/render); with a
 /// frame count the file name gets `_<count>` before the extension.
 fn write_picture(system: &System, frames: Option<usize>) {
@@ -227,6 +293,13 @@ fn write_picture(system: &System, frames: Option<usize>) {
         );
     }
     let picture = render::render_scene(scene, &system.memory);
+    if let Some(scale) = std::env::var("MURAMASA_GPU")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|s| *s > 0 && frames.is_none())
+    {
+        gpu_report(scene, system, &picture, scale, &path);
+    }
     match std::fs::write(&path, picture.to_png()) {
         Ok(()) => println!("wrote {}", path.display()),
         Err(e) => println!("cannot write {}: {e}", path.display()),
