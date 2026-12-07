@@ -197,3 +197,44 @@ fn the_virtual_stick_buttons_move_the_left_stick_and_are_not_reported_as_buttons
     assert_eq!(sticks(&r), [0x80; 4]);
     assert_eq!(buttons(&r), 0);
 }
+
+#[test]
+fn a_pad_script_names_buttons_and_the_seconds_they_are_held() {
+    let script =
+        kernel::parse_pad_script("left@66-66.3,cross@67-67.5,stick_right@110-400").unwrap();
+    assert_eq!(
+        script,
+        vec![
+            kernel::PadPress {
+                from_us: 66_000_000,
+                until_us: 66_300_000,
+                buttons: kernel::button::LEFT
+            },
+            kernel::PadPress {
+                from_us: 67_000_000,
+                until_us: 67_500_000,
+                buttons: kernel::button::CROSS
+            },
+            kernel::PadPress {
+                from_us: 110_000_000,
+                until_us: 400_000_000,
+                buttons: kernel::button::STICK_RIGHT
+            },
+        ]
+    );
+    assert!(kernel::parse_pad_script("").unwrap().is_empty());
+}
+
+#[test]
+fn a_malformed_pad_script_is_an_error_not_a_panic() {
+    for bad in [
+        "jump@1-2",
+        "cross",
+        "cross@1",
+        "cross@a-2",
+        "cross@1-b",
+        "cross@-1-2",
+    ] {
+        assert!(kernel::parse_pad_script(bad).is_err(), "{bad}");
+    }
+}

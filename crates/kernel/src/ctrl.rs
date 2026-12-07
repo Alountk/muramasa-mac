@@ -58,6 +58,54 @@ pub struct PadPress {
     pub buttons: u32,
 }
 
+/// Parses a pad script such as `left@66-66.3,cross@67-67.3`: a button name, `@`, then the seconds of virtual time it is
+/// held from and until. Names: start select up down left right cross circle square triangle l1 r1 stick_up
+/// stick_down stick_left stick_right.
+pub fn parse_pad_script(spec: &str) -> Result<Vec<PadPress>, String> {
+    let seconds = |s: &str| {
+        s.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| (v * 1e6) as u64)
+            .ok_or_else(|| format!("bad time `{s}`"))
+    };
+    spec.split(',')
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            let (name, window) = item
+                .split_once('@')
+                .ok_or_else(|| format!("`{item}`: expected button@from-until"))?;
+            let (from, until) = window
+                .split_once('-')
+                .ok_or_else(|| format!("`{item}`: expected button@from-until"))?;
+            let buttons = match name {
+                "start" => button::START,
+                "select" => button::SELECT,
+                "up" => button::UP,
+                "down" => button::DOWN,
+                "left" => button::LEFT,
+                "right" => button::RIGHT,
+                "cross" => button::CROSS,
+                "circle" => button::CIRCLE,
+                "square" => button::SQUARE,
+                "triangle" => button::TRIANGLE,
+                "l1" => button::L1,
+                "r1" => button::R1,
+                "stick_up" => button::STICK_UP,
+                "stick_down" => button::STICK_DOWN,
+                "stick_left" => button::STICK_LEFT,
+                "stick_right" => button::STICK_RIGHT,
+                other => return Err(format!("unknown button {other}")),
+            };
+            Ok(PadPress {
+                from_us: seconds(from)?,
+                until_us: seconds(until)?,
+                buttons,
+            })
+        })
+        .collect()
+}
+
 impl Kernel {
     /// The buttons the script holds at virtual time `at_us`.
     fn scripted_buttons(&self, at_us: u64) -> u32 {
