@@ -1,8 +1,8 @@
 //! Runs the game in a window. The emulator runs on a worker thread and hands every few presented frames, drawn by
 //! the software renderer, to the window; the keyboard is the controller. Usage:
 //! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content and
-//! `MURAMASA_PAD` (a pad script, as in the `run` example) and `MURAMASA_PLAYER_DUMP=dir` (every picture shown, as
-//! `<n>.png`) repeat and inspect a session. `MURAMASA_PLAYER_EVERY=N` (default 1) drawing every Nth presented frame. The game's clock is held to the wall
+//! `MURAMASA_PAD` (a pad script, as in the `run` example) and `MURAMASA_PLAYER_DUMP=dir` (every picture handed to the window, as
+//! `<n>.png`; the window may show only the newest of two published between its updates) repeat and inspect a session. `MURAMASA_PLAYER_EVERY=N` (default 1) drawing every Nth presented frame. The game's clock is held to the wall
 //! clock; `MURAMASA_PLAYER_UNPACED=1` lets it run free and `MURAMASA_PLAYER_STATS=1` prints game time against wall
 //! time every five seconds.
 //!
@@ -225,8 +225,8 @@ fn emulate(
             }
         }
     }
-    // Every picture handed to the window, written as `<dir>/<n>.png` (`MURAMASA_PLAYER_DUMP`), to look at what the
-    // window showed.
+    // Every picture handed to the window, written as `<dir>/<n>.png` (`MURAMASA_PLAYER_DUMP`); the window may skip
+    // one when two are published between its updates.
     let dump = std::env::var_os("MURAMASA_PLAYER_DUMP").map(PathBuf::from);
     if let Some(dir) = &dump {
         if let Err(e) = std::fs::create_dir_all(dir) {
@@ -339,8 +339,12 @@ fn emulate(
         };
         // Written after the window's lock is released: a slow disk must not freeze the window.
         if let Some(dir) = &dump {
+            // Through a temporary name, so closing the window never leaves a truncated `<n>.png`.
             let file = dir.join(format!("{made}.png"));
-            if let Err(e) = std::fs::write(&file, picture.to_png()) {
+            let partial = dir.join(format!("{made}.png.part"));
+            if let Err(e) = std::fs::write(&partial, picture.to_png())
+                .and_then(|()| std::fs::rename(&partial, &file))
+            {
                 eprintln!("MURAMASA_PLAYER_DUMP: {}: {e}", file.display());
             }
         }
