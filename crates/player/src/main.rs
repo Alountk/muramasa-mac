@@ -184,8 +184,8 @@ impl Pacer {
         self.ahead_us = ahead;
         if ahead < -MAX_LAG_US {
             // Behind: forget the debt.
+            // `ahead_us` keeps the lag that was measured: the picture gate reads it.
             self.offset_us = wall_us as i64 - virtual_us as i64;
-            self.ahead_us = 0;
             return 0;
         }
         ahead.clamp(0, MAX_SLEEP_US) as u64
@@ -239,7 +239,7 @@ fn emulate(
     let mut tick = 0u32;
     let mut capture = |system: &System| {
         tick = tick.wrapping_add(1);
-        if paced && tick.is_multiple_of(2048) {
+        if tick.is_multiple_of(2048) {
             let wall = started.elapsed().as_micros() as u64;
             if stats && wall / 5_000_000 != last_stats {
                 last_stats = wall / 5_000_000;
@@ -249,9 +249,11 @@ fn emulate(
                     wall as f64 / 1e6
                 );
             }
-            let wait = pacer.delay(system.kernel.now_us(), wall);
-            if wait > 0 {
-                std::thread::sleep(Duration::from_micros(wait));
+            if paced {
+                let wait = pacer.delay(system.kernel.now_us(), wall);
+                if wait > 0 {
+                    std::thread::sleep(Duration::from_micros(wait));
+                }
             }
         }
         let now = u64::from(system.kernel.gxm().presented);
@@ -268,7 +270,6 @@ fn emulate(
         if paced && pacer.ahead_us < 0 && last_picture.elapsed() < Duration::from_millis(250) {
             return;
         }
-        last_picture = Instant::now();
         let draws = system.kernel.draws();
         let Some(scene) = draws
             .scene_for_sync(system.kernel.gxm().last_presented)
@@ -276,6 +277,7 @@ fn emulate(
         else {
             return;
         };
+        last_picture = Instant::now();
         let picture = render::render_scene(scene, &system.memory);
         let mut s = shared.lock().expect("picture lock");
         s.width = picture.width;
@@ -334,6 +336,13 @@ mod tests {
         assert_eq!(p.delay(30_000, 1_010_000), 10_000);
         // ...and once the wall clock has caught up there is nothing to sleep.
         assert_eq!(p.delay(40_000, 1_030_000), 0);
+    }
+
+    #[test]
+    fn the_measured_lag_is_kept_for_the_picture_gate_even_when_the_debt_is_forgotten() {
+        let mut p = Pacer::new();
+        assert_eq!(p.delay(10_000, 1_000_000), 0);
+        assert!(p.ahead_us < 0, "the lag was {}", p.ahead_us);
     }
 
     #[test]
