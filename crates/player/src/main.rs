@@ -314,15 +314,16 @@ fn emulate(
             );
         }
         handed += 1;
+        // For the dump, the CPU renderer draws the scene before it is handed over.
+        let picture = dump.as_ref().map(|_| render::rasterise_scene(&prepared));
+        *mailbox.lock().expect("scene mailbox") = Some(prepared);
+        // The gap is measured where the picture reaches the window, after any dump work.
         let at = started.elapsed().as_micros() as u64;
         if last_hand != 0 {
             max_gap_us = max_gap_us.max(at - last_hand);
             long_gaps += u64::from(at - last_hand > 50_000);
         }
         last_hand = at;
-        // For the dump, the CPU renderer draws the scene before it is handed over.
-        let picture = dump.as_ref().map(|_| render::rasterise_scene(&prepared));
-        *mailbox.lock().expect("scene mailbox") = Some(prepared);
         if let (Some(dir), Some(picture)) = (&dump, picture) {
             // Through a temporary name, so closing the window never leaves a truncated `<n>.png`.
             let file = dir.join(format!("{handed}.png"));
