@@ -325,17 +325,21 @@ fn emulate(
         let picture = render::render_scene(scene, &system.memory);
         draw_us += drawing.elapsed().as_micros() as u64;
         drawn += 1;
-        let mut s = shared.lock().expect("picture lock");
-        s.width = picture.width;
-        s.height = picture.height;
-        s.pixels = picture
-            .rgba
-            .chunks_exact(4)
-            .map(|p| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
-            .collect();
-        s.made += 1;
+        let made = {
+            let mut s = shared.lock().expect("picture lock");
+            s.width = picture.width;
+            s.height = picture.height;
+            s.pixels = picture
+                .rgba
+                .chunks_exact(4)
+                .map(|p| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
+                .collect();
+            s.made += 1;
+            s.made
+        };
+        // Written after the window's lock is released: a slow disk must not freeze the window.
         if let Some(dir) = &dump {
-            let file = dir.join(format!("{}.png", s.made));
+            let file = dir.join(format!("{made}.png"));
             if let Err(e) = std::fs::write(&file, picture.to_png()) {
                 eprintln!("MURAMASA_PLAYER_DUMP: {}: {e}", file.display());
             }
