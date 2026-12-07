@@ -4,6 +4,7 @@
 //! `cargo run --release -p kernel --example run -- game/eboot.bin.elf [modules-dir] [max-steps] [max-import-calls]`
 //! `MURAMASA_PNG_DRAWS=from-to` limits `MURAMASA_PNG` to that range of the scene's draws.
 //! `MURAMASA_TEXTURE=w0,w1,w2,w3` with `MURAMASA_TEXTURE_PNG=file.png` writes one texture at the end.
+//! `MURAMASA_RENDER_BENCH=n` times the rendering of the last scene (with `MURAMASA_PNG` set).
 //! `MURAMASA_BARE=1` runs with no per-step logging at all, to time the interpreter itself.
 use cpu::Cpu;
 use kernel::{Event, System, SystemError};
@@ -243,6 +244,23 @@ fn write_picture(system: &System, frames: Option<usize>) {
         Some((a, b)) => &scene[a.min(scene.len())..b.saturating_add(1).min(scene.len())],
         None => scene,
     };
+    // MURAMASA_RENDER_BENCH=n renders the scene n more times and prints the time of one picture.
+    // Only for the final scene: a periodic picture is of an intermediate one and would repeat the benchmark.
+    if let Some(n) = std::env::var("MURAMASA_RENDER_BENCH")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|n| *n > 0 && frames.is_none())
+    {
+        let started = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(render::render_scene(scene, &system.memory));
+        }
+        println!(
+            "render: {} draws, {:.1} ms a picture",
+            scene.len(),
+            started.elapsed().as_secs_f64() * 1000.0 / f64::from(n)
+        );
+    }
     let picture = render::render_scene(scene, &system.memory);
     match std::fs::write(&path, picture.to_png()) {
         Ok(()) => println!("wrote {}", path.display()),
