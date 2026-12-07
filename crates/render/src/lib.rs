@@ -235,7 +235,15 @@ fn owns_edge(from: &Vertex, to: &Vertex) -> bool {
     dy > 0.0 || (dy == 0.0 && dx < 0.0)
 }
 
-fn rasterise(picture: &mut Picture, tri: [&Vertex; 3], material: &Material) {
+/// Rows `y0..y1` of a picture: what one thread draws into.
+struct Band<'a> {
+    y0: usize,
+    y1: usize,
+    width: usize,
+    rgba: &'a mut [u8],
+}
+
+fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
     let [a, mut b, mut c] = tri;
     let mut area = edge((a.x, a.y), (b.x, b.y), (c.x, c.y));
     if area == 0.0 || !area.is_finite() {
@@ -247,11 +255,11 @@ fn rasterise(picture: &mut Picture, tri: [&Vertex; 3], material: &Material) {
         area = -area;
     }
     let owned = [owns_edge(b, c), owns_edge(c, a), owns_edge(a, b)];
-    let clamp = |v: f32, hi: usize| v.max(0.0).min(hi as f32);
-    let min_x = clamp(a.x.min(b.x).min(c.x).floor(), picture.width) as usize;
-    let max_x = clamp(a.x.max(b.x).max(c.x).ceil(), picture.width) as usize;
-    let min_y = clamp(a.y.min(b.y).min(c.y).floor(), picture.height) as usize;
-    let max_y = clamp(a.y.max(b.y).max(c.y).ceil(), picture.height) as usize;
+    let clamp = |v: f32, lo: usize, hi: usize| v.max(lo as f32).min(hi as f32);
+    let min_x = clamp(a.x.min(b.x).min(c.x).floor(), 0, band.width) as usize;
+    let max_x = clamp(a.x.max(b.x).max(c.x).ceil(), 0, band.width) as usize;
+    let min_y = clamp(a.y.min(b.y).min(c.y).floor(), band.y0, band.y1) as usize;
+    let max_y = clamp(a.y.max(b.y).max(c.y).ceil(), band.y0, band.y1) as usize;
     for y in min_y..max_y {
         for x in min_x..max_x {
             let p = (x as f32 + 0.5, y as f32 + 0.5);
@@ -286,8 +294,8 @@ fn rasterise(picture: &mut Picture, tri: [&Vertex; 3], material: &Material) {
                 *o *= t;
             }
             let alpha = rgba[3].clamp(0.0, 1.0);
-            let i = (y * picture.width + x) * 4;
-            for (dst, src) in picture.rgba[i..i + 3].iter_mut().zip(rgba) {
+            let i = ((y - band.y0) * band.width + x) * 4;
+            for (dst, src) in band.rgba[i..i + 3].iter_mut().zip(rgba) {
                 let src = src.clamp(0.0, 1.0) * 255.0;
                 let d = *dst as f32;
                 let out = match material.blend {
@@ -307,6 +315,16 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
     let mut picture = Picture::black();
     let mut textures: HashMap<[u32; 4], Option<Texture>> = HashMap::new();
     let mut blends: HashMap<u32, Blend> = HashMap::new();
+    // First every draw is prepared (vertices shaded, textures decoded, blend looked up); drawing then walks the
+    // prepared draws in order, one band of rows per thread, which gives the same picture as one thread would.
+    struct Prepared {
+        vertices: Vec<Option<Vertex>>,
+        triangles: Vec<[usize; 3]>,
+        texture_key: Option<[u32; 4]>,
+        tint: [f32; 4],
+        blend: Blend,
+    }
+    let mut prepared: Vec<Prepared> = Vec::with_capacity(draws.len());
     for draw in draws {
         let uniforms = floats(&draw.vertex_uniforms);
         // `SCE_GXM_VIEWPORT_DISABLED` (0x10000): the draw is not transformed by the viewport set earlier and covers
@@ -329,13 +347,18 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
                 .iter()
                 .any(|a| a.reg_index == REG_UV),
         };
-        let texture = match words {
-            Some(w) if samples => textures
-                .entry(w)
-                .or_insert_with(|| texture::decode(w, memory))
-                .as_ref(),
+        let texture_key = match words {
+            Some(w) if samples => {
+                textures
+                    .entry(w)
+                    .or_insert_with(|| texture::decode(w, memory));
+                Some(w)
+            }
             _ => None,
         };
+        let has_texture = texture_key
+            .and_then(|w| textures.get(&w))
+            .is_some_and(Option::is_some);
         let tint = match uniforms.get(18..22) {
             Some(t) => [t[0], t[1], t[2], t[3]],
             None => [1.0; 4],
@@ -349,7 +372,7 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
             .iter()
             .map(|&i| {
                 shade_vertex(draw, &uniforms, viewport, i).map(|mut v| {
-                    if texture.is_some() {
+                    if has_texture {
                         v.uv = [v.uv[0] * scale[0], v.uv[1] * scale[1]];
                     }
                     v
@@ -359,16 +382,56 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
         let blend = *blends
             .entry(draw.fragment_program_header)
             .or_insert_with(|| program_blend(memory, draw.fragment_program_header));
-        let material = Material {
-            texture,
+        prepared.push(Prepared {
+            triangles: triangles(draw.primitive, vertices.len()),
+            vertices,
+            texture_key,
             tint,
             blend,
-        };
-        for [i, j, k] in triangles(draw.primitive, vertices.len()) {
-            if let (Some(a), Some(b), Some(c)) = (&vertices[i], &vertices[j], &vertices[k]) {
-                rasterise(&mut picture, [a, b, c], &material);
-            }
-        }
+        });
     }
+    let materials: Vec<Material> = prepared
+        .iter()
+        .map(|p| Material {
+            texture: p
+                .texture_key
+                .and_then(|w| textures.get(&w))
+                .and_then(Option::as_ref),
+            tint: p.tint,
+            blend: p.blend,
+        })
+        .collect();
+    let (width, height) = (picture.width, picture.height);
+    let threads = if prepared.is_empty() {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8)
+    };
+    let rows = height.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (n, chunk) in picture.rgba.chunks_mut(rows * width * 4).enumerate() {
+            let (prepared, materials) = (&prepared, &materials);
+            scope.spawn(move || {
+                let y0 = n * rows;
+                let mut band = Band {
+                    y0,
+                    y1: y0 + chunk.len() / (width * 4),
+                    width,
+                    rgba: chunk,
+                };
+                for (p, material) in prepared.iter().zip(materials) {
+                    for [i, j, k] in &p.triangles {
+                        if let (Some(a), Some(b), Some(c)) =
+                            (&p.vertices[*i], &p.vertices[*j], &p.vertices[*k])
+                        {
+                            rasterise(&mut band, [a, b, c], material);
+                        }
+                    }
+                }
+            });
+        }
+    });
     picture
 }
