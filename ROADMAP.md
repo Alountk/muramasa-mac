@@ -219,11 +219,18 @@ bench tests use (mean error of a few units of 255 over covered pixels).
 - Controller and touch (the game's menus take touch-cursor input), on macOS game controllers and keyboard.
   Started: `crates/player` opens a window with the software renderer's pictures and the keyboard as the pad
   (`cargo run --release -p player -- game/eboot.bin.elf game/modules`, keys in the file's header); touch, game
-  controllers and speed are open: after three rounds of profiling the interpreter runs about 86 million
-  instructions a second on this machine (31 million at the start, the console does about 200 million), which brings
-  the first logo to under a minute. The remaining cost is the decode chain itself (`Cpu::execute`, `step32`) and
-  instruction fetch; reaching real time means translating hot code (a dynamic recompiler), which is its own piece
-  of work and is not started.
+  controllers are open. The pad has the buttons and the left analogue stick (keyboard I/J/K/L; the `run` example's
+  script takes `stick_up|down|left|right`); the right stick is not wired.
+  Speed: after four rounds of profiling the interpreter runs about 96 million instructions a second on this machine
+  (31 million at the start, the console does about 200 million), so the game runs at roughly 0.45 of real time. The
+  remaining cost is the decode chain itself (`Cpu::execute`, `step32`), instruction fetch and the per-step plumbing;
+  small changes no longer move it (a burst loop without per-step events measured nothing). Real time means
+  translating hot code (a dynamic recompiler), which is its own piece of work and is not started.
+  Seen on screen with scripted input (frames outside the repository): the logos and credits, the "Do you wish to
+  begin the tutorial?" prompt with its text, Momohime in the forest under the "Muramasa Rebirth Control Tutorial"
+  banner with the HUD, the opening illustrations and the "Countless Demon Blades..." prologue. Scripted input by
+  virtual time is fragile (a different press changes which screen a later press lands on); a script driven by what is
+  on screen would need a hook on the game's state, which does not exist yet.
 - Audio: the game uses the console's audio library; measure which interface (NGS or the plain output) it calls
   before choosing.
 - Save data, system dialogs, trophies and similar: stubs first, real behaviour only where the game depends on it.
