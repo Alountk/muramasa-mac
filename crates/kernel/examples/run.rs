@@ -298,6 +298,9 @@ fn write_texture(system: &System) {
 }
 
 fn gxm_report(system: &System) {
+    // The virtual clock runs ahead of the executed instructions whenever every thread waits (the scheduler jumps
+    // to the earliest deadline), so this is the time the game lived through, not steps / 200 per microsecond.
+    println!("virtual time: {:.1} s", system.kernel.now_us() as f64 / 1e6);
     write_picture(system, None);
     write_texture(system);
     {
