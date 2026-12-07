@@ -195,6 +195,10 @@ fn parse_pad(spec: &str) -> Vec<kernel::PadPress> {
                 "triangle" => TRIANGLE,
                 "l1" => L1,
                 "r1" => R1,
+                "stick_up" => STICK_UP,
+                "stick_down" => STICK_DOWN,
+                "stick_left" => STICK_LEFT,
+                "stick_right" => STICK_RIGHT,
                 other => panic!("unknown button {other}"),
             };
             kernel::PadPress {
