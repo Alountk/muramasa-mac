@@ -1,7 +1,8 @@
 //! Runs the game in a window. The emulator runs on a worker thread and hands every few presented frames, drawn by
 //! the software renderer, to the window; the keyboard is the controller. Usage:
 //! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content and
-//! `MURAMASA_PLAYER_EVERY=N` (default 1) drawing every Nth presented frame. The game's clock is held to the wall
+//! `MURAMASA_PAD` (a pad script, as in the `run` example) and `MURAMASA_PLAYER_DUMP=dir` (every picture shown, as
+//! `<n>.png`) repeat and inspect a session. `MURAMASA_PLAYER_EVERY=N` (default 1) drawing every Nth presented frame. The game's clock is held to the wall
 //! clock; `MURAMASA_PLAYER_UNPACED=1` lets it run free and `MURAMASA_PLAYER_STATS=1` prints game time against wall
 //! time every five seconds.
 //!
@@ -213,6 +214,27 @@ fn emulate(
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
     system.kernel.live_buttons = Some(live);
     system.kernel.set_keep_scenes_by_sync(true);
+    // A scripted controller (`MURAMASA_PAD`, as in the `run` example) held in virtual time, to repeat a session.
+    if let Some(spec) = std::env::var_os("MURAMASA_PAD") {
+        match kernel::parse_pad_script(&spec.to_string_lossy()) {
+            Ok(script) => system.kernel.pad_script = script,
+            Err(e) => {
+                eprintln!("MURAMASA_PAD: {e}");
+                quit.store(true, Ordering::Relaxed);
+                return;
+            }
+        }
+    }
+    // Every picture handed to the window, written as `<dir>/<n>.png` (`MURAMASA_PLAYER_DUMP`), to look at what the
+    // window showed.
+    let dump = std::env::var_os("MURAMASA_PLAYER_DUMP").map(PathBuf::from);
+    if let Some(dir) = &dump {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("MURAMASA_PLAYER_DUMP: {e}");
+            quit.store(true, Ordering::Relaxed);
+            return;
+        }
+    }
     if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
         system
             .kernel
@@ -312,6 +334,12 @@ fn emulate(
             .map(|p| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
             .collect();
         s.made += 1;
+        if let Some(dir) = &dump {
+            let file = dir.join(format!("{}.png", s.made));
+            if let Err(e) = std::fs::write(&file, picture.to_png()) {
+                eprintln!("MURAMASA_PLAYER_DUMP: {}: {e}", file.display());
+            }
+        }
     };
     let mut failed = false;
     for (name, start) in starts {
