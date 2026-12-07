@@ -174,13 +174,13 @@ impl Gpu {
         rgba: &[u8],
     ) -> Result<wgpu::BindGroup, String> {
         let limit = self.device.limits().max_texture_dimension_2d;
-        let expected = u64::from(width) * u64::from(height) * 4;
-        if width == 0
-            || height == 0
-            || width > limit
-            || height > limit
-            || rgba.len() as u64 != expected
-        {
+        // Dimensions first: only a size within the limit has a byte count that cannot overflow.
+        let fits = width != 0
+            && height != 0
+            && width <= limit
+            && height <= limit
+            && rgba.len() as u64 == u64::from(width) * u64::from(height) * 4;
+        if !fits {
             return Err(format!(
                 "a {width}x{height} texture of {} bytes cannot be drawn (the GPU's limit is {limit} pixels)",
                 rgba.len()
