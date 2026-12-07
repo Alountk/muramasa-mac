@@ -298,6 +298,40 @@ fn a_zero_coordinate_scale_means_the_draw_does_not_sample_its_texture() {
 }
 
 #[test]
+fn a_program_with_only_a_matrix_samples_its_texture_by_the_coordinates_as_given() {
+    // The text draws of the game (vertex program 81425c8c) pass 16 uniform floats, the matrix alone: no coordinate
+    // scale and no tint. The coordinates are then used as they are and the tint is white.
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800); // red
+    let mut matrix = uniforms([0.0, 0.0], [0.0; 4]);
+    matrix.truncate(64);
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([255, 255, 255, 255]),
+        matrix,
+        Some(words),
+    );
+    assert_eq!(render_scene(&[d], &m).pixel(480, 272), [255, 0, 0, 255]);
+}
+
+#[test]
+fn uniforms_that_stop_inside_the_coordinate_scale_do_not_sample() {
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800);
+    let mut partial = uniforms([0.0, 0.0], [0.0; 4]);
+    partial.truncate(68); // the matrix and the first scale float only
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad([0, 255, 0, 255]),
+        partial,
+        Some(words),
+    );
+    assert_eq!(render_scene(&[d], &m).pixel(480, 272), [0, 255, 0, 255]);
+}
+
+#[test]
 fn a_draw_with_an_unreadable_texture_or_missing_vertices_is_skipped_without_panicking() {
     let m = memory();
     let words = [1 << 31, (7 << 24) | (2 << 16) | 2, 0x1000_0000, 0];

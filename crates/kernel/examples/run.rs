@@ -2,6 +2,8 @@
 //! do not implement yet: an instruction the interpreter does not model, or an import the kernel lacks. Imports
 //! are logged. Usage:
 //! `cargo run --release -p kernel --example run -- game/eboot.bin.elf [modules-dir] [max-steps] [max-import-calls]`
+//! `MURAMASA_PNG_DRAWS=from-to` limits `MURAMASA_PNG` to that range of the scene's draws.
+//! `MURAMASA_TEXTURE=w0,w1,w2,w3` with `MURAMASA_TEXTURE_PNG=file.png` writes one texture at the end.
 //! `MURAMASA_BARE=1` runs with no per-step logging at all, to time the interpreter itself.
 use cpu::Cpu;
 use kernel::{Event, System, SystemError};
@@ -227,6 +229,16 @@ fn write_picture(system: &System, frames: Option<usize>) {
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         path.set_file_name(format!("{stem}_{n}.png"));
     }
+    // MURAMASA_PNG_DRAWS=from-to renders only that range of the scene's draws (first draw 0, `to` included).
+    let range = std::env::var("MURAMASA_PNG_DRAWS").ok().and_then(|v| {
+        let (a, b) = v.split_once('-')?;
+        let (a, b) = (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?);
+        (a <= b).then_some((a, b))
+    });
+    let scene = match range {
+        Some((a, b)) => &scene[a.min(scene.len())..b.saturating_add(1).min(scene.len())],
+        None => scene,
+    };
     let picture = render::render_scene(scene, &system.memory);
     match std::fs::write(&path, picture.to_png()) {
         Ok(()) => println!("wrote {}", path.display()),
@@ -234,8 +246,38 @@ fn write_picture(system: &System, frames: Option<usize>) {
     }
 }
 
+/// MURAMASA_TEXTURE="w0,w1,w2,w3" (the four control words, hex) with MURAMASA_TEXTURE_PNG=file.png writes that
+/// texture as the guest's memory holds it now.
+fn write_texture(system: &System) {
+    let (Some(words), Some(path)) = (
+        std::env::var("MURAMASA_TEXTURE").ok(),
+        std::env::var_os("MURAMASA_TEXTURE_PNG"),
+    ) else {
+        return;
+    };
+    let words: Vec<u32> = words
+        .split(',')
+        .filter_map(|w| u32::from_str_radix(w.trim().trim_start_matches("0x"), 16).ok())
+        .collect();
+    let Ok(words) = <[u32; 4]>::try_from(words) else {
+        println!("MURAMASA_TEXTURE needs four hex words");
+        return;
+    };
+    match render::decode_texture(words, &system.memory) {
+        Some(t) => {
+            let png = render::encode_png(t.width as u32, t.height as u32, &t.rgba);
+            match std::fs::write(&path, png) {
+                Ok(()) => println!("wrote {}", PathBuf::from(path).display()),
+                Err(e) => println!("cannot write the texture: {e}"),
+            }
+        }
+        None => println!("the texture is not supported or not readable"),
+    }
+}
+
 fn gxm_report(system: &System) {
     write_picture(system, None);
+    write_texture(system);
     {
         let gxm = system.kernel.gxm();
         println!(
