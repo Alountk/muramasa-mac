@@ -1,0 +1,19 @@
+# GPU renderer for the player
+Objective: draw the game's scenes on the GPU (Metal through wgpu) at 1080p, 2K and 4K without slowing the emulator; keep the CPU renderer as the test reference.
+Branch: one PR per task from `main`. Delivery: ask-on-risk. Test runner: `cargo test --workspace`.
+
+## Specs
+- S1: "cuando llega al personaje de momohimo se ve relentizacion, el juego deberia ir a 30fps y lo suyo es a 60fps y en resoluciones diversas 1080p. 2k, 4k"
+- S2: Measured (own, 2026-12-07): in the tutorial forest scene the game clock keeps 1.0 of wall time and the game presents 30 frames per second of game time, but only about 20 pictures a second reach the window (the lag gate drops about 11 a second), because drawing runs on the emulator thread.
+- S3: The window shows pictures at 1080p, 2K or 4K (960x544 scene scaled by an integer or fitted factor); the output of the CPU renderer at scale 1 stays the reference the GPU output is compared with.
+- S4: Assumption: 60 fps means showing the game's 30 fps smoothly at 60 Hz; true 60 fps game logic (interpolation or a frame-rate patch) is out of scope until asked.
+
+## Tasks
+- T1 (S3): split `render` into `prepare_scene` (vertices shaded, textures decoded, blends found) and the CPU rasteriser; output byte-identical. Route: inline. Commit: see PR (feat/prepared-scene), bench PNG `cmp` identical, 12+23 render tests
+- T2 (S2, S3): `gpu` crate: draw a `PreparedScene` with wgpu at scale N into an RGBA image; test it against the CPU picture at scale 1 within a tolerance. Route: inline. Commit: pending
+- T3 (S2, S3): player window on winit + wgpu presenting the GPU picture; keyboard mapping kept; resolution option. Route: inline. Commit: pending
+- T4 (S2): the emulator thread only prepares scenes; drawing happens on the render thread. Route: inline. Commit: pending
+- T5 (S4): present at 60 Hz with the 30 fps frames paced. Route: inline. Commit: pending
+
+## Log
+- L1 (2026-12-07, user): "cuando llega al personaje de momohimo se ve relentizacion, el juego deberia ir a 30fps y lo suyo es a 60fps y en resoluciones diversas 1080p. 2k, 4k"

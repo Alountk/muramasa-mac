@@ -80,13 +80,15 @@ impl Picture {
     }
 }
 
+/// A vertex after the vertex stage.
 #[derive(Debug, Clone, Copy, Default)]
-struct Vertex {
-    /// Screen position in pixels.
-    x: f32,
-    y: f32,
-    colour: [f32; 4],
-    uv: [f32; 2],
+pub struct Vertex {
+    /// Screen position in pixels of the 960 x 544 picture.
+    pub x: f32,
+    pub y: f32,
+    pub colour: [f32; 4],
+    /// Texture coordinates, already multiplied by the program's scale when the draw samples.
+    pub uv: [f32; 2],
 }
 
 /// One attribute value as floats (unused components are 0), or `None` for a format not supported yet.
@@ -323,22 +325,32 @@ fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
     }
 }
 
-/// Renders `draws` in order over a black screen. Textures are read from `memory` when the picture is made, so it
-/// should be called while the game's memory still holds what the scene drew with.
-pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
-    let mut picture = Picture::black();
-    let mut textures: HashMap<[u32; 4], Option<Texture>> = HashMap::new();
+/// One draw after the vertex stage: what any backend needs to put it on a target.
+#[derive(Debug)]
+pub struct PreparedDraw {
+    /// One entry per index of the draw (`None` when its attributes could not be read).
+    pub vertices: Vec<Option<Vertex>>,
+    /// Triples of positions in `vertices`.
+    pub triangles: Vec<[usize; 3]>,
+    /// The texture the draw samples: an index into `PreparedScene::textures`.
+    pub texture: Option<usize>,
+    pub tint: [f32; 4],
+    pub blend: Blend,
+}
+
+/// A scene ready to be drawn by any backend: draws in order and the textures they sample, decoded once.
+#[derive(Debug, Default)]
+pub struct PreparedScene {
+    pub draws: Vec<PreparedDraw>,
+    pub textures: Vec<Texture>,
+}
+
+/// Prepares `draws`: vertices shaded, textures decoded, blends looked up. Textures are read from `memory` now, so
+/// this should be called while the game's memory still holds what the scene drew with.
+pub fn prepare_scene(draws: &[DrawCall], memory: &Memory) -> PreparedScene {
+    let mut scene = PreparedScene::default();
+    let mut decoded: HashMap<[u32; 4], Option<usize>> = HashMap::new();
     let mut blends: HashMap<u32, Blend> = HashMap::new();
-    // First every draw is prepared (vertices shaded, textures decoded, blend looked up); drawing then walks the
-    // prepared draws in order, one band of rows per thread, which gives the same picture as one thread would.
-    struct Prepared {
-        vertices: Vec<Option<Vertex>>,
-        triangles: Vec<[usize; 3]>,
-        texture_key: Option<[u32; 4]>,
-        tint: [f32; 4],
-        blend: Blend,
-    }
-    let mut prepared: Vec<Prepared> = Vec::with_capacity(draws.len());
     for draw in draws {
         let uniforms = floats(&draw.vertex_uniforms);
         // `SCE_GXM_VIEWPORT_DISABLED` (0x10000): the draw is not transformed by the viewport set earlier and covers
@@ -361,18 +373,16 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
                 .iter()
                 .any(|a| a.reg_index == REG_UV),
         };
-        let texture_key = match words {
-            Some(w) if samples => {
-                textures
-                    .entry(w)
-                    .or_insert_with(|| texture::decode(w, memory));
-                Some(w)
-            }
+        let texture = match words {
+            Some(w) if samples => *decoded.entry(w).or_insert_with(|| {
+                texture::decode(w, memory).map(|t| {
+                    scene.textures.push(t);
+                    scene.textures.len() - 1
+                })
+            }),
             _ => None,
         };
-        let has_texture = texture_key
-            .and_then(|w| textures.get(&w))
-            .is_some_and(Option::is_some);
+        let has_texture = texture.is_some();
         let tint = match uniforms.get(18..22) {
             Some(t) => [t[0], t[1], t[2], t[3]],
             None => [1.0; 4],
@@ -396,21 +406,31 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
         let blend = *blends
             .entry(draw.fragment_program_header)
             .or_insert_with(|| program_blend(memory, draw.fragment_program_header));
-        prepared.push(Prepared {
+        scene.draws.push(PreparedDraw {
             triangles: triangles(draw.primitive, vertices.len()),
             vertices,
-            texture_key,
+            texture,
             tint,
             blend,
         });
     }
+    scene
+}
+
+/// Renders `draws` in order over a black screen (see `prepare_scene` for when the memory is read).
+pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
+    rasterise_scene(&prepare_scene(draws, memory))
+}
+
+/// Draws a prepared scene over a black screen with the CPU rasteriser: one band of rows per thread, which gives the
+/// same picture as one thread would.
+pub fn rasterise_scene(scene: &PreparedScene) -> Picture {
+    let mut picture = Picture::black();
+    let prepared = &scene.draws;
     let materials: Vec<Material> = prepared
         .iter()
         .map(|p| Material {
-            texture: p
-                .texture_key
-                .and_then(|w| textures.get(&w))
-                .and_then(Option::as_ref),
+            texture: p.texture.map(|i| &scene.textures[i]),
             tint: p.tint,
             blend: p.blend,
         })
@@ -435,7 +455,7 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
     );
     std::thread::scope(|scope| {
         for _ in 0..threads {
-            let (prepared, materials, bands) = (&prepared, &materials, &bands);
+            let (prepared, materials, bands) = (prepared, &materials, &bands);
             scope.spawn(move || loop {
                 let next = bands.lock().expect("band queue").next();
                 let Some((y0, chunk)) = next else { break };
