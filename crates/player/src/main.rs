@@ -250,9 +250,16 @@ fn emulate(
                 );
             }
             if paced {
-                let wait = pacer.delay(system.kernel.now_us(), wall);
-                if wait > 0 {
+                // One sleep is at most a tenth of a second; keep sleeping until the lead is used up, so a game
+                // that jumped far ahead does not run on with the rest of it, and stop when the window closes.
+                let mut wall = wall;
+                loop {
+                    let wait = pacer.delay(system.kernel.now_us(), wall);
+                    if wait == 0 || quit.load(Ordering::Relaxed) {
+                        break;
+                    }
                     std::thread::sleep(Duration::from_micros(wait));
+                    wall = started.elapsed().as_micros() as u64;
                 }
             }
         }
