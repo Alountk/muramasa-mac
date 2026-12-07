@@ -114,6 +114,29 @@ fn run_at_full_speed() {
 #[cfg(not(target_os = "macos"))]
 fn run_at_full_speed() {}
 
+/// Sleeps until the wall clock catches up with the game's clock (in chunks of at most a tenth of a second, so a game
+/// that jumped far ahead does not run on with the rest of it), stopping early when the window closes.
+fn pace(
+    pacer: &mut Pacer,
+    virtual_us: u64,
+    started: &Instant,
+    quit: &AtomicBool,
+    slept_us: &mut u64,
+    asked_us: &mut u64,
+) {
+    loop {
+        let wall = started.elapsed().as_micros() as u64;
+        let wait = pacer.delay(virtual_us, wall);
+        if wait == 0 || quit.load(Ordering::Relaxed) {
+            return;
+        }
+        let before = Instant::now();
+        std::thread::sleep(Duration::from_micros(wait));
+        *slept_us += before.elapsed().as_micros() as u64;
+        *asked_us += wait;
+    }
+}
+
 /// macOS "naps" an application whose window is not in front: its timers are held back for up to seconds, and the
 /// pacer's short sleeps then stretched until the game crawled (measured: 9.7 s of sleep asked, 28.9 s taken). Asking
 /// for a latency-critical, user-initiated activity switches that off for the life of the process.
@@ -229,6 +252,8 @@ fn emulate(
     let mut tick = 0u32;
     // For the stats: scenes handed to the window and microseconds spent preparing them.
     let (mut handed, mut prepare_us, mut slept_us, mut asked_us) = (0u64, 0u64, 0u64, 0u64);
+    // Wall time of the last scene handed over, the longest gap between two and how many were over 50 ms (stats).
+    let (mut last_hand, mut max_gap_us, mut long_gaps) = (0u64, 0u64, 0u64);
     let mut capture = |system: &System| {
         tick = tick.wrapping_add(1);
         if tick.is_multiple_of(2048) {
@@ -236,29 +261,24 @@ fn emulate(
             if stats && wall / 5_000_000 != last_stats {
                 last_stats = wall / 5_000_000;
                 eprintln!(
-                    "-- stats: game time {:.1} s, wall time {:.1} s, frames {total}, scenes {handed}, {:.1} ms to prepare one, slept {:.1} s of {:.1} s asked",
+                    "-- stats: game time {:.1} s, wall time {:.1} s, frames {total}, scenes {handed}, {:.1} ms to prepare one, slept {:.1} s of {:.1} s asked, longest gap {:.0} ms, {long_gaps} over 50 ms",
                     system.kernel.now_us() as f64 / 1e6,
                     wall as f64 / 1e6,
                     prepare_us as f64 / 1000.0 / handed.max(1) as f64,
                     slept_us as f64 / 1e6,
-                    asked_us as f64 / 1e6
+                    asked_us as f64 / 1e6,
+                    max_gap_us as f64 / 1000.0
                 );
             }
             if paced {
-                // One sleep is at most a tenth of a second; keep sleeping until the lead is used up, so a game
-                // that jumped far ahead does not run on with the rest of it, and stop when the window closes.
-                let mut wall = wall;
-                loop {
-                    let wait = pacer.delay(system.kernel.now_us(), wall);
-                    if wait == 0 || quit.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let before = Instant::now();
-                    std::thread::sleep(Duration::from_micros(wait));
-                    slept_us += before.elapsed().as_micros() as u64;
-                    asked_us += wait;
-                    wall = started.elapsed().as_micros() as u64;
-                }
+                pace(
+                    &mut pacer,
+                    system.kernel.now_us(),
+                    &started,
+                    &quit,
+                    &mut slept_us,
+                    &mut asked_us,
+                );
             }
         }
         let now = u64::from(system.kernel.gxm().presented);
@@ -282,7 +302,24 @@ fn emulate(
         let preparing = Instant::now();
         let prepared = render::prepare_scene(scene, &system.memory);
         prepare_us += preparing.elapsed().as_micros() as u64;
+        // Hand the picture over at its own moment of game time, not in a burst with the frames around it.
+        if paced {
+            pace(
+                &mut pacer,
+                system.kernel.now_us(),
+                &started,
+                &quit,
+                &mut slept_us,
+                &mut asked_us,
+            );
+        }
         handed += 1;
+        let at = started.elapsed().as_micros() as u64;
+        if last_hand != 0 {
+            max_gap_us = max_gap_us.max(at - last_hand);
+            long_gaps += u64::from(at - last_hand > 50_000);
+        }
+        last_hand = at;
         // For the dump, the CPU renderer draws the scene before it is handed over.
         let picture = dump.as_ref().map(|_| render::rasterise_scene(&prepared));
         *mailbox.lock().expect("scene mailbox") = Some(prepared);
