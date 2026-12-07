@@ -549,3 +549,51 @@ fn an_unknown_or_unreadable_program_alpha_blends() {
     m.write(DATA + 8, &0x00ff_ffffu32.to_le_bytes()).unwrap();
     assert_eq!(program_blend(&m, DATA), Blend::Alpha);
 }
+
+#[test]
+fn a_prepared_scene_holds_the_shaded_triangles_and_decodes_each_texture_once() {
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800);
+    let quad = || {
+        vertices(&[
+            ([-1.0, 1.0], [255, 255, 255, 255], [0.0, 0.0]),
+            ([-1.0, -1.0], [255, 255, 255, 255], [0.0, 4.0]),
+            ([1.0, -1.0], [255, 255, 255, 255], [4.0, 4.0]),
+            ([1.0, 1.0], [255, 255, 255, 255], [4.0, 0.0]),
+        ])
+    };
+    let sampled = || {
+        draw(
+            FAN,
+            &[0, 1, 2, 3],
+            quad(),
+            uniforms([0.25, 0.25], [1.0; 4]),
+            Some(words),
+        )
+    };
+    let flat = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        quad(),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    let scene = prepare_scene(&[sampled(), flat.clone(), sampled()], &m);
+    assert_eq!(scene.draws.len(), 3);
+    assert_eq!(scene.textures.len(), 1, "one texture, decoded once");
+    assert_eq!(scene.draws[0].texture, Some(0));
+    assert_eq!(scene.draws[1].texture, None);
+    assert_eq!(scene.draws[2].texture, Some(0));
+    // A fan of four vertices makes two triangles; positions are in pixels of the 960 x 544 picture, and the
+    // coordinates carry the program's scale.
+    assert_eq!(scene.draws[0].triangles, vec![[0, 1, 2], [0, 2, 3]]);
+    let corner = scene.draws[0].vertices[0].unwrap();
+    assert_eq!((corner.x, corner.y), (0.0, 0.0));
+    let far = scene.draws[0].vertices[2].unwrap();
+    assert_eq!((far.x, far.y, far.uv), (960.0, 544.0, [1.0, 1.0]));
+    // Drawing the prepared scene is what rendering the draws gives.
+    assert_eq!(
+        rasterise_scene(&scene).rgba,
+        render_scene(&[sampled(), flat.clone(), sampled()], &m).rgba
+    );
+}
