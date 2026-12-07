@@ -43,7 +43,8 @@ fn main() {
     // allowed), to get past screens that wait for the player. Names: start select up down left right cross circle
     // square triangle l1 r1.
     if let Some(spec) = std::env::var_os("MURAMASA_PAD") {
-        system.kernel.pad_script = parse_pad(&spec.to_string_lossy());
+        system.kernel.pad_script = kernel::parse_pad_script(&spec.to_string_lossy())
+            .unwrap_or_else(|e| panic!("MURAMASA_PAD: {e}"));
     }
     // `app0:` is the game's own content: MURAMASA_APP0 lists host directories, a patch before its base.
     if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
@@ -173,42 +174,6 @@ fn main() {
             return;
         }
     }
-}
-
-fn parse_pad(spec: &str) -> Vec<kernel::PadPress> {
-    use kernel::button::*;
-    let seconds = |s: &str| (s.parse::<f64>().expect("seconds") * 1e6) as u64;
-    spec.split(',')
-        .filter(|item| !item.is_empty())
-        .map(|item| {
-            let (name, window) = item.split_once('@').expect("button@from-until");
-            let (from, until) = window.split_once('-').expect("button@from-until");
-            let buttons = match name {
-                "start" => START,
-                "select" => SELECT,
-                "up" => UP,
-                "down" => DOWN,
-                "left" => LEFT,
-                "right" => RIGHT,
-                "cross" => CROSS,
-                "circle" => CIRCLE,
-                "square" => SQUARE,
-                "triangle" => TRIANGLE,
-                "l1" => L1,
-                "r1" => R1,
-                "stick_up" => STICK_UP,
-                "stick_down" => STICK_DOWN,
-                "stick_left" => STICK_LEFT,
-                "stick_right" => STICK_RIGHT,
-                other => panic!("unknown button {other}"),
-            };
-            kernel::PadPress {
-                from_us: seconds(from),
-                until_us: seconds(until),
-                buttons,
-            }
-        })
-        .collect()
 }
 
 /// Writes MURAMASA_PNG's picture of the last scene that ended (software renderer, see crates/render); with a
