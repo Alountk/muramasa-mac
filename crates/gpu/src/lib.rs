@@ -166,7 +166,26 @@ impl Gpu {
         self.format
     }
 
-    fn texture_group(&self, width: u32, height: u32, rgba: &[u8]) -> wgpu::BindGroup {
+    /// A texture and its bind group; a size of zero, over the GPU's limit, or not matching the bytes is an error.
+    fn texture_group(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<wgpu::BindGroup, String> {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let expected = u64::from(width) * u64::from(height) * 4;
+        if width == 0
+            || height == 0
+            || width > limit
+            || height > limit
+            || rgba.len() as u64 != expected
+        {
+            return Err(format!(
+                "a {width}x{height} texture of {} bytes cannot be drawn (the GPU's limit is {limit} pixels)",
+                rgba.len()
+            ));
+        }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("scene texture"),
             size: wgpu::Extent3d {
@@ -196,7 +215,7 @@ impl Gpu {
             },
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.layout,
             entries: &[
@@ -209,18 +228,21 @@ impl Gpu {
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
-        })
+        }))
     }
 
     /// Draws `scene` into `target` (cleared to opaque black first), whose format is the one this backend was made for.
-    pub fn draw(&self, scene: &PreparedScene, target: &wgpu::TextureView) {
+    pub fn draw(&self, scene: &PreparedScene, target: &wgpu::TextureView) -> Result<(), String> {
         // One bind group per decoded texture, and a white one for draws that do not sample.
-        let white = self.texture_group(1, 1, &[255; 4]);
-        let groups: Vec<wgpu::BindGroup> = scene
+        let white = self.texture_group(1, 1, &[255; 4])?;
+        let groups = scene
             .textures
             .iter()
-            .map(|t| self.texture_group(t.width as u32, t.height as u32, &t.rgba))
-            .collect();
+            .map(|t| {
+                let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+                self.texture_group(side(t.width), side(t.height), &t.rgba)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         // All triangles in one buffer, in draw order; `runs` says which draw owns which range.
         let mut bytes: Vec<u8> = Vec::new();
         let mut runs: Vec<(std::ops::Range<u32>, &wgpu::BindGroup, usize)> = Vec::new();
@@ -248,7 +270,12 @@ impl Gpu {
                 }
             }
             if count > first {
-                let group = draw.texture.map_or(&white, |t| &groups[t]);
+                let group = match draw.texture {
+                    None => &white,
+                    Some(t) => groups
+                        .get(t)
+                        .ok_or_else(|| format!("a draw names texture {t} of {}", groups.len()))?,
+                };
                 let pipeline = match draw.blend {
                     Blend::Alpha => 0,
                     Blend::Add => 1,
@@ -301,6 +328,7 @@ impl Gpu {
             }
         }
         self.queue.submit(Some(encoder.finish()));
+        Ok(())
     }
 
     /// Draws `scene` at `scale` times the game's 960 x 544 and reads the picture back (a headless backend only). A
@@ -340,7 +368,7 @@ impl Gpu {
         self.draw(
             scene,
             &target.create_view(&wgpu::TextureViewDescriptor::default()),
-        );
+        )?;
         // Rows of the copy are padded to 256 bytes.
         let row = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {

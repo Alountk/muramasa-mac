@@ -233,3 +233,35 @@ fn a_size_over_the_texture_limit_is_an_error_not_a_panic() {
         .render_image(&PreparedScene::default(), u32::MAX)
         .is_err());
 }
+
+#[test]
+fn a_texture_the_gpu_cannot_hold_or_that_does_not_match_its_bytes_is_an_error_not_a_panic() {
+    let Some(gpu) = gpu() else { return };
+    let limit = gpu.device().limits().max_texture_dimension_2d as usize;
+    let scene = |textures: Vec<Texture>, texture: Option<usize>| PreparedScene {
+        draws: vec![rect(0.0, 0.0, 10.0, 10.0, [1.0; 4], Blend::Alpha, texture)],
+        textures,
+    };
+    let wide = Texture {
+        width: limit + 1,
+        height: 1,
+        rgba: vec![255; 4 * (limit + 1)],
+    };
+    assert!(gpu.render_image(&scene(vec![wide], Some(0)), 1).is_err());
+    let short = Texture {
+        width: 4,
+        height: 4,
+        rgba: vec![255; 10],
+    };
+    assert!(gpu.render_image(&scene(vec![short], Some(0)), 1).is_err());
+    let empty = Texture {
+        width: 0,
+        height: 4,
+        rgba: vec![],
+    };
+    assert!(gpu.render_image(&scene(vec![empty], Some(0)), 1).is_err());
+    assert!(
+        gpu.render_image(&scene(vec![], Some(3)), 1).is_err(),
+        "a draw naming a texture that is not there"
+    );
+}
