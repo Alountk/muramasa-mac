@@ -285,10 +285,8 @@ fn emulate(
         }
         // Drawing a picture takes the emulator's time. When the game is behind the wall clock, draw only if the
         // window has not had a new picture for a quarter of a second.
-        if paced && pacer.behind() && last_picture.elapsed() < Duration::from_millis(250) {
-            skipped += 1;
-            return;
-        }
+        let lagging =
+            paced && pacer.behind() && last_picture.elapsed() < Duration::from_millis(250);
         let draws = system.kernel.draws();
         let Some(scene) = draws
             .scene_for_sync(system.kernel.gxm().last_presented)
@@ -296,6 +294,10 @@ fn emulate(
         else {
             return;
         };
+        if lagging {
+            skipped += 1;
+            return;
+        }
         last_picture = Instant::now();
         let drawing = Instant::now();
         let picture = render::render_scene(scene, &system.memory);
