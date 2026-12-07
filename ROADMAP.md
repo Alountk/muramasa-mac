@@ -224,9 +224,10 @@ bench tests use (mean error of a few units of 255 over covered pixels).
   Speed: the interpreter runs about 96 million instructions a second on this machine (31 million at the start).
   The game does not need the console's 200 million: the scheduler jumps its clock forward whenever every thread
   waits, and 3e9 executed steps were 138.7 s of game time, about 22 million steps per game second. The player holds
-  the game's clock to the wall clock; without drawing it keeps 1:1, and the software renderer on the emulator thread
-  is what slows it down (about 0.75 of real time in the credits). A render thread or a faster rasteriser comes
-  before any dynamic recompiler.
+  the game's clock to the wall clock, and the software renderer draws in bands on up to eight threads (the credits
+  scene went from 161 ms to 36 ms a picture); with a picture of every frame the game keeps 1.0 of real time in the
+  credits (4.95 s of game time per 5 s of wall time). Heavier scenes (fights, many large alpha layers) are not
+  measured yet; a faster rasteriser inner loop comes before any dynamic recompiler.
   Seen on screen with scripted input (frames outside the repository): the logos and credits, the "Do you wish to
   begin the tutorial?" prompt with its text, Momohime in the forest under the "Muramasa Rebirth Control Tutorial"
   banner with the HUD, the opening illustrations and the "Countless Demon Blades..." prologue. Scripted input by
