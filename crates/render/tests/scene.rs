@@ -332,6 +332,38 @@ fn uniforms_that_stop_inside_the_coordinate_scale_do_not_sample() {
 }
 
 #[test]
+fn every_row_is_drawn_where_it_belongs_whichever_thread_draws_it() {
+    // The picture is drawn in bands of rows on several threads; a gradient down the whole screen shows a band
+    // that starts at the wrong row, repeats one or leaves a gap, whatever the number of threads.
+    let m = memory();
+    let (top, bottom) = ([0, 0, 0, 255], [255, 0, 0, 255]);
+    let q = vertices(&[
+        ([-1.0, 1.0], top, [0.0, 0.0]),
+        ([-1.0, -1.0], bottom, [0.0, 1.0]),
+        ([1.0, -1.0], bottom, [1.0, 1.0]),
+        ([1.0, 1.0], top, [1.0, 0.0]),
+    ]);
+    let d = draw(FAN, &[0, 1, 2, 3], q, uniforms([0.0, 0.0], [1.0; 4]), None);
+    let p = render_scene(&[d], &m);
+    let mut previous = 0u8;
+    for y in 0..p.height {
+        let expected = 255.0 * (y as f32 + 0.5) / p.height as f32;
+        for x in [0, p.width / 2, p.width - 1] {
+            let red = p.pixel(x, y)[0];
+            assert!(
+                (f32::from(red) - expected).abs() <= 1.5,
+                "row {y} column {x}: {red} for {expected}"
+            );
+        }
+        assert!(
+            p.pixel(10, y)[0] >= previous,
+            "row {y} is darker than the one above"
+        );
+        previous = p.pixel(10, y)[0];
+    }
+}
+
+#[test]
 fn a_draw_with_an_unreadable_texture_or_missing_vertices_is_skipped_without_panicking() {
     let m = memory();
     let words = [1 << 31, (7 << 24) | (2 << 16) | 2, 0x1000_0000, 0];
