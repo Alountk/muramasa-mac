@@ -245,10 +245,11 @@ fn write_picture(system: &System, frames: Option<usize>) {
         None => scene,
     };
     // MURAMASA_RENDER_BENCH=n renders the scene n more times and prints the time of one picture.
+    // Only for the final scene: a periodic picture is of an intermediate one and would repeat the benchmark.
     if let Some(n) = std::env::var("MURAMASA_RENDER_BENCH")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
-        .filter(|n| *n > 0)
+        .filter(|n| *n > 0 && frames.is_none())
     {
         let started = std::time::Instant::now();
         for _ in 0..n {
