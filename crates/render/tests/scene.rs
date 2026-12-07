@@ -364,6 +364,45 @@ fn every_row_is_drawn_where_it_belongs_whichever_thread_draws_it() {
 }
 
 #[test]
+fn a_transparent_pixel_with_a_nan_colour_channel_still_goes_through_the_blend() {
+    // The shortcut for alpha 0 must not skip a NaN colour: `NaN * 0` is NaN, which the blend writes as 0.
+    let m = memory();
+    let mut layout = layout();
+    // Colour as four F32 components (register 4) instead of U8N: stride 8 + 16 + 8.
+    layout.attributes[1].format = 9;
+    layout.streams[0].stride = 32;
+    layout.attributes[2].offset = 24;
+    let mut data = Vec::new();
+    for ([x, y], uv) in [
+        ([-1.0f32, 1.0], [0.0f32, 0.0]),
+        ([-1.0, -1.0], [0.0, 1.0]),
+        ([1.0, -1.0], [1.0, 1.0]),
+        ([1.0, 1.0], [1.0, 0.0]),
+    ] {
+        for v in [x, y, f32::NAN, 0.0, 0.0, 0.0, uv[0], uv[1]] {
+            data.extend(v.to_le_bytes());
+        }
+    }
+    let mut d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        data,
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    d.vertex_layout = layout;
+    let white = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad(WHITE),
+        uniforms([0.0, 0.0], [1.0; 4]),
+        None,
+    );
+    let p = render_scene(&[white, d], &m);
+    assert_eq!(p.pixel(480, 272), [0, 255, 255, 255]);
+}
+
+#[test]
 fn a_draw_with_an_unreadable_texture_or_missing_vertices_is_skipped_without_panicking() {
     let m = memory();
     let words = [1 << 31, (7 << 24) | (2 << 16) | 2, 0x1000_0000, 0];

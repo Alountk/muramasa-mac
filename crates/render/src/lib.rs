@@ -20,6 +20,7 @@ pub use texture::{decode as decode_texture, morton, Texture};
 use kernel::DrawCall;
 use loader::Memory;
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// The console's screen.
 pub const WIDTH: usize = 960;
@@ -294,9 +295,22 @@ fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
                 *o *= t;
             }
             let alpha = rgba[3].clamp(0.0, 1.0);
+            // A transparent pixel leaves the target as it is under every blend (`src * 0 + d * 1`, `d + 0`,
+            // `d - 0` are exact), and an opaque one replaces it under alpha blending (`src * 1 + d * 0`): both
+            // give the bytes the general formula gives, without its arithmetic. A NaN colour channel is the
+            // exception for the transparent case (`NaN * 0` is NaN, which the formula turns into 0), so it takes
+            // the general path.
+            if alpha == 0.0 && !rgba[..3].iter().any(|c| c.is_nan()) {
+                continue;
+            }
             let i = ((y - band.y0) * band.width + x) * 4;
+            let opaque_replace = alpha == 1.0 && material.blend == Blend::Alpha;
             for (dst, src) in band.rgba[i..i + 3].iter_mut().zip(rgba) {
                 let src = src.clamp(0.0, 1.0) * 255.0;
+                if opaque_replace {
+                    *dst = src.clamp(0.0, 255.0).round() as u8;
+                    continue;
+                }
                 let d = *dst as f32;
                 let out = match material.blend {
                     Blend::Alpha => src * alpha + d * (1.0 - alpha),
@@ -409,12 +423,22 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
             .map_or(1, |n| n.get())
             .min(8)
     };
-    let rows = height.div_ceil(threads).max(1);
+    // Several bands for each thread, handed out as threads become free: the cost of a band depends on how much is
+    // drawn over its rows, and equal bands would leave most threads waiting for the busiest one.
+    let rows = height.div_ceil(threads * 4).max(1);
+    let bands = Mutex::new(
+        picture
+            .rgba
+            .chunks_mut(rows * width * 4)
+            .enumerate()
+            .map(|(n, chunk)| (n * rows, chunk)),
+    );
     std::thread::scope(|scope| {
-        for (n, chunk) in picture.rgba.chunks_mut(rows * width * 4).enumerate() {
-            let (prepared, materials) = (&prepared, &materials);
-            scope.spawn(move || {
-                let y0 = n * rows;
+        for _ in 0..threads {
+            let (prepared, materials, bands) = (&prepared, &materials, &bands);
+            scope.spawn(move || loop {
+                let next = bands.lock().expect("band queue").next();
+                let Some((y0, chunk)) = next else { break };
                 let mut band = Band {
                     y0,
                     y1: y0 + chunk.len() / (width * 4),
