@@ -141,8 +141,9 @@ impl Graphics {
         self.surface.configure(self.gpu.device(), &self.config);
     }
 
-    /// Draws and presents `scene`. False when the surface could not give a frame this time and the picture should
-    /// be tried again.
+    /// Draws and presents `scene`. True when the picture should be tried again at once: the surface was out of date
+    /// and has just been configured again. A window that cannot be drawn in (hidden, minimised) is not retried in a
+    /// loop; it is drawn when it shows again (`WindowEvent::Occluded`) or the next scene comes.
     fn draw(&mut self, scene: &PreparedScene) -> bool {
         use wgpu::CurrentSurfaceTexture as Current;
         let frame = match self.surface.get_current_texture() {
@@ -150,9 +151,9 @@ impl Graphics {
             Current::Outdated | Current::Lost => {
                 let size = self.window.inner_size();
                 self.resize(size.width, size.height);
-                return false;
+                return true;
             }
-            // Not now (occluded, timed out): try again.
+            // Not now (occluded, timed out).
             _ => return false,
         };
         let view = frame
@@ -166,7 +167,7 @@ impl Graphics {
         }
         self.save_shot(&frame.texture);
         self.gpu.queue().present(frame);
-        true
+        false
     }
 
     /// Whether a requested picture of the window is waiting only for its time to come.
@@ -268,6 +269,8 @@ impl ApplicationHandler for App {
                 }
                 self.redraw = true;
             }
+            // Shown again after being hidden or minimised: the picture that could not be drawn meanwhile.
+            WindowEvent::Occluded(false) => self.redraw = true,
             WindowEvent::Focused(false) => {
                 self.held.clear();
                 self.config.live.store(0, Ordering::Relaxed);
@@ -287,9 +290,8 @@ impl ApplicationHandler for App {
                 self.config.live.store(self.held.bits(), Ordering::Relaxed);
             }
             WindowEvent::RedrawRequested => {
-                // A frame the surface could not give is tried again at the next wake-up.
                 self.redraw = match (&mut self.graphics, &self.scene) {
-                    (Some(g), Some(scene)) => !g.draw(scene),
+                    (Some(g), Some(scene)) => g.draw(scene),
                     _ => false,
                 };
             }
