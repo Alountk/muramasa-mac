@@ -1,7 +1,11 @@
 //! Runs the game in a window. The emulator runs on a worker thread and, for every few presented frames, prepares the
 //! scene (`render::prepare_scene`) and leaves it in a mailbox; the window (`window.rs`) draws the newest one on the
 //! GPU at its own size, so drawing never waits for the emulator nor the emulator for drawing. Usage:
-//! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content.
+//! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content and
+//! `MURAMASA_ADDCONT` the decrypted add-on content the game opens as `addcont0:` (a directory holding
+//! `OBOROMURAMASAPK1` to `OBOROMURAMASAPK4`): with it the game offers its add-on selector after the logos, as the
+//! reference runtime does; without it the game goes straight to the story. `MURAMASA_TRACE_IO=1` prints every
+//! `sceIoOpen` and `sceIoGetstat` (path and result) to stderr.
 //!
 //! `MURAMASA_PLAYER_SCALE=N` (default 2) opens the window at N times 960 x 544 logical pixels: 2 is about 1080p, 4
 //! about 4K; the picture is drawn at the window's real pixels and keeps its proportions when the window is resized.
@@ -268,6 +272,8 @@ fn emulate(
     run_at_full_speed();
     let mut system = System::new();
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
+    // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
+    system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
     system.kernel.live_buttons = Some(live);
     system.kernel.set_keep_scenes_by_sync(true);
     // A scripted controller (`MURAMASA_PAD`, as in the `run` example) held in virtual time, to repeat a session.
@@ -290,6 +296,11 @@ fn emulate(
             quit.store(true, Ordering::Relaxed);
             return;
         }
+    }
+    // MURAMASA_ADDCONT names the directory of the game's add-on content, which the game opens as `addcont0:`.
+    // It is one directory, taken as it is: a path with a colon in it is not a list of roots.
+    if let Some(dir) = std::env::var_os("MURAMASA_ADDCONT") {
+        system.kernel.mount("addcont0", vec![PathBuf::from(dir)]);
     }
     if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
         system

@@ -28,6 +28,7 @@ use sce::Module;
 use sched::{State, Thread, Wait, MAIN_PRIORITY};
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
+use std::io::Write;
 use sync::{EventFlag, LwCond, MutexKind, MutexState};
 
 pub use audio::*;
@@ -776,7 +777,8 @@ impl System {
             return;
         };
         if now != self.watch_last {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "watch {at:#x}: {:02x?} -> {now:02x?} by {what} at {pc:#x} (r0-r3 {:#x} {:#x} {:#x} {:#x}, lr {:#x})",
                 self.watch_last, cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3], cpu.r[14]
             );
