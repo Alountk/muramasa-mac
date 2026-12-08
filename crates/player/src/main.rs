@@ -664,6 +664,10 @@ fn emulate(
             break;
         }
     }
+    // A failed emulator closes the window at once; waiting for the render thread must not delay that.
+    if failed {
+        quit.store(true, Ordering::Relaxed);
+    }
     // Let the render thread finish what it was handed (pictures, dumps) before the session is over.
     drop(jobs);
     if let Some(handle) = render_handle {
