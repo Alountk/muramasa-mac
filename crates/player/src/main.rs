@@ -114,6 +114,62 @@ fn run_at_full_speed() {
 #[cfg(not(target_os = "macos"))]
 fn run_at_full_speed() {}
 
+/// Prints every draw of a scene: its programs, the texture it asked for and what became of it, and the vertices.
+fn describe_scene(number: u64, scene: &[kernel::DrawCall], prepared: &render::PreparedScene) {
+    eprintln!("-- scene {number}: {} draws", scene.len());
+    // `MURAMASA_PLAYER_SCENEINFO_VP=0x8142580c` keeps only the draws of that vertex program.
+    let only = std::env::var("MURAMASA_PLAYER_SCENEINFO_VP")
+        .ok()
+        .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
+    for (i, (draw, done)) in scene.iter().zip(&prepared.draws).enumerate() {
+        if only.is_some_and(|vp| vp != draw.vertex_program_header) {
+            continue;
+        }
+        let words = draw.state.fragment_textures[0];
+        let texture = done.texture.map(|t| {
+            let t = &prepared.textures[t];
+            format!("{}x{}", t.width, t.height)
+        });
+        let valid: Vec<_> = done.vertices.iter().flatten().collect();
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for v in &valid {
+            lo = [lo[0].min(v.x), lo[1].min(v.y)];
+            hi = [hi[0].max(v.x), hi[1].max(v.y)];
+        }
+        eprintln!(
+            "   {i}: vp {:#x} fp {:#x} prim {} idx {} valid {} box {:?}-{:?} tex {:08x?} -> {:?} tint {:?} blend {:?}",
+            draw.vertex_program_header,
+            draw.fragment_program_header,
+            draw.primitive,
+            draw.indices.len(),
+            valid.len(),
+            lo,
+            hi,
+            words,
+            texture,
+            done.tint,
+            done.blend
+        );
+        // The raw inputs of the vertex stage, for a draw that lands somewhere unexpected.
+        if std::env::var_os("MURAMASA_PLAYER_SCENEINFO_RAW").is_some() {
+            let floats = |b: &[u8]| -> Vec<f32> {
+                b.chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect()
+            };
+            eprintln!("      layout {:?}", draw.vertex_layout);
+            eprintln!("      uniforms {:?}", floats(&draw.vertex_uniforms));
+            for (n, st) in draw.stream_data.iter().enumerate() {
+                eprintln!(
+                    "      stream {n}: {} bytes, first floats {:?}",
+                    st.len(),
+                    floats(&st[..st.len().min(64)])
+                );
+            }
+        }
+    }
+}
+
 /// Sleeps until the wall clock catches up with the game's clock (in chunks of at most a tenth of a second, so a game
 /// that jumped far ahead does not run on with the rest of it), stopping early when the window closes.
 fn pace(
@@ -254,6 +310,10 @@ fn emulate(
     let (mut handed, mut prepare_us, mut slept_us, mut asked_us) = (0u64, 0u64, 0u64, 0u64);
     // Wall time of the last scene handed over, the longest gap between two and how many were over 50 ms (stats).
     let (mut last_hand, mut max_gap_us, mut long_gaps) = (0u64, 0u64, 0u64);
+    // `MURAMASA_PLAYER_SCENEINFO=5,40` prints what the 5th and the 40th scenes handed to the window are made of.
+    let scene_info: Vec<u64> = std::env::var("MURAMASA_PLAYER_SCENEINFO")
+        .map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+        .unwrap_or_default();
     let mut capture = |system: &System| {
         tick = tick.wrapping_add(1);
         if tick.is_multiple_of(2048) {
@@ -314,6 +374,9 @@ fn emulate(
             );
         }
         handed += 1;
+        if scene_info.contains(&handed) {
+            describe_scene(handed, scene, &prepared);
+        }
         // For the dump, the CPU renderer draws the scene before it is handed over.
         let picture = dump.as_ref().map(|_| render::rasterise_scene(&prepared));
         *mailbox.lock().expect("scene mailbox") = Some(prepared);
