@@ -647,3 +647,85 @@ fn positions_in_pixels_still_go_through_the_pixel_projection() {
     assert_eq!(p.pixel(480, 272), [255, 0, 0, 255]);
     assert_eq!(p.pixel(20, 20), [0, 0, 0, 255]);
 }
+
+mod offscreen {
+    use super::*;
+    use kernel::TargetScene;
+    use std::collections::HashMap;
+
+    const BUFFER: u32 = 0xa000_0000;
+
+    /// The descriptor of a 1024 x 1024 linear four-byte texture at `BUFFER`, as the game binds a colour buffer.
+    fn buffer_texture() -> [u32; 4] {
+        [0, (3 << 29) | (0x0c << 24) | (1023 << 12) | 1023, BUFFER, 0]
+    }
+
+    /// A draw whose every vertex samples texel (480, 272) of a 1024 x 1024 texture.
+    fn sampling_centre(words: [u32; 4]) -> DrawCall {
+        let q = vertices(&[
+            ([-1.0, 1.0], WHITE, [480.0, 272.0]),
+            ([-1.0, -1.0], WHITE, [480.0, 272.0]),
+            ([1.0, -1.0], WHITE, [480.0, 272.0]),
+            ([1.0, 1.0], WHITE, [480.0, 272.0]),
+        ]);
+        draw(
+            FAN,
+            &[0, 1, 2, 3],
+            q,
+            uniforms([1.0 / 1024.0; 2], [1.0; 4]),
+            Some(words),
+        )
+    }
+
+    fn green_screen() -> TargetScene {
+        TargetScene {
+            width: 960,
+            height: 544,
+            stride: 1024,
+            draws: vec![draw(
+                FAN,
+                &[0, 1, 2, 3],
+                full_quad([0, 255, 0, 255]),
+                uniforms([0.0, 0.0], [1.0; 4]),
+                None,
+            )],
+        }
+    }
+
+    #[test]
+    fn a_texture_that_is_a_colour_buffer_shows_the_scene_that_drew_into_it() {
+        let targets = HashMap::from([(BUFFER, green_screen())]);
+        let d = sampling_centre(buffer_texture());
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s| {
+            rasterise_scene(s)
+        });
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn without_a_scene_for_the_buffer_the_texture_is_read_from_memory_as_before() {
+        let d = sampling_centre(buffer_texture());
+        let scene = prepare_scene_with(&[d], &memory(), &|_| None, &|s| rasterise_scene(s));
+        // The buffer's memory is not mapped: the draw does not sample and keeps its white vertex colour.
+        assert_eq!(
+            rasterise_scene(&scene).pixel(480, 272),
+            [255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn a_scene_that_samples_its_own_buffer_does_not_recurse_forever() {
+        let own = TargetScene {
+            width: 960,
+            height: 544,
+            stride: 1024,
+            draws: vec![sampling_centre(buffer_texture())],
+        };
+        let targets = HashMap::from([(BUFFER, own)]);
+        let d = sampling_centre(buffer_texture());
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s| {
+            rasterise_scene(s)
+        });
+        assert_eq!(scene.draws.len(), 1);
+    }
+}

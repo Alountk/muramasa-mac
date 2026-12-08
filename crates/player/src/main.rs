@@ -360,7 +360,12 @@ fn emulate(
         // Only the preparing (vertices shaded, textures decoded while the game's memory still holds them) is done
         // here; the window draws.
         let preparing = Instant::now();
-        let prepared = render::prepare_scene(scene, &system.memory);
+        let prepared = render::prepare_scene_with(
+            scene,
+            &system.memory,
+            &|buffer| draws.target_scene(buffer),
+            &render::rasterise_offscreen,
+        );
         prepare_us += preparing.elapsed().as_micros() as u64;
         // Hand the picture over at its own moment of game time, not in a burst with the frames around it.
         if paced {

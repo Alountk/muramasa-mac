@@ -140,6 +140,25 @@ fn read_indices(memory: &Memory, format: u32, data: u32, count: u32) -> Vec<u32>
         .collect()
 }
 
+/// A scene that drew into a colour buffer, kept under the buffer's data address: the latest one per buffer.
+#[derive(Debug, Clone)]
+pub struct TargetScene {
+    pub width: u32,
+    pub height: u32,
+    /// Row stride in pixels.
+    pub stride: u32,
+    pub draws: Vec<DrawCall>,
+}
+
+/// The colour buffer a scene drew into, as its colour surface describes it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ColourTarget {
+    pub data: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct Draws {
     contexts: HashMap<u32, ContextState>,
@@ -153,6 +172,7 @@ pub struct Draws {
     /// display-queue entry shows is still there after a later scene (an offscreen pass) has ended.
     pub keep_by_sync: bool,
     by_sync: HashMap<u32, Vec<DrawCall>>,
+    by_target: HashMap<u32, TargetScene>,
     /// Every draw since the library started.
     pub total: u64,
     /// Bytes of stream data the scene being recorded keeps.
@@ -167,6 +187,12 @@ impl Draws {
     /// The draws of the latest ended scene whose fragment sync object is `sync` (only with `keep_by_sync`).
     pub fn scene_for_sync(&self, sync: u32) -> Option<&[DrawCall]> {
         self.by_sync.get(&sync).map(Vec::as_slice)
+    }
+
+    /// The latest ended scene that drew into the colour buffer at `data` (only with `keep_by_sync`): what a later
+    /// draw sampling that buffer as a texture needs to have drawn first.
+    pub fn target_scene(&self, data: u32) -> Option<&TargetScene> {
+        self.by_target.get(&data)
     }
 }
 
@@ -188,12 +214,26 @@ impl Kernel {
     }
 
     /// The scene ended: its draws are the last scene's, and with `keep_by_sync` the latest one for `sync`.
-    pub(crate) fn draw_end_scene(&mut self, sync: Option<u32>) {
+    pub(crate) fn draw_end_scene(&mut self, sync: Option<u32>, target: Option<ColourTarget>) {
         self.draws.last_scene = std::mem::take(&mut self.draws.current);
-        if let (true, Some(sync)) = (self.draws.keep_by_sync, sync) {
+        if !self.draws.keep_by_sync {
+            return;
+        }
+        if let Some(sync) = sync {
             self.draws
                 .by_sync
                 .insert(sync, self.draws.last_scene.clone());
+        }
+        if let Some(t) = target {
+            self.draws.by_target.insert(
+                t.data,
+                TargetScene {
+                    width: t.width,
+                    height: t.height,
+                    stride: t.stride,
+                    draws: self.draws.last_scene.clone(),
+                },
+            );
         }
     }
 

@@ -836,3 +836,72 @@ fn scenes_are_not_kept_by_sync_unless_asked() {
     assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
     assert!(r.kernel.draws().scene_for_sync(0).is_none());
 }
+
+#[test]
+fn a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked() {
+    const BUFFER_A: u32 = 0xa000_0000;
+    const BUFFER_B: u32 = 0xa100_0000;
+    let mut r = Rig::new();
+    r.kernel.set_keep_scenes_by_sync(true);
+    let c = r.context;
+    r.call(SCE_GXM_SET_VERTEX_PROGRAM, [c, 0x6020_0040, 0, 0], &[], &[]);
+    r.call(
+        SCE_GXM_SET_FRAGMENT_PROGRAM,
+        [c, 0x6020_0080, 0, 0],
+        &[],
+        &[],
+    );
+    r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 0, 0x8300_0000, 0], &[], &[]);
+    let (target, surface) = (r.target, STACK + 0x600);
+    // `sceGxmColorSurfaceInit(surface, format, type, scale, outputRegisterSize, width, height, stride, data)`.
+    let init = |r: &mut Rig, (w, h, stride): (u32, u32, u32), data: u32| {
+        r.call(
+            SCE_GXM_COLOR_SURFACE_INIT,
+            [surface, 0, 0, 0],
+            &[0, w, h, stride, data],
+            &[],
+        );
+    };
+    let scene = |r: &mut Rig, draws: &[u32]| {
+        let stack = [0, 0, surface, STACK + 0x700];
+        assert_eq!(
+            r.call(SCE_GXM_BEGIN_SCENE, [c, 0, target, 0], &stack, &[]),
+            0
+        );
+        for &count in draws {
+            assert_eq!(r.draw(count), 0);
+        }
+        assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
+    };
+    assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
+    init(&mut r, (960, 544, 1024), BUFFER_A);
+    scene(&mut r, &[3, 6]);
+    init(&mut r, (256, 128, 256), BUFFER_B);
+    scene(&mut r, &[3]);
+    let draws = r.kernel.draws();
+    let a = draws.target_scene(BUFFER_A).expect("buffer A kept");
+    assert_eq!((a.width, a.height, a.stride), (960, 544, 1024));
+    assert_eq!(a.draws.len(), 2);
+    let b = draws.target_scene(BUFFER_B).expect("buffer B kept");
+    assert_eq!((b.width, b.height, b.stride), (256, 128, 256));
+    assert_eq!(b.draws.len(), 1);
+    assert!(draws.target_scene(0xa200_0000).is_none());
+    // A later scene into the same buffer replaces the earlier one.
+    init(&mut r, (960, 544, 1024), BUFFER_A);
+    scene(&mut r, &[3, 3, 3]);
+    assert_eq!(
+        r.kernel
+            .draws()
+            .target_scene(BUFFER_A)
+            .map(|t| t.draws.len()),
+        Some(3)
+    );
+}
+
+#[test]
+fn scenes_are_not_kept_by_colour_buffer_unless_asked() {
+    let mut r = Rig::new();
+    let c = r.context;
+    assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
+    assert!(r.kernel.draws().target_scene(0).is_none());
+}

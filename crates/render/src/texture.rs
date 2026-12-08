@@ -147,7 +147,22 @@ fn decode_block(format: u32, block: &[u8]) -> [[u8; 4]; 16] {
 }
 
 /// Most texels one texture may have: 4096 x 4096.
-const MAX_TEXELS: usize = 1 << 24;
+pub(crate) const MAX_TEXELS: usize = 1 << 24;
+
+/// The width and height in texels the control words describe, for a type this module knows.
+pub fn dimensions(words: [u32; 4]) -> Option<(usize, usize)> {
+    match words[1] >> 29 {
+        TYPE_SWIZZLED => Some((
+            1usize << ((words[1] >> 16) & 0xf),
+            1usize << (words[1] & 0xf),
+        )),
+        TYPE_LINEAR => Some((
+            (((words[1] >> 12) & 0xfff) + 1) as usize,
+            ((words[1] & 0xfff) + 1) as usize,
+        )),
+        _ => None,
+    }
+}
 
 /// Decodes the base level of the texture the four control words describe, reading its data from `memory`.
 /// `None` for a type, format or size that is not supported yet, or data that is not readable.
@@ -156,17 +171,7 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     let base = (words[1] >> 24) & 0x1f;
     let extended = words[0] >> 31 == 1;
     let swizzle = (words[3] >> 28) & 7;
-    let (width, height) = match kind {
-        TYPE_SWIZZLED => (
-            1usize << ((words[1] >> 16) & 0xf),
-            1usize << (words[1] & 0xf),
-        ),
-        TYPE_LINEAR => (
-            (((words[1] >> 12) & 0xfff) + 1) as usize,
-            ((words[1] & 0xfff) + 1) as usize,
-        ),
-        _ => return None,
-    };
+    let (width, height) = dimensions(words)?;
     if width.checked_mul(height)? > MAX_TEXELS {
         return None;
     }

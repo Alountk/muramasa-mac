@@ -17,7 +17,7 @@ pub use png::{adler32, crc32};
 pub use png::encode as encode_png;
 pub use texture::{decode as decode_texture, morton, Texture};
 
-use kernel::DrawCall;
+use kernel::{DrawCall, TargetScene};
 use loader::Memory;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -62,6 +62,15 @@ impl Picture {
             width: WIDTH,
             height: HEIGHT,
             rgba,
+        }
+    }
+
+    /// A fully transparent black picture: what an offscreen target holds before anything is drawn into it.
+    pub fn transparent() -> Picture {
+        Picture {
+            width: WIDTH,
+            height: HEIGHT,
+            rgba: vec![0u8; WIDTH * HEIGHT * 4],
         }
     }
 
@@ -370,6 +379,16 @@ fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
                 };
                 *dst = out.clamp(0.0, 255.0).round() as u8;
             }
+            // The alpha channel is what a later draw sampling this picture as a texture blends with. Over the
+            // opaque black of a screen it stays 255 whatever is drawn; over a transparent offscreen target it
+            // accumulates the coverage.
+            let (da, sa) = (band.rgba[i + 3] as f32, alpha * 255.0);
+            let out = match material.blend {
+                Blend::Alpha => sa + da * (1.0 - alpha),
+                Blend::Add => da + sa,
+                Blend::Subtract => da,
+            };
+            band.rgba[i + 3] = out.clamp(0.0, 255.0).round() as u8;
         }
     }
 }
@@ -397,6 +416,33 @@ pub struct PreparedScene {
 /// Prepares `draws`: vertices shaded, textures decoded, blends looked up. Textures are read from `memory` now, so
 /// this should be called while the game's memory still holds what the scene drew with.
 pub fn prepare_scene(draws: &[DrawCall], memory: &Memory) -> PreparedScene {
+    prepare_scene_with(draws, memory, &|_| None, &rasterise_offscreen)
+}
+
+/// The scenes that feed a colour buffer a draw samples as a texture, deepest first: how many levels are followed.
+const MAX_OFFSCREEN_DEPTH: usize = 4;
+
+/// Like [`prepare_scene`], for a scene whose draws may sample a colour buffer that another scene drew into (the game
+/// composes its menus, titles and logos that way): `targets` finds the latest scene that drew into the buffer at an
+/// address and `paint` draws a prepared scene into a transparent target. The texture a draw names at such an
+/// address is that picture, in place of whatever the memory holds. A scene is never fed by itself, and the chain
+/// is cut after [`MAX_OFFSCREEN_DEPTH`] levels.
+pub fn prepare_scene_with<'t>(
+    draws: &[DrawCall],
+    memory: &Memory,
+    targets: &dyn Fn(u32) -> Option<&'t TargetScene>,
+    paint: &dyn Fn(&PreparedScene) -> Picture,
+) -> PreparedScene {
+    prepare_in(draws, memory, targets, paint, &mut Vec::new())
+}
+
+fn prepare_in<'t>(
+    draws: &[DrawCall],
+    memory: &Memory,
+    targets: &dyn Fn(u32) -> Option<&'t TargetScene>,
+    paint: &dyn Fn(&PreparedScene) -> Picture,
+    feeding: &mut Vec<u32>,
+) -> PreparedScene {
     let mut scene = PreparedScene::default();
     let mut decoded: HashMap<[u32; 4], Option<usize>> = HashMap::new();
     let mut blends: HashMap<u32, Blend> = HashMap::new();
@@ -424,7 +470,8 @@ pub fn prepare_scene(draws: &[DrawCall], memory: &Memory) -> PreparedScene {
         };
         let texture = match words {
             Some(w) if samples => *decoded.entry(w).or_insert_with(|| {
-                texture::decode(w, memory).map(|t| {
+                let fed = offscreen_texture(w, memory, targets, paint, feeding);
+                fed.or_else(|| texture::decode(w, memory)).map(|t| {
                     scene.textures.push(t);
                     scene.textures.len() - 1
                 })
@@ -468,6 +515,45 @@ pub fn prepare_scene(draws: &[DrawCall], memory: &Memory) -> PreparedScene {
     scene
 }
 
+/// The texture a draw names when its data address is a colour buffer some scene drew into: that scene, prepared
+/// and painted, as the `width` x `height` texture the descriptor declares (what the scene did not cover is
+/// transparent). `None` when the address is no known buffer, the scene would feed itself, or the chain is too deep.
+fn offscreen_texture<'t>(
+    words: [u32; 4],
+    memory: &Memory,
+    targets: &dyn Fn(u32) -> Option<&'t TargetScene>,
+    paint: &dyn Fn(&PreparedScene) -> Picture,
+    feeding: &mut Vec<u32>,
+) -> Option<Texture> {
+    let at = words[2] & !3;
+    if feeding.contains(&at) || feeding.len() >= MAX_OFFSCREEN_DEPTH {
+        return None;
+    }
+    let source = targets(at)?;
+    let (width, height) = texture::dimensions(words)?;
+    if width.checked_mul(height)? > texture::MAX_TEXELS {
+        return None;
+    }
+    feeding.push(at);
+    let prepared = prepare_in(&source.draws, memory, targets, paint, feeding);
+    feeding.pop();
+    let picture = paint(&prepared);
+    let mut rgba = vec![0u8; width * height * 4];
+    let (w, h) = (
+        width.min(picture.width).min(source.width as usize),
+        height.min(picture.height).min(source.height as usize),
+    );
+    for y in 0..h {
+        let (from, to) = (y * picture.width * 4, y * width * 4);
+        rgba[to..to + w * 4].copy_from_slice(&picture.rgba[from..from + w * 4]);
+    }
+    Some(Texture {
+        width,
+        height,
+        rgba,
+    })
+}
+
 /// Renders `draws` in order over a black screen (see `prepare_scene` for when the memory is read).
 pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
     rasterise_scene(&prepare_scene(draws, memory))
@@ -476,7 +562,16 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
 /// Draws a prepared scene over a black screen with the CPU rasteriser: one band of rows per thread, which gives the
 /// same picture as one thread would.
 pub fn rasterise_scene(scene: &PreparedScene) -> Picture {
-    let mut picture = Picture::black();
+    rasterise_onto(scene, Picture::black())
+}
+
+/// Draws a prepared scene into an offscreen target, which starts out transparent.
+pub fn rasterise_offscreen(scene: &PreparedScene) -> Picture {
+    rasterise_onto(scene, Picture::transparent())
+}
+
+/// Draws a prepared scene over `picture` with the CPU rasteriser.
+pub fn rasterise_onto(scene: &PreparedScene, mut picture: Picture) -> Picture {
     let prepared = &scene.draws;
     let materials: Vec<Material> = prepared
         .iter()
