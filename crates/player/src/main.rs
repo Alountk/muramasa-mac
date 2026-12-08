@@ -117,6 +117,16 @@ fn run_at_full_speed() {}
 /// Prints every draw of a scene: its programs, the texture it asked for and what became of it, and the vertices.
 fn describe_scene(number: u64, scene: &[kernel::DrawCall], prepared: &render::PreparedScene) {
     eprintln!("-- scene {number}: {} draws", scene.len());
+    // `MURAMASA_PLAYER_SCENEINFO_TEX=dir` writes every texture the scene's draws sampled, as `<scene>_<n>.png`.
+    if let Some(dir) = std::env::var_os("MURAMASA_PLAYER_SCENEINFO_TEX") {
+        for (n, t) in prepared.textures.iter().enumerate() {
+            let file = std::path::Path::new(&dir).join(format!("{number}_{n}.png"));
+            let png = render::encode_png(t.width as u32, t.height as u32, &t.rgba);
+            if let Err(e) = std::fs::write(&file, png) {
+                eprintln!("MURAMASA_PLAYER_SCENEINFO_TEX: {}: {e}", file.display());
+            }
+        }
+    }
     // `MURAMASA_PLAYER_SCENEINFO_VP=0x8142580c` keeps only the draws of that vertex program.
     let only = std::env::var("MURAMASA_PLAYER_SCENEINFO_VP")
         .ok()
