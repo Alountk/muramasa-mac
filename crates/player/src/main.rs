@@ -153,6 +153,10 @@ fn export_gpu_textures(
     prepared: &render::PreparedScene,
     resolved: &[(usize, wgpu::Texture)],
 ) {
+    // Nothing is read back when no directory is asked for.
+    if std::env::var_os("MURAMASA_PLAYER_SCENEINFO_TEX").is_none() {
+        return;
+    }
     let mut scene = render::PreparedScene {
         draws: Vec::new(),
         textures: prepared.textures.clone(),
@@ -384,15 +388,29 @@ fn render_thread(
                     }
                     news.extend(rx.try_iter());
                     for (opened, at) in news {
+                        // A scale is adopted only when every buffer could be carried over to it: the buffers
+                        // stay at one scale, the last one all of them reached.
+                        let mut adopt = true;
                         if gpu.is_some() && at != scale {
-                            for (buffer, _) in gbuffers.values_mut() {
-                                match opened.rescaled(buffer, at) {
-                                    Ok(bigger) => *buffer = bigger,
-                                    Err(e) => eprintln!("-- cannot enlarge a buffer: {e}"),
+                            let carried: Vec<_> = gbuffers
+                                .values()
+                                .map(|(buffer, _)| opened.rescaled(buffer, at))
+                                .collect();
+                            if let Some(Err(e)) = carried.iter().find(|r| r.is_err()) {
+                                eprintln!("-- cannot enlarge the buffers: {e}");
+                                adopt = false;
+                            } else {
+                                for ((buffer, _), bigger) in gbuffers.values_mut().zip(carried) {
+                                    if let Ok(bigger) = bigger {
+                                        *buffer = bigger;
+                                    }
                                 }
                             }
                         }
-                        (gpu, scale) = (Some(opened), at);
+                        gpu = Some(opened);
+                        if adopt {
+                            scale = at;
+                        }
                     }
                     if gpu.is_none() {
                         gpu_rx = None;

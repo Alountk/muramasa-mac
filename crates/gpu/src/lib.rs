@@ -499,6 +499,12 @@ impl Gpu {
         })
     }
 
+    /// The largest whole multiple of the game's 960 x 544 a colour buffer can be drawn at on this GPU.
+    pub fn max_scale(&self) -> u32 {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        (limit / WIDTH as u32).min(limit / HEIGHT as u32).max(1)
+    }
+
     /// A colour buffer of `width` x `height` game pixels kept on the GPU at `scale` times that size, transparent black
     /// and with a cleared stencil, to be drawn into with [`Gpu::draw_onto`]. A size over the GPU's limit is an error.
     pub fn new_buffer(&self, width: u32, height: u32, scale: u32) -> Result<GpuBuffer, String> {
@@ -783,7 +789,9 @@ impl Gpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: BUFFER_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let (bw, bh) = buffer.size();

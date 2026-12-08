@@ -316,7 +316,10 @@ impl ApplicationHandler for App {
             Ok(mut g) => {
                 // The buffers get at least the window's real pixels (at most 8 times the game's size).
                 let pixels = g.window.inner_size().width;
-                let buffers_at = pixels.div_ceil(WIDTH as u32).clamp(1, 8);
+                let buffers_at = pixels
+                    .div_ceil(WIDTH as u32)
+                    .clamp(1, 8)
+                    .min(g.gpu.max_scale());
                 g.buffers_at = buffers_at;
                 let _ = self.config.gpu.send((g.gpu.clone(), buffers_at));
                 g.window.request_redraw();
@@ -337,7 +340,11 @@ impl ApplicationHandler for App {
                 if let Some(g) = &mut self.graphics {
                     g.resize(size.width, size.height);
                     // A window that grew past the pixels the buffers are drawn at asks for bigger ones.
-                    let needed = size.width.div_ceil(WIDTH as u32).clamp(1, 8);
+                    let needed = size
+                        .width
+                        .div_ceil(WIDTH as u32)
+                        .clamp(1, 8)
+                        .min(g.gpu.max_scale());
                     if needed > g.buffers_at {
                         g.buffers_at = needed;
                         let _ = self.config.gpu.send((g.gpu.clone(), needed));

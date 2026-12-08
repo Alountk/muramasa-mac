@@ -782,3 +782,18 @@ fn a_buffer_rescaled_keeps_its_picture_and_its_alpha() {
         assert_close(from, to, 2, &format!("pixel {x},{y}"));
     }
 }
+
+#[test]
+fn the_largest_scale_fits_the_texture_limit_and_a_resolved_texture_can_be_read_back() {
+    let Some(gpu) = gpu() else { return };
+    let limit = gpu.device().limits().max_texture_dimension_2d;
+    let top = gpu.max_scale();
+    assert!(top >= 1 && top * WIDTH as u32 <= limit && top * HEIGHT as u32 <= limit);
+    assert!(gpu
+        .new_buffer(WIDTH as u32, HEIGHT as u32, top + limit)
+        .is_err());
+    let source = buffer(&gpu);
+    let texture = gpu.resolve(&source, 64, 64).unwrap();
+    let image = gpu.read_image(&texture, 64, 64).unwrap();
+    assert_eq!((image.width, image.height), (64, 64));
+}
