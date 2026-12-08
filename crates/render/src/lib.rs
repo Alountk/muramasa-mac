@@ -127,28 +127,56 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
 
 /// The attributes of the vertex a draw's index names, as the program's input registers hold them: position,
 /// colour and texture coordinates.
+/// The first two floats of an attribute for the vertex `index` names, if the streams hold them.
+fn attribute_value(draw: &DrawCall, a: &kernel::VertexAttribute, index: u32) -> Option<[f32; 2]> {
+    let stream = draw.stream_data.get(a.stream_index as usize)?;
+    let stride = draw
+        .vertex_layout
+        .streams
+        .get(a.stream_index as usize)?
+        .stride as usize;
+    let at = (index as usize)
+        .checked_mul(stride)?
+        .checked_add(a.offset as usize)?;
+    let value = read_attribute(a.format, a.component_count as usize, stream.get(at..)?)?;
+    Some([*value.first()?, *value.get(1)?])
+}
+
+/// Whether `a` holds the same values as `p` for every vertex the draw names (a copy of the position).
+fn copies(draw: &DrawCall, a: &kernel::VertexAttribute, p: &kernel::VertexAttribute) -> bool {
+    !draw.indices.is_empty()
+        && draw.indices.iter().all(|&i| {
+            let (x, y) = (attribute_value(draw, a, i), attribute_value(draw, p, i));
+            x.is_some() && x == y
+        })
+}
+
 /// The register of the texture coordinates. A program that carries copies of the position before them (the game's
-/// 9-attribute layout) has a copy at the usual register: the coordinates are then the last two-component attribute
-/// that does not sit where the position does.
+/// 9-attribute layout, whose second stream starts with the position again) has a copy at the usual register: the
+/// coordinates are then the last two-component attribute that is not a copy. Offsets cannot tell the copy apart (it
+/// may sit at the same offset in another stream, as coordinates may), so the values of every vertex decide (the
+/// first vertex alone would match coordinates that begin at the origin).
 fn uv_register(draw: &DrawCall) -> u16 {
     let attributes = &draw.vertex_layout.attributes;
     let at = |reg| attributes.iter().find(|a| a.reg_index == reg);
-    match (at(REG_POSITION), at(REG_UV)) {
-        (Some(p), Some(u)) if p.offset == u.offset => attributes
-            .iter()
-            .filter(|a| a.component_count == 2 && a.offset != p.offset && a.reg_index > REG_UV)
-            .map(|a| a.reg_index)
-            .max()
-            .unwrap_or(REG_UV),
-        _ => REG_UV,
+    let (Some(p), Some(u)) = (at(REG_POSITION), at(REG_UV)) else {
+        return REG_UV;
+    };
+    if !copies(draw, u, p) {
+        return REG_UV;
     }
+    attributes
+        .iter()
+        .filter(|a| a.component_count == 2 && a.reg_index > REG_UV && !copies(draw, a, p))
+        .map(|a| a.reg_index)
+        .max()
+        .unwrap_or(REG_UV)
 }
 
-fn read_vertex(draw: &DrawCall, index: u32) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
+fn read_vertex(draw: &DrawCall, index: u32, uv_reg: u16) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
     let mut position = None;
     let mut colour = [1.0f32; 4];
     let mut uv = [0.0f32; 2];
-    let uv_reg = uv_register(draw);
     for a in &draw.vertex_layout.attributes {
         let stream = draw.stream_data.get(a.stream_index as usize)?;
         let stride = draw
@@ -202,9 +230,10 @@ fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
     // Without coordinates there is little to tell the two spaces apart: a draw is clip space only when it covers the
     // whole of -1..1 on both axes (a full-screen quad, or the triangle (-1,-1) (3,-1) (-1,3)).
     let bound = if has_uv { 1.5 } else { 3.5 };
+    let uv_reg = uv_register(draw);
     let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
     for &i in &draw.indices {
-        let Some(([x, y], _, _)) = read_vertex(draw, i) else {
+        let Some(([x, y], _, _)) = read_vertex(draw, i, uv_reg) else {
             return false;
         };
         if !(x.abs() <= bound && y.abs() <= bound) {
@@ -214,8 +243,9 @@ fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
         hi = [hi[0].max(x), hi[1].max(y)];
     }
     if !has_uv {
+        // The corner of clip space sits exactly at -1; a small pixel-space square about the origin does not.
         return !draw.indices.is_empty()
-            && lo.iter().all(|&l| l <= -1.0)
+            && lo.iter().all(|&l| (l + 1.0).abs() < 1e-3)
             && hi.iter().all(|&h| h >= 1.0);
     }
     !draw.indices.is_empty() && (hi[0] - lo[0] >= 0.2 || hi[1] - lo[1] >= 0.2)
@@ -228,8 +258,9 @@ fn shade_vertex(
     viewport: [f32; 6],
     index: u32,
     clip_space: bool,
+    uv_reg: u16,
 ) -> Option<Vertex> {
-    let ([px, py], colour, uv) = read_vertex(draw, index)?;
+    let ([px, py], colour, uv) = read_vertex(draw, index, uv_reg)?;
     // A column-major 4x4 matrix applied to (x, y, 0, 1), when the program has one.
     let m = |i: usize| uniforms.get(i).copied().unwrap_or(0.0);
     let (cx, cy, cw) = if uniforms.len() >= 16 && !clip_space {
@@ -582,7 +613,14 @@ pub fn display_of(buffer: &BufferImage) -> PreparedScene {
         textures: vec![texture::Texture {
             width: buffer.picture.width,
             height: buffer.picture.height,
-            rgba: buffer.picture.rgba.clone(),
+            // The picture holds colour already weighted by its coverage; over the black screen that is what shows, so
+            // the draw is opaque and the weighting is not applied again.
+            rgba: buffer
+                .picture
+                .rgba
+                .chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect(),
         }],
     }
 }
@@ -638,6 +676,7 @@ pub fn prepare_scene_with<'t>(
         };
         let has_texture = texture.is_some();
         let clip_space = takes_clip_space(draw, &uniforms);
+        let uv_reg = uv_register(draw);
         let tint = match uniforms.get(18..22) {
             Some(t) => [t[0], t[1], t[2], t[3]],
             None => [1.0; 4],
@@ -650,7 +689,7 @@ pub fn prepare_scene_with<'t>(
             .indices
             .iter()
             .map(|&i| {
-                shade_vertex(draw, &uniforms, viewport, i, clip_space).map(|mut v| {
+                shade_vertex(draw, &uniforms, viewport, i, clip_space, uv_reg).map(|mut v| {
                     // A clip-space program's coordinates are already 0..1: the scale belongs to the other programs.
                     if has_texture && !clip_space {
                         v.uv = [v.uv[0] * scale[0], v.uv[1] * scale[1]];
@@ -748,6 +787,9 @@ pub fn rasterise_scene(scene: &PreparedScene) -> Picture {
 
 /// Draws a prepared scene over `picture` with the CPU rasteriser.
 pub fn rasterise_onto(scene: &PreparedScene, mut picture: Picture) -> Picture {
+    if picture.width == 0 || picture.height == 0 {
+        return picture;
+    }
     let prepared = &scene.draws;
     let materials: Vec<Material> = prepared
         .iter()

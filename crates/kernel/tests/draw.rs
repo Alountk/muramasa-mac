@@ -907,6 +907,11 @@ fn an_ended_scene_is_kept_with_its_colour_buffer_and_order_when_asked() {
         .map(|e| e.seq)
         .collect();
     assert_eq!(after, [4]);
+    // Terminating the library forgets the scenes but not how many ended: a reader that has seen scene 4 must not
+    // take the scenes of a new session for old ones.
+    r.call(SCE_GXM_TERMINATE, [0, 0, 0, 0], &[], &[]);
+    assert_eq!(r.kernel.draws().ended_total(), 4);
+    assert_eq!(r.kernel.draws().ended_scenes_after(4).count(), 0);
 }
 
 #[test]
