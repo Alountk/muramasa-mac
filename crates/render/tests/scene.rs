@@ -816,6 +816,32 @@ fn a_program_declaring_only_a_colour_uniform_fills_with_that_colour() {
 }
 
 #[test]
+fn a_transparent_fill_clears_what_was_drawn_before_it() {
+    // Measured: the draw that opens an offscreen scene is a fill of transparent black with no blend state, so it
+    // replaces the buffer's contents (colour and alpha); an alpha blend of alpha 0 would leave the last scene's
+    // panel behind and the next scene would be drawn over it.
+    let mut m = memory();
+    let header = DATA + 0x1000;
+    program_with_parameters(&mut m, header, &[("_Color", 1)]);
+    let quad = || {
+        vertices(&[
+            ([-100.0, 100.0], WHITE, [0.0, 0.0]),
+            ([-100.0, -100.0], WHITE, [0.0, 4.0]),
+            ([100.0, -100.0], WHITE, [4.0, 4.0]),
+            ([100.0, 100.0], WHITE, [4.0, 0.0]),
+        ])
+    };
+    let earlier = draw(FAN, &[0, 1, 2, 3], quad(), pixel_projection(0.25), None);
+    let mut clear = draw(FAN, &[0, 1, 2, 3], quad(), pixel_projection(0.25), None);
+    clear.fragment_program_header = header;
+    clear.fragment_uniforms = [0.0f32; 4].iter().flat_map(|f| f.to_le_bytes()).collect();
+    assert_eq!(
+        render_scene(&[earlier, clear], &m).pixel(480, 272),
+        [0, 0, 0, 0]
+    );
+}
+
+#[test]
 fn a_colour_uniform_program_without_fragment_uniforms_keeps_the_vertex_colour() {
     assert_eq!(centre_filled(&[("_Color", 1)], None), [255, 255, 255, 255]);
 }

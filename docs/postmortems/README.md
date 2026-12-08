@@ -16,3 +16,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [007 Texture filtering](007-texture-filtering.md) | Menus looked jagged and frames jumped instead of sliding |
 | [008 Render thread](008-render-thread.md) | Select Play Style and gameplay ran at about 45 ms a frame |
 | [009 Window scaling](009-window-scaling.md) | The window showed the picture as blocks and the GPU ignored texture filtering |
+| [010 A fill clears the buffer](010-fill-clears-buffer.md) | The unselected panel stayed lit and the previous panel showed through |
