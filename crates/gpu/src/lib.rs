@@ -33,7 +33,7 @@ pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
-    pipelines: [wgpu::RenderPipeline; 3],
+    pipelines: [wgpu::RenderPipeline; 4],
     layout: wgpu::BindGroupLayout,
     /// The nearest-texel sampler and the bilinear one: a texture says which it is read with.
     samplers: [wgpu::Sampler; 2],
@@ -125,6 +125,11 @@ impl Gpu {
                     dst_factor: wgpu::BlendFactor::One,
                     operation: wgpu::BlendOperation::ReverseSubtract,
                 },
+                Blend::Replace => wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::Zero,
+                    operation: wgpu::BlendOperation::Add,
+                },
             };
             // The target's alpha is never written by the game's draws: keep what is there.
             let alpha = wgpu::BlendComponent {
@@ -166,6 +171,7 @@ impl Gpu {
             pipeline(Blend::Alpha),
             pipeline(Blend::Add),
             pipeline(Blend::Subtract),
+            pipeline(Blend::Replace),
         ];
         Gpu {
             device,
@@ -327,6 +333,7 @@ impl Gpu {
                     Blend::Alpha => 0,
                     Blend::Add => 1,
                     Blend::Subtract => 2,
+                    Blend::Replace => 3,
                 };
                 runs.push((first..count, group, pipeline));
             }

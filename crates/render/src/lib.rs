@@ -388,6 +388,10 @@ pub enum Blend {
     Alpha,
     Add,
     Subtract,
+    /// The draw writes its colour and alpha as they are, with no blending: the output of a fill program, which
+    /// the game draws with no blend state (measured: the draw that opens an offscreen scene writes transparent
+    /// black and so clears the buffer the earlier scene left).
+    Replace,
 }
 
 /// Whether the fragment program at `header` reads a texture: whether its parameter table declares a sampler. A
@@ -545,7 +549,10 @@ fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
             // give the bytes the general formula gives, without its arithmetic. A NaN colour channel is the
             // exception for the transparent case (`NaN * 0` is NaN, which the formula turns into 0), so it takes
             // the general path.
-            if alpha == 0.0 && !rgba[..3].iter().any(|c| c.is_nan()) {
+            if alpha == 0.0
+                && material.blend != Blend::Replace
+                && !rgba[..3].iter().any(|c| c.is_nan())
+            {
                 continue;
             }
             let i = ((y - band.y0) * band.width + x) * 4;
@@ -561,6 +568,7 @@ fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
                     Blend::Alpha => src * alpha + d * (1.0 - alpha),
                     Blend::Add => d + src * alpha,
                     Blend::Subtract => d - src * alpha,
+                    Blend::Replace => src,
                 };
                 *dst = out.clamp(0.0, 255.0).round() as u8;
             }
@@ -572,6 +580,7 @@ fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
                 Blend::Alpha => sa + da * (1.0 - alpha),
                 Blend::Add => da + sa,
                 Blend::Subtract => da,
+                Blend::Replace => sa,
             };
             band.rgba[i + 3] = out.clamp(0.0, 255.0).round() as u8;
         }
@@ -852,9 +861,13 @@ pub fn prepare_scene_deferred(
                 v.colour = colour;
             }
         }
-        let blend = *blends
-            .entry(draw.fragment_program_header)
-            .or_insert_with(|| program_blend(memory, draw.fragment_program_header));
+        let blend = if fill.is_some() {
+            Blend::Replace
+        } else {
+            *blends
+                .entry(draw.fragment_program_header)
+                .or_insert_with(|| program_blend(memory, draw.fragment_program_header))
+        };
         scene.draws.push(PreparedDraw {
             triangles: triangles(draw.primitive, vertices.len()),
             vertices,
