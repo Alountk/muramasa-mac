@@ -13,3 +13,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [004 Add-on content](004-addon-content.md) | The add-on selector never appeared |
 | [005 Colour-fill program](005-colour-fill-program.md) | The title's koi was a grey rectangle and the moon washed out |
 | [006 Review process](006-review-process.md) | Findings reached `main` that review had already raised |
+| [007 Texture filtering](007-texture-filtering.md) | Menus looked jagged and frames jumped instead of sliding |

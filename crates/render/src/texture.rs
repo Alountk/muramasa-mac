@@ -23,9 +23,58 @@ pub struct Texture {
     pub height: usize,
     /// Row-major RGBA8.
     pub rgba: Vec<u8>,
+    /// Whether the sampler filters between the four nearest texels (bilinear) rather than taking the nearest one.
+    pub linear: bool,
+}
+
+/// The bits of descriptor word 0 that make the sampler linear. Measured: the game's textures (descriptor word 0
+/// `0x80021400`) are sampled with linear filtering by the reference runtime, and the colour buffers it samples
+/// (word 0 `0x00020000`) with the nearest texel; no other descriptor word 0 has been seen.
+const LINEAR_BITS: u32 = 0x1400;
+
+/// Whether the descriptor `words` ask for linear filtering.
+pub fn is_linear(words: [u32; 4]) -> bool {
+    words[0] & LINEAR_BITS == LINEAR_BITS
 }
 
 impl Texture {
+    /// The texel colour at texture coordinates `(u, v)` in texels (a texel's centre is at its index plus a half),
+    /// as 0..255 floats: the nearest texel, or the blend of the four around the point when the texture is linear.
+    /// Edges are clamped.
+    pub fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        // Beyond the texture the edge texel shows (edges clamp), so the coordinates are bounded first: an extreme
+        // one must not overflow the neighbour index below. NaN becomes 0.
+        let bound = |c: f32, size: usize| {
+            if c.is_nan() {
+                0.0
+            } else {
+                c.clamp(-1.0, size as f32 + 1.0)
+            }
+        };
+        let (u, v) = (bound(u, self.width), bound(v, self.height));
+        if !self.linear {
+            let t = self.texel(u.floor() as i64, v.floor() as i64);
+            return t.map(f32::from);
+        }
+        let (u, v) = (u - 0.5, v - 0.5);
+        let (x0, y0) = (u.floor(), v.floor());
+        let (fx, fy) = (u - x0, v - y0);
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        let corners = [
+            (self.texel(x0, y0), (1.0 - fx) * (1.0 - fy)),
+            (self.texel(x0 + 1, y0), fx * (1.0 - fy)),
+            (self.texel(x0, y0 + 1), (1.0 - fx) * fy),
+            (self.texel(x0 + 1, y0 + 1), fx * fy),
+        ];
+        let mut out = [0.0f32; 4];
+        for (texel, weight) in corners {
+            for (o, c) in out.iter_mut().zip(texel) {
+                *o += c as f32 * weight;
+            }
+        }
+        out
+    }
+
     /// The texel at `(x, y)`, clamped to the edges.
     pub fn texel(&self, x: i64, y: i64) -> [u8; 4] {
         let x = x.clamp(0, self.width as i64 - 1) as usize;
@@ -240,6 +289,7 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
             width,
             height,
             rgba,
+            linear: is_linear(words),
         });
     }
     let bytes_per_texel = match base {
@@ -274,5 +324,60 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
         width,
         height,
         rgba,
+        linear: is_linear(words),
     })
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    /// A 2 x 1 texture, black then white.
+    fn strip(linear: bool) -> Texture {
+        Texture {
+            width: 2,
+            height: 1,
+            rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],
+            linear,
+        }
+    }
+
+    #[test]
+    fn a_nearest_texture_takes_the_texel_under_the_point() {
+        let t = strip(false);
+        assert_eq!(t.sample(0.9, 0.5)[0], 0.0);
+        assert_eq!(t.sample(1.1, 0.5)[0], 255.0);
+    }
+
+    #[test]
+    fn a_linear_texture_blends_the_texels_around_the_point() {
+        let t = strip(true);
+        // The centres of the two texels are at 0.5 and 1.5: midway between them is an even mix.
+        assert_eq!(t.sample(1.0, 0.5)[0], 127.5);
+        // On a texel's centre it is that texel; beyond the first and last centres the edge is clamped.
+        assert_eq!(t.sample(0.5, 0.5)[0], 0.0);
+        assert_eq!(t.sample(1.5, 0.5)[0], 255.0);
+        assert_eq!(t.sample(0.0, 0.5)[0], 0.0);
+        assert_eq!(t.sample(2.0, 0.5)[0], 255.0);
+        // A quarter of the way from the first centre to the second.
+        assert_eq!(t.sample(0.75, 0.5)[0], 63.75);
+    }
+
+    #[test]
+    fn coordinates_far_beyond_the_texture_show_its_edge_texel_without_overflowing() {
+        for linear in [false, true] {
+            let t = strip(linear);
+            assert_eq!(t.sample(1e20, 0.5)[0], 255.0);
+            assert_eq!(t.sample(-1e20, 0.5)[0], 0.0);
+            assert_eq!(t.sample(f32::INFINITY, 1e30)[0], 255.0);
+            assert_eq!(t.sample(f32::NAN, 0.5)[0], 0.0);
+        }
+    }
+
+    #[test]
+    fn the_game_textures_ask_for_linear_filtering_and_the_colour_buffers_for_the_nearest_texel() {
+        // Measured: descriptor word 0 of the game's textures and of the colour buffers it samples.
+        assert!(is_linear([0x8002_1400, 0, 0, 0]));
+        assert!(!is_linear([0x0002_0000, 0, 0, 0]));
+    }
 }
