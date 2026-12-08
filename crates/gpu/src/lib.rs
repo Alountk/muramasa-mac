@@ -48,8 +48,11 @@ pub struct Gpu {
     module: wgpu::ShaderModule,
     /// The pipelines that draw into [`GpuBuffer`]s, made when a draw first needs them: one per blend and stencil
     /// state.
-    buffer_pipelines: Mutex<HashMap<(usize, Option<StencilKey>), Arc<wgpu::RenderPipeline>>>,
+    buffer_pipelines: Mutex<PipelineCache>,
 }
+
+/// The pipelines for buffers by blend index and stencil state.
+type PipelineCache = HashMap<(usize, Option<StencilKey>), Arc<wgpu::RenderPipeline>>;
 
 /// The format of the colour buffers: the game's four bytes a pixel, in the order the CPU rasteriser keeps them.
 const BUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
