@@ -655,6 +655,8 @@ pub fn prepare_scene_with<'t>(
 ) -> PreparedScene {
     let mut scene = PreparedScene::default();
     let mut decoded: HashMap<[u32; 4], Option<usize>> = HashMap::new();
+    // Whether each fragment program of the scene declares a sampler: a program is read once, however many draws use it.
+    let mut samplers: HashMap<u32, bool> = HashMap::new();
     let mut blends: HashMap<u32, Blend> = HashMap::new();
     for draw in draws {
         let uniforms = floats(&draw.vertex_uniforms);
@@ -678,7 +680,11 @@ pub fn prepare_scene_with<'t>(
                 .iter()
                 .any(|a| a.reg_index == REG_UV),
         };
-        let samples = samples && program_samples(memory, draw.fragment_program_header);
+        let samples = samples
+            && words.is_some()
+            && *samplers
+                .entry(draw.fragment_program_header)
+                .or_insert_with(|| program_samples(memory, draw.fragment_program_header));
         let texture = match words {
             Some(w) if samples => *decoded.entry(w).or_insert_with(|| {
                 let fed = offscreen_texture(w, buffers);
