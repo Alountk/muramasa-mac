@@ -558,13 +558,14 @@ fn offscreen_texture<'t>(
     // memory, whichever shape each gives it.
     let stride = (source.stride as usize).max(1);
     let swizzled = texture::is_swizzled(words);
-    // Only a descriptor of four bytes a texel reads a four-byte colour buffer (`U8U8U8U8`, the base format of surface
-    // format word 0); any other is read from memory as before.
+    // Only a descriptor of four bytes a texel reads a four-byte colour buffer (`U8U8U8U8`); any other is read from memory as before.
     let mode = texture::four_component_mode(words)?;
-    if source.format & 0xf000_0000 != 0 {
+    // Only the swizzle (`SceGxmColorSwizzle4Mode`, bits 20 and 21: ABGR, ARGB, RGBA, BGRA) may be set; any other bit
+    // names another base format (F16, U5U6U5, ...), which is no four bytes a pixel.
+    if source.format & !(0x3 << 20) != 0 {
         return None;
     }
-    let surface_mode = (source.format >> 12) & 3;
+    let surface_mode = (source.format >> 20) & 3;
     let mut rgba = vec![0u8; width * height * 4];
     let (w, h) = (picture.width.min(target_w), picture.height.min(target_h));
     for ty in 0..height {

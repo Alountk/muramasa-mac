@@ -876,7 +876,7 @@ fn a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked() {
     assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
     init(&mut r, (960, 544, 1024), BUFFER_A, 0);
     scene(&mut r, &[3, 6]);
-    init(&mut r, (256, 128, 256), BUFFER_B, 0x1000);
+    init(&mut r, (256, 128, 256), BUFFER_B, 0x0010_0000);
     scene(&mut r, &[3]);
     let draws = r.kernel.draws();
     let a = draws.target_scene(BUFFER_A).expect("buffer A kept");
@@ -884,7 +884,7 @@ fn a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked() {
     assert_eq!(a.draws.len(), 2);
     let b = draws.target_scene(BUFFER_B).expect("buffer B kept");
     assert_eq!((b.width, b.height, b.stride), (256, 128, 256));
-    assert_eq!((a.format, b.format), (0, 0x1000));
+    assert_eq!((a.format, b.format), (0, 0x0010_0000));
     assert_eq!(b.draws.len(), 1);
     assert!(draws.target_scene(0xa200_0000).is_none());
     // A later scene into the same buffer is the latest one for it, and the earlier one is still there for the

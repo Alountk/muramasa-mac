@@ -1007,15 +1007,27 @@ mod offscreen {
 
     #[test]
     fn the_surface_format_decides_how_the_descriptor_reads_the_buffers_bytes() {
-        // An ARGB colour surface (format 0x1000) holds red as bytes B, G, R, A. An ARGB descriptor (mode 1) reads
+        // An ARGB colour surface (format 0x00100000) holds red as bytes B, G, R, A. An ARGB descriptor (mode 1) reads
         // red back; an ABGR descriptor (mode 0) reads the same bytes as blue.
         let mut argb = buffer_texture();
         argb[3] = 1 << 28;
         let mut abgr = buffer_texture();
         abgr[3] = 0;
-        assert_eq!(centre_of(red_screen(0x1000), argb), [255, 0, 0, 255]);
-        assert_eq!(centre_of(red_screen(0x1000), abgr), [0, 0, 255, 255]);
+        assert_eq!(centre_of(red_screen(0x0010_0000), argb), [255, 0, 0, 255]);
+        assert_eq!(centre_of(red_screen(0x0010_0000), abgr), [0, 0, 255, 255]);
         // The game's own surfaces are ABGR (format 0) and keep reading as before.
         assert_eq!(centre_of(red_screen(0), abgr), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_surface_of_another_base_format_is_not_read_as_four_bytes_a_pixel() {
+        // F16F16F16F16 (0x01000000) and F16F16 (0x00800000) have no swizzle bit set: they are not ABGR bytes.
+        for format in [0x0100_0000, 0x0080_0000, 0x1000_0000] {
+            assert_eq!(
+                centre_of(red_screen(format), buffer_texture()),
+                [255, 255, 255, 255],
+                "format {format:#x} falls back to the memory"
+            );
+        }
     }
 }
