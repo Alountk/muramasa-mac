@@ -727,7 +727,9 @@ pub fn display_of(buffer: &BufferImage) -> PreparedScene {
                 .chunks_exact(4)
                 .flat_map(|p| [p[0], p[1], p[2], 255])
                 .collect(),
-            linear: false,
+            // Shown at the window's size, which is not the picture's: the picture is read with a bilinear filter,
+            // which at one pixel to one pixel (the dump) is the picture itself.
+            linear: true,
         }],
     }
 }

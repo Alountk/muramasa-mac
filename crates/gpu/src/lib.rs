@@ -35,7 +35,8 @@ pub struct Gpu {
     format: wgpu::TextureFormat,
     pipelines: [wgpu::RenderPipeline; 3],
     layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    /// The nearest-texel sampler and the bilinear one: a texture says which it is read with.
+    samplers: [wgpu::Sampler; 2],
 }
 
 /// A picture read back from the GPU: row-major RGBA8.
@@ -94,13 +95,19 @@ impl Gpu {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
+        let sampler = |filter: wgpu::FilterMode| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
+        };
+        let samplers = [
+            sampler(wgpu::FilterMode::Nearest),
+            sampler(wgpu::FilterMode::Linear),
+        ];
         let pipeline = |blend: Blend| {
             let colour = match blend {
                 Blend::Alpha => wgpu::BlendComponent {
@@ -166,7 +173,7 @@ impl Gpu {
             format,
             pipelines,
             layout,
-            sampler,
+            samplers,
         }
     }
 
@@ -189,6 +196,7 @@ impl Gpu {
         width: u32,
         height: u32,
         rgba: &[u8],
+        linear: bool,
     ) -> Result<wgpu::BindGroup, String> {
         let limit = self.device.limits().max_texture_dimension_2d;
         // Dimensions first: only a size within the limit has a byte count that cannot overflow.
@@ -242,7 +250,7 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.samplers[usize::from(linear)]),
                 },
             ],
         }))
@@ -273,13 +281,13 @@ impl Gpu {
         viewport: Option<[f32; 4]>,
     ) -> Result<(), String> {
         // One bind group per decoded texture, and a white one for draws that do not sample.
-        let white = self.texture_group(1, 1, &[255; 4])?;
+        let white = self.texture_group(1, 1, &[255; 4], false)?;
         let groups = scene
             .textures
             .iter()
             .map(|t| {
                 let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-                self.texture_group(side(t.width), side(t.height), &t.rgba)
+                self.texture_group(side(t.width), side(t.height), &t.rgba, t.linear)
             })
             .collect::<Result<Vec<_>, _>>()?;
         // All triangles in one buffer, in draw order; `runs` says which draw owns which range.
