@@ -1673,3 +1673,56 @@ mod filtering {
         assert_eq!(middle_pixel(false), [255, 255, 255, 255]);
     }
 }
+
+/// A full-screen quad whose vertices carry two sets (position, colour) and one texture coordinate, drawn with the
+/// two-set vertex program `81428b94` at `rate`: the first set is `first`, the second `second`.
+fn morphed_pixel(first: [u8; 4], second: [u8; 4], rate: f32) -> [u8; 4] {
+    let attribute = |offset, format, count, reg| VertexAttribute {
+        stream_index: 0,
+        offset,
+        format,
+        component_count: count,
+        reg_index: reg,
+    };
+    let corners = [[-1.0f32, 1.0], [-1.0, -1.0], [1.0, -1.0], [1.0, 1.0]];
+    let mut data = Vec::new();
+    for c in corners {
+        for f in c {
+            data.extend(f.to_le_bytes());
+        }
+        data.extend(first);
+        data.extend([0u8; 8]);
+        for f in c {
+            data.extend(f.to_le_bytes());
+        }
+        data.extend(second);
+    }
+    let mut d = draw(FAN, &[0, 1, 2, 3], data, Vec::new(), None);
+    d.vertex_program_header = 0x8142_8b94;
+    d.vertex_layout = VertexLayout {
+        attributes: vec![
+            attribute(0, 9, 2, 0),
+            attribute(8, 4, 4, 4),
+            attribute(12, 9, 2, 8),
+            attribute(20, 9, 2, 12),
+            attribute(28, 4, 4, 16),
+        ],
+        streams: vec![VertexStream {
+            stride: 32,
+            index_source: 0,
+        }],
+    };
+    let mut uniforms = pixel_projection(1.0 / 512.0);
+    uniforms.extend(rate.to_le_bytes());
+    d.vertex_uniforms = uniforms;
+    render_scene(&[d], &memory()).pixel(480, 272)
+}
+
+#[test]
+fn the_two_set_vertex_program_blends_its_colours_by_the_rate() {
+    // Docs round sixteen: `colour = mix(colour1, colour2, rate)` (vertex uniform word 22).
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    assert_eq!(morphed_pixel(red, green, 0.0), [255, 0, 0, 255]);
+    assert_eq!(morphed_pixel(red, green, 1.0), [0, 255, 0, 255]);
+    assert_eq!(morphed_pixel(red, green, 0.5), [128, 128, 0, 255]);
+}

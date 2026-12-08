@@ -173,6 +173,64 @@ fn uv_register(draw: &DrawCall) -> u16 {
         .unwrap_or(REG_UV)
 }
 
+/// The vertex programs that blend several vertex sets (`docs/gxp-programs.md`, rounds sixteen and seventeen).
+const MORPH2_PROGRAM: u32 = 0x8142_8b94;
+const MORPH4_PROGRAM: u32 = 0x8142_88e4;
+
+/// The first uniform word after the tint: the rate of the two-set program, the first weight of the four-set one.
+const MORPH_WORD: usize = 22;
+
+/// One attribute of the draw's layout, in the order the layout lists them, for vertex `index`.
+fn attribute_at(draw: &DrawCall, which: usize, index: u32) -> Option<Vec<f32>> {
+    let a = draw.vertex_layout.attributes.get(which)?;
+    let stream = draw.stream_data.get(a.stream_index as usize)?;
+    let stride = draw
+        .vertex_layout
+        .streams
+        .get(a.stream_index as usize)?
+        .stride as usize;
+    let at = (index as usize)
+        .checked_mul(stride)?
+        .checked_add(a.offset as usize)?;
+    read_attribute(a.format, a.component_count as usize, stream.get(at..)?).map(|v| v.to_vec())
+}
+
+/// The vertex of a program that blends vertex sets: `position = sum(w_i x position_i)` and
+/// `colour = sum(w_i x colour_i)`, the weights being the uniform words from `MORPH_WORD` (a single rate `r` of the
+/// two-set program is the weights `(1 - r, r)`). `None` for any other program, or when the draw's layout or uniforms
+/// are not the ones measured.
+fn read_morphed(
+    draw: &DrawCall,
+    index: u32,
+    uniforms: &[f32],
+) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
+    // (position attribute, colour attribute) of each set, and the texture coordinates' attribute.
+    let (sets, uv, weights): (&[(usize, usize)], usize, Vec<f32>) = match draw.vertex_program_header
+    {
+        MORPH2_PROGRAM if draw.vertex_layout.attributes.len() == 5 => {
+            let r = *uniforms.get(MORPH_WORD)?;
+            (&[(0, 1), (3, 4)], 2, vec![1.0 - r, r])
+        }
+        MORPH4_PROGRAM if draw.vertex_layout.attributes.len() == 9 => (
+            &[(0, 1), (2, 3), (5, 6), (7, 8)],
+            4,
+            uniforms.get(MORPH_WORD..MORPH_WORD + 4)?.to_vec(),
+        ),
+        _ => return None,
+    };
+    let (mut position, mut colour) = ([0.0f32; 2], [0.0f32; 4]);
+    for (&(p, c), w) in sets.iter().zip(&weights) {
+        let (pv, cv) = (attribute_at(draw, p, index)?, attribute_at(draw, c, index)?);
+        position[0] += w * pv.first()?;
+        position[1] += w * pv.get(1)?;
+        for (o, v) in colour.iter_mut().zip(cv.iter().chain([1.0; 4].iter())) {
+            *o += w * v;
+        }
+    }
+    let uv = attribute_at(draw, uv, index)?;
+    Some((position, colour, [*uv.first()?, *uv.get(1)?]))
+}
+
 fn read_vertex(draw: &DrawCall, index: u32, uv_reg: u16) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
     let mut position = None;
     let mut colour = [1.0f32; 4];
@@ -260,7 +318,10 @@ fn shade_vertex(
     clip_space: bool,
     uv_reg: u16,
 ) -> Option<Vertex> {
-    let ([px, py], colour, uv) = read_vertex(draw, index, uv_reg)?;
+    let ([px, py], colour, uv) = match read_morphed(draw, index, uniforms) {
+        Some(v) => v,
+        None => read_vertex(draw, index, uv_reg)?,
+    };
     // A column-major 4x4 matrix applied to (x, y, 0, 1), when the program has one.
     let m = |i: usize| uniforms.get(i).copied().unwrap_or(0.0);
     let (cx, cy, cw) = if uniforms.len() >= 16 && !clip_space {
