@@ -1,5 +1,5 @@
 // A prepared scene's triangles: positions are pixels of the game's 960 x 544 picture (y down), the colour already
-// carries the draw's tint, and the texture (a white 1 x 1 one for draws that do not sample) is read by nearest texel.
+// carries the draw's tint, and the texture (a white 1 x 1 one for draws that do not sample) is read by the sampler its texture asks for (nearest texel or bilinear).
 struct Out {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,

@@ -182,6 +182,47 @@ fn a_texture_is_sampled_by_nearest_texel_and_modulated_by_the_colour() {
 }
 
 #[test]
+fn a_linear_texture_is_blended_between_texels_as_the_cpu_does() {
+    // A 4 x 4 texture of quadrants, stretched to 400 x 300 pixels so that most samples fall between texel centres.
+    let mut rgba = Vec::new();
+    for y in 0..4 {
+        for x in 0..4 {
+            rgba.extend_from_slice(&match (x < 2, y < 2) {
+                (true, true) => [255, 0, 0, 255],
+                (false, true) => [0, 255, 0, 255],
+                (true, false) => [0, 0, 255, 255],
+                (false, false) => [255, 255, 255, 255],
+            });
+        }
+    }
+    let scene = PreparedScene {
+        draws: vec![
+            full([0.1, 0.1, 0.1, 1.0], Blend::Alpha),
+            rect(
+                200.0,
+                100.0,
+                600.0,
+                400.0,
+                [1.0, 1.0, 1.0, 1.0],
+                Blend::Alpha,
+                Some(0),
+            ),
+        ],
+        textures: vec![Texture {
+            width: 4,
+            height: 4,
+            rgba,
+            linear: true,
+        }],
+    };
+    // The GPU's filter weights have 8 fractional bits: a few levels of difference are the hardware's, not the rule's.
+    let Some(gpu) = gpu() else { return };
+    let cpu = rasterise_scene(&scene);
+    let image = gpu.render_image(&scene, 1).unwrap();
+    assert_close(&cpu.rgba, &image.rgba, 3, "linear texture");
+}
+
+#[test]
 fn the_tint_multiplies_the_colour() {
     let mut tinted = full([1.0, 1.0, 1.0, 1.0], Blend::Alpha);
     tinted.tint = [0.25, 0.5, 1.0, 1.0];
