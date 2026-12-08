@@ -543,18 +543,32 @@ fn offscreen_texture<'t>(
     let prepared = prepare_in(&source.draws, memory, targets, paint, feeding);
     feeding.pop();
     let picture = paint(&prepared, target_w, target_h);
-    // A linear texture reads its texels from memory with its own width as the row pitch; the colour buffer was
-    // written with its own stride. Texel `i` of the texture is pixel `i` of the memory, whichever shape each gives it.
+    // The memory holds the buffer's pixels `stride` to a row; the descriptor numbers its texels row by row or in
+    // Z-order and arranges the bytes of each by its component mode. Texel `i` of the descriptor is pixel `i` of the
+    // memory, whichever shape each gives it.
     let stride = (source.stride as usize).max(1);
+    let swizzled = texture::is_swizzled(words);
+    let mode = texture::four_component_mode(words);
     let mut rgba = vec![0u8; width * height * 4];
     let (w, h) = (picture.width.min(target_w), picture.height.min(target_h));
     for ty in 0..height {
         for tx in 0..width {
-            let linear = ty * width + tx;
-            let (sx, sy) = (linear % stride, linear / stride);
+            let index = if swizzled {
+                texture::morton(tx, ty, width, height)
+            } else {
+                ty * width + tx
+            };
+            let (sx, sy) = (index % stride, index / stride);
             if sx < w && sy < h {
                 let from = (sy * picture.width + sx) * 4;
-                rgba[(ty * width + tx) * 4..][..4].copy_from_slice(&picture.rgba[from..from + 4]);
+                let mut px = [0u8; 4];
+                px.copy_from_slice(&picture.rgba[from..from + 4]);
+                let px = mode.map_or(px, |m| texture::components(px, m));
+                rgba[(ty * width + tx) * 4..][..4].copy_from_slice(&px);
+            } else if let Some(m) = mode {
+                // Nothing was drawn there: transparent black, which a constant-one alpha mode makes opaque.
+                let px = texture::components([0; 4], m);
+                rgba[(ty * width + tx) * 4..][..4].copy_from_slice(&px);
             }
         }
     }

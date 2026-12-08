@@ -804,4 +804,105 @@ mod offscreen {
         });
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [255, 0, 0, 255]);
     }
+
+    /// A 4 x 4 target (its viewport maps -1..1 onto 4 pixels) whose pixel 2 of row 0 is red and every other pixel
+    /// green, as a stride-4 colour buffer.
+    fn tiny_target() -> TargetScene {
+        let column = |x0: f32, x1: f32, colour: [u8; 4]| {
+            let (a, b) = (x0 / 2.0 - 1.0, x1 / 2.0 - 1.0);
+            let q = vertices(&[
+                ([a, 1.0], colour, [0.0, 0.0]),
+                ([a, -1.0], colour, [0.0, 0.0]),
+                ([b, -1.0], colour, [0.0, 0.0]),
+                ([b, 1.0], colour, [0.0, 0.0]),
+            ]);
+            let mut d = draw(FAN, &[0, 1, 2, 3], q, uniforms([0.0, 0.0], [1.0; 4]), None);
+            d.state.viewport = Some([2.0, 2.0, 2.0, -2.0, 0.0, 1.0]);
+            d
+        };
+        // Row 0 only is checked below: red in column 2, green elsewhere.
+        TargetScene {
+            width: 4,
+            height: 4,
+            stride: 4,
+            draws: vec![
+                column(0.0, 4.0, [0, 255, 0, 255]),
+                column(2.0, 3.0, [255, 0, 0, 255]),
+            ],
+        }
+    }
+
+    /// A draw whose every vertex samples texel (`x`, `y`) of a 4 x 4 texture.
+    fn sampling_tiny(words: [u32; 4], x: f32, y: f32) -> DrawCall {
+        let q = vertices(&[
+            ([-1.0, 1.0], WHITE, [x, y]),
+            ([-1.0, -1.0], WHITE, [x, y]),
+            ([1.0, -1.0], WHITE, [x, y]),
+            ([1.0, 1.0], WHITE, [x, y]),
+        ]);
+        draw(
+            FAN,
+            &[0, 1, 2, 3],
+            q,
+            uniforms([0.25; 2], [1.0; 4]),
+            Some(words),
+        )
+    }
+
+    #[test]
+    fn a_swizzled_descriptor_reads_the_buffer_in_z_order() {
+        // Texel (1, 0) of a swizzled 4 x 4 texture is the third pixel of the memory: pixel (2, 0) of the buffer.
+        let words = [0, (0x0c << 24) | (2 << 16) | 2, BUFFER, 0];
+        let targets = HashMap::from([(BUFFER, tiny_target())]);
+        let scene = prepare_scene_with(
+            &[sampling_tiny(words, 1.0, 0.0)],
+            &memory(),
+            &|at| targets.get(&at),
+            &|s, w, h| rasterise_offscreen_sized(s, w, h),
+        );
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn the_component_mapping_of_the_descriptor_applies_to_a_buffer_texture() {
+        // Mode 4 (1BGR) makes alpha a constant one: an empty, transparent buffer reads as opaque black and replaces
+        // what is under it.
+        let empty = TargetScene {
+            width: 4,
+            height: 4,
+            stride: 4,
+            draws: Vec::new(),
+        };
+        let linear = |mode: u32| {
+            [
+                0,
+                (3 << 29) | (0x0c << 24) | (3 << 12) | 3,
+                BUFFER,
+                mode << 28,
+            ]
+        };
+        let targets = HashMap::from([(BUFFER, empty)]);
+        let over_red = |words: [u32; 4]| {
+            let red = draw(
+                FAN,
+                &[0, 1, 2, 3],
+                full_quad([255, 0, 0, 255]),
+                uniforms([0.0, 0.0], [1.0; 4]),
+                None,
+            );
+            let scene = prepare_scene_with(
+                &[red, sampling_tiny(words, 0.0, 0.0)],
+                &memory(),
+                &|at| targets.get(&at),
+                &|s, w, h| rasterise_offscreen_sized(s, w, h),
+            );
+            rasterise_scene(&scene).pixel(480, 272)
+        };
+        assert_eq!(over_red(linear(4)), [0, 0, 0, 255], "1BGR: alpha is one");
+        assert_eq!(
+            over_red(linear(0)),
+            [255, 0, 0, 255],
+            "ABGR: the transparent buffer leaves the red"
+        );
+    }
 }
