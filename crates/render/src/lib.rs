@@ -628,6 +628,68 @@ impl BufferImage {
     }
 }
 
+/// The shape of a colour buffer, without its pixels: what deciding whether a texture can be read from it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferShape {
+    pub width: usize,
+    pub height: usize,
+    /// Row stride in pixels, and the surface's format word.
+    pub stride: u32,
+    pub format: u32,
+}
+
+impl BufferShape {
+    /// The shape of the buffer a scene's colour surface describes.
+    pub fn of(target: &SceneTarget) -> BufferShape {
+        BufferShape {
+            width: target.width as usize,
+            height: target.height as usize,
+            stride: target.stride,
+            format: target.format,
+        }
+    }
+}
+
+impl BufferImage {
+    pub fn shape(&self) -> BufferShape {
+        BufferShape {
+            width: self.picture.width,
+            height: self.picture.height,
+            stride: self.stride,
+            format: self.format,
+        }
+    }
+}
+
+/// A prepared scene whose textures that come from colour buffers are still to be filled in: the memory the rest was
+/// read from is not needed to finish it, only the buffers' pictures, so a thread that owns the buffers can do it.
+#[derive(Debug)]
+pub struct Deferred {
+    scene: PreparedScene,
+    /// The slot of `scene.textures` that stands for a buffer, and the descriptor that reads it.
+    waiting: Vec<(usize, [u32; 4])>,
+}
+
+impl Deferred {
+    /// The scene as it stands: the slots waiting for a buffer hold a 1 x 1 transparent texture.
+    pub fn scene(&self) -> &PreparedScene {
+        &self.scene
+    }
+
+    /// Fills in the textures read from colour buffers, as [`prepare_scene_with`] does when it is given `buffers`.
+    pub fn resolve<'t>(
+        mut self,
+        buffers: &dyn Fn(u32) -> Option<&'t BufferImage>,
+    ) -> PreparedScene {
+        for (slot, words) in &self.waiting {
+            if let Some(t) = offscreen_texture(*words, buffers) {
+                self.scene.textures[*slot] = t;
+            }
+        }
+        self.scene
+    }
+}
+
 /// A prepared scene that shows a colour buffer: one draw over the whole screen sampling the buffer's image, which any
 /// backend draws as it draws the rest (transparent parts show the black screen under them).
 pub fn display_of(buffer: &BufferImage) -> PreparedScene {
@@ -684,6 +746,18 @@ pub fn prepare_scene_with<'t>(
     memory: &Memory,
     buffers: &dyn Fn(u32) -> Option<&'t BufferImage>,
 ) -> PreparedScene {
+    prepare_scene_deferred(draws, memory, &|at| buffers(at).map(BufferImage::shape))
+        .resolve(buffers)
+}
+
+/// Like [`prepare_scene_with`], knowing only the shape of the colour buffers: the textures a draw reads from one are
+/// left to [`Deferred::resolve`], which needs their pictures but not the game's memory.
+pub fn prepare_scene_deferred(
+    draws: &[DrawCall],
+    memory: &Memory,
+    shapes: &dyn Fn(u32) -> Option<BufferShape>,
+) -> Deferred {
+    let mut waiting: Vec<(usize, [u32; 4])> = Vec::new();
     let mut scene = PreparedScene::default();
     let mut decoded: HashMap<[u32; 4], Option<usize>> = HashMap::new();
     // Whether each fragment program of the scene declares a sampler: a program is read once, however many draws use it.
@@ -719,8 +793,18 @@ pub fn prepare_scene_with<'t>(
                 .or_insert_with(|| program_samples(memory, draw.fragment_program_header));
         let texture = match words {
             Some(w) if samples => *decoded.entry(w).or_insert_with(|| {
-                let fed = offscreen_texture(w, buffers);
-                fed.or_else(|| texture::decode(w, memory)).map(|t| {
+                if shapes(w[2] & !3).is_some_and(|shape| offscreen_viable(w, &shape)) {
+                    // Read from the buffer's picture later: a 1 x 1 transparent texture holds the slot.
+                    scene.textures.push(Texture {
+                        width: 1,
+                        height: 1,
+                        rgba: vec![0; 4],
+                        linear: false,
+                    });
+                    waiting.push((scene.textures.len() - 1, w));
+                    return Some(scene.textures.len() - 1);
+                }
+                texture::decode(w, memory).map(|t| {
                     scene.textures.push(t);
                     scene.textures.len() - 1
                 })
@@ -778,7 +862,24 @@ pub fn prepare_scene_with<'t>(
             stencil: StencilTest::of(draw),
         });
     }
-    scene
+    Deferred { scene, waiting }
+}
+
+/// Whether the descriptor `words` can be read from a colour buffer of this shape: the texture is no larger than a
+/// texture may be, the buffer is not empty, the descriptor is four bytes a texel (`U8U8U8U8`) and the surface's
+/// format word holds only the swizzle (`SceGxmColorSwizzle4Mode`, bits 20 and 21; any other bit names another base
+/// format, which is no four bytes a pixel).
+fn offscreen_viable(words: [u32; 4], shape: &BufferShape) -> bool {
+    let Some((width, height)) = texture::dimensions(words) else {
+        return false;
+    };
+    width
+        .checked_mul(height)
+        .is_some_and(|n| n <= texture::MAX_TEXELS)
+        && shape.width != 0
+        && shape.height != 0
+        && texture::four_component_mode(words).is_some()
+        && shape.format & !(0x3 << 20) == 0
 }
 
 /// The texture a draw names when its data address is a colour buffer: the buffer's image, as the `width` x `height`
@@ -789,6 +890,9 @@ fn offscreen_texture<'t>(
     buffers: &dyn Fn(u32) -> Option<&'t BufferImage>,
 ) -> Option<Texture> {
     let source = buffers(words[2] & !3)?;
+    if !offscreen_viable(words, &source.shape()) {
+        return None;
+    }
     let picture = &source.picture;
     let (width, height) = texture::dimensions(words)?;
     if width.checked_mul(height)? > texture::MAX_TEXELS {
