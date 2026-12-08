@@ -127,10 +127,28 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
 
 /// The attributes of the vertex a draw's index names, as the program's input registers hold them: position,
 /// colour and texture coordinates.
+/// The register of the texture coordinates. A program that carries copies of the position before them (the game's
+/// 9-attribute layout) has a copy at the usual register: the coordinates are then the last two-component attribute
+/// that does not sit where the position does.
+fn uv_register(draw: &DrawCall) -> u16 {
+    let attributes = &draw.vertex_layout.attributes;
+    let at = |reg| attributes.iter().find(|a| a.reg_index == reg);
+    match (at(REG_POSITION), at(REG_UV)) {
+        (Some(p), Some(u)) if p.offset == u.offset => attributes
+            .iter()
+            .filter(|a| a.component_count == 2 && a.offset != p.offset && a.reg_index > REG_UV)
+            .map(|a| a.reg_index)
+            .max()
+            .unwrap_or(REG_UV),
+        _ => REG_UV,
+    }
+}
+
 fn read_vertex(draw: &DrawCall, index: u32) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
     let mut position = None;
     let mut colour = [1.0f32; 4];
     let mut uv = [0.0f32; 2];
+    let uv_reg = uv_register(draw);
     for a in &draw.vertex_layout.attributes {
         let stream = draw.stream_data.get(a.stream_index as usize)?;
         let stride = draw
@@ -146,7 +164,7 @@ fn read_vertex(draw: &DrawCall, index: u32) -> Option<([f32; 2], [f32; 4], [f32;
         match a.reg_index {
             REG_POSITION => position = Some([value[0], value[1]]),
             REG_COLOUR => colour = value,
-            REG_UV => uv = [value[0], value[1]],
+            r if r == uv_reg => uv = [value[0], value[1]],
             _ => {}
         }
     }
@@ -161,7 +179,8 @@ const PIXEL_PROJECTION_SCALE: f32 = 0.01;
 /// carry. Measured against the reference runtime on the menu's title strips (vertex program 81428600): positions
 /// -1..1 and texture coordinates already 0..1 next to the pixel projection, which the program leaves unused. Through
 /// that projection such a quad would be a pixel wide, so a draw is taken for one when it carries texture coordinates,
-/// has the pixel projection, and every position lies within -1.5..1.5 and the quad is not a point.
+/// has the pixel projection, and every position lies within -1.5..1.5 and the quad is not a point; without coordinates
+/// only a draw covering all of -1..1 is (see the body).
 fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
     let projection = match (uniforms.first(), uniforms.get(5)) {
         (Some(&x), Some(&y)) if uniforms.len() >= 16 => {
@@ -172,25 +191,32 @@ fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
         }
         _ => false,
     };
-    if !projection
-        || !draw
-            .vertex_layout
-            .attributes
-            .iter()
-            .any(|a| a.reg_index == REG_UV)
-    {
+    if !projection {
         return false;
     }
+    let has_uv = draw
+        .vertex_layout
+        .attributes
+        .iter()
+        .any(|a| a.reg_index == REG_UV);
+    // Without coordinates there is little to tell the two spaces apart: a draw is clip space only when it covers the
+    // whole of -1..1 on both axes (a full-screen quad, or the triangle (-1,-1) (3,-1) (-1,3)).
+    let bound = if has_uv { 1.5 } else { 3.5 };
     let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
     for &i in &draw.indices {
         let Some(([x, y], _, _)) = read_vertex(draw, i) else {
             return false;
         };
-        if !(x.abs() <= 1.5 && y.abs() <= 1.5) {
+        if !(x.abs() <= bound && y.abs() <= bound) {
             return false;
         }
         lo = [lo[0].min(x), lo[1].min(y)];
         hi = [hi[0].max(x), hi[1].max(y)];
+    }
+    if !has_uv {
+        return !draw.indices.is_empty()
+            && lo.iter().all(|&l| l <= -1.0)
+            && hi.iter().all(|&h| h >= 1.0);
     }
     !draw.indices.is_empty() && (hi[0] - lo[0] >= 0.2 || hi[1] - lo[1] >= 0.2)
 }
@@ -252,6 +278,74 @@ struct Material<'a> {
     texture: Option<&'a Texture>,
     tint: [f32; 4],
     blend: Blend,
+    stencil: Option<StencilTest>,
+}
+
+/// The stencil test and operations of a draw (`SceGxmStencilFunc` and `SceGxmStencilOp`). The CPU rasteriser has no
+/// depth buffer, so a fragment that passes the stencil test passes the depth test too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StencilTest {
+    pub func: u32,
+    pub stencil_fail: u32,
+    pub depth_pass: u32,
+    pub compare_mask: u8,
+    pub write_mask: u8,
+    pub reference: u8,
+}
+
+impl StencilTest {
+    /// The test of a draw, or `None` while the game has not set a stencil function (it is not tested then).
+    pub fn of(draw: &DrawCall) -> Option<StencilTest> {
+        let s = draw.state.front_stencil;
+        // The game passes the function number in bits 25 and up (measured: 0x04000000 is EQUAL).
+        let func = if s.func >= 1 << 25 {
+            s.func >> 25
+        } else {
+            s.func
+        };
+        draw.state.front_stencil_set.then_some(StencilTest {
+            func,
+            stencil_fail: s.stencil_fail,
+            depth_pass: s.depth_pass,
+            compare_mask: s.compare_mask,
+            write_mask: s.write_mask,
+            reference: s.reference as u8,
+        })
+    }
+
+    /// Whether a fragment passes against the `value` in the stencil buffer.
+    pub fn passes(&self, value: u8) -> bool {
+        let (r, v) = (
+            self.reference & self.compare_mask,
+            value & self.compare_mask,
+        );
+        match self.func {
+            0 => false,
+            1 => r < v,
+            2 => r == v,
+            3 => r <= v,
+            4 => r > v,
+            5 => r != v,
+            6 => r >= v,
+            _ => true,
+        }
+    }
+
+    /// The value after applying `op` (`KEEP, ZERO, REPLACE, INCR, DECR, INVERT, INCR_WRAP, DECR_WRAP`), under the
+    /// write mask.
+    pub fn apply(&self, op: u32, value: u8) -> u8 {
+        let new = match op {
+            1 => 0,
+            2 => self.reference,
+            3 => value.saturating_add(1),
+            4 => value.saturating_sub(1),
+            5 => !value,
+            6 => value.wrapping_add(1),
+            7 => value.wrapping_sub(1),
+            _ => return value,
+        };
+        (value & !self.write_mask) | (new & self.write_mask)
+    }
 }
 
 /// How a draw's fragment output meets the target. The game passes no blend description to the shader patcher
@@ -303,6 +397,8 @@ struct Band<'a> {
     y1: usize,
     width: usize,
     rgba: &'a mut [u8],
+    /// The stencil value of each pixel of the band, zero at the start of every scene.
+    stencil: Vec<u8>,
 }
 
 fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
@@ -335,6 +431,19 @@ fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
                 .any(|(w, owned)| *w < 0.0 || (*w == 0.0 && !owned))
             {
                 continue;
+            }
+            if let Some(st) = &material.stencil {
+                let at = (y - band.y0) * band.width + x;
+                let value = band.stencil[at];
+                let op = if st.passes(value) {
+                    st.depth_pass
+                } else {
+                    st.stencil_fail
+                };
+                band.stencil[at] = st.apply(op, value);
+                if !st.passes(value) {
+                    continue;
+                }
             }
             let (w0, w1, w2) = (w[0] / area, w[1] / area, w[2] / area);
             let mix = |f: fn(&Vertex) -> f32| w0 * f(a) + w1 * f(b) + w2 * f(c);
@@ -405,6 +514,8 @@ pub struct PreparedDraw {
     pub texture: Option<usize>,
     pub tint: [f32; 4],
     pub blend: Blend,
+    /// The stencil test, `None` when the game never set one for the draw.
+    pub stencil: Option<StencilTest>,
 }
 
 /// A scene ready to be drawn by any backend: draws in order and the textures they sample, decoded once.
@@ -521,6 +632,7 @@ fn prepare_in<'t>(
             texture,
             tint,
             blend,
+            stencil: StencilTest::of(draw),
         });
     }
     scene
@@ -621,6 +733,7 @@ pub fn rasterise_onto(scene: &PreparedScene, mut picture: Picture) -> Picture {
             texture: p.texture.map(|i| &scene.textures[i]),
             tint: p.tint,
             blend: p.blend,
+            stencil: p.stencil,
         })
         .collect();
     let (width, height) = (picture.width, picture.height);
@@ -651,6 +764,7 @@ pub fn rasterise_onto(scene: &PreparedScene, mut picture: Picture) -> Picture {
                     y0,
                     y1: y0 + chunk.len() / (width * 4),
                     width,
+                    stencil: vec![0; chunk.len() / 4],
                     rgba: chunk,
                 };
                 for (p, material) in prepared.iter().zip(materials) {

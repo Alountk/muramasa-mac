@@ -70,6 +70,8 @@ pub struct ContextState {
     pub fragment_program: u32,
     pub streams: [u32; MAX_VERTEX_STREAMS],
     pub front_stencil: Stencil,
+    /// Whether the game has set the stencil function on this context: until then the stencil is not tested.
+    pub front_stencil_set: bool,
     pub front_polygon_mode: u32,
     pub back_polygon_mode: u32,
     /// The four control words of the texture in each fragment unit, copied when it was set.
@@ -507,6 +509,7 @@ impl Kernel {
                 let s = &mut state.front_stencil;
                 (s.func, s.stencil_fail, s.depth_fail, s.depth_pass) = (a1, a2, a3, extra[0]);
                 (s.compare_mask, s.write_mask) = (extra[1] as u8, extra[2] as u8);
+                state.front_stencil_set = true;
             }
             SCE_GXM_SET_FRONT_POLYGON_MODE => state.front_polygon_mode = a1,
             SCE_GXM_SET_BACK_POLYGON_MODE => state.back_polygon_mode = a1,

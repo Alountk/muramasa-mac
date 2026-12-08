@@ -160,6 +160,11 @@ fn describe_scene(number: u64, scene: &[kernel::DrawCall], prepared: &render::Pr
             done.tint,
             done.blend
         );
+        eprintln!(
+            "      stencil {:?} first vertices {:?}",
+            done.stencil,
+            valid.iter().take(3).collect::<Vec<_>>()
+        );
         // The raw inputs of the vertex stage, for a draw that lands somewhere unexpected.
         if std::env::var_os("MURAMASA_PLAYER_SCENEINFO_RAW").is_some() {
             let floats = |b: &[u8]| -> Vec<f32> {
