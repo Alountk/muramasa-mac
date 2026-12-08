@@ -14,3 +14,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [005 Colour-fill program](005-colour-fill-program.md) | The title's koi was a grey rectangle and the moon washed out |
 | [006 Review process](006-review-process.md) | Findings reached `main` that review had already raised |
 | [007 Texture filtering](007-texture-filtering.md) | Menus looked jagged and frames jumped instead of sliding |
+| [008 Render thread](008-render-thread.md) | Select Play Style and gameplay ran at about 45 ms a frame |
