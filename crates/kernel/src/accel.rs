@@ -154,6 +154,12 @@ impl System {
         let prefix = if at_head { 0 } else { fixed - 1 };
         let fit = budget.checked_sub(prefix)? / routine.per_element;
         let done = u64::from(count).min(fit);
+        // The `bx lr` of a loop that fits to its last element must fit too: else one element is left to the interpreter.
+        let done = if done == u64::from(count) && budget < prefix + done * routine.per_element + 1 {
+            done - 1
+        } else {
+            done
+        };
         if done == 0 {
             return None;
         }
@@ -363,6 +369,18 @@ mod tests {
 
     #[test]
     fn a_loop_longer_than_the_time_slice_left_stops_inside_the_loop() {
+        // The charge never passes the budget: a loop that fits but for its `bx lr` stops one element short.
+        let mut s = system(true);
+        let mut cpu = Cpu::new(0x8124_a046);
+        cpu.thumb = true;
+        cpu.r[0] = DATA;
+        cpu.r[2] = 10;
+        cpu.r[14] = RETURN_SENTINEL | 1;
+        // `cbz` + 10 * 3 + `bx` = 32 instructions: 31 leave the last element and the `bx`.
+        let cost = s.run_hook(&mut cpu, 2, 31).unwrap();
+        assert!(cost <= 31);
+        assert_eq!((cpu.r[2], cpu.r[15]), (1, 0x8124_a048));
+
         let mut s = system(true);
         let mut cpu = Cpu::new(0x8124_a028);
         cpu.thumb = true;
