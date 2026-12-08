@@ -1,0 +1,15 @@
+# Postmortems
+
+One page per defect that cost real investigation time: what the player showed, the root cause, how it was found, the
+fix, the test that now pins it, and the lesson. Pages are written when the fix lands, never reconstructed later.
+Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the reference runtime are black-box only
+(see `CLEANROOM.md`) and also get a row in `docs/SOURCES.md`.
+
+| Page | Symptom |
+| --- | --- |
+| [001 Offscreen scenes](001-offscreen-scenes.md) | The MarvelousAQL logo showed only its text |
+| [002 Persistent buffers and stencil](002-persistent-buffers-and-stencil.md) | The logos' brush strokes were incomplete |
+| [003 Sampler-less fragment programs](003-sampler-less-fragment-programs.md) | The orange swoosh of the logo stayed incomplete |
+| [004 Add-on content](004-addon-content.md) | The add-on selector never appeared |
+| [005 Colour-fill program](005-colour-fill-program.md) | The title's koi was a grey rectangle and the moon washed out |
+| [006 Review process](006-review-process.md) | Findings reached `main` that review had already raised |
