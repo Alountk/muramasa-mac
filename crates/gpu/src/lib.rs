@@ -131,7 +131,8 @@ impl Gpu {
                     operation: wgpu::BlendOperation::Add,
                 },
             };
-            // The target's alpha is never written by the game's draws: keep what is there.
+            // The target is an opaque picture for the window: its alpha is kept for every blend, `Replace` included
+            // (the CPU rasteriser, which draws the offscreen buffers, does replace alpha).
             let alpha = wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::Zero,
                 dst_factor: wgpu::BlendFactor::One,

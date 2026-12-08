@@ -390,7 +390,8 @@ pub enum Blend {
     Subtract,
     /// The draw writes its colour and alpha as they are, with no blending: the output of a fill program, which
     /// the game draws with no blend state (measured: the draw that opens an offscreen scene writes transparent
-    /// black and so clears the buffer the earlier scene left).
+    /// black and so clears the buffer the earlier scene left). The CPU rasteriser replaces alpha too; the GPU backend
+    /// draws finished pictures over an opaque target and replaces the colour only.
     Replace,
 }
 
