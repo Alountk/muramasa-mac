@@ -119,19 +119,24 @@ fn run_at_full_speed() {
 #[cfg(not(target_os = "macos"))]
 fn run_at_full_speed() {}
 
-/// Prints every draw of a scene: its programs, the texture it asked for and what became of it, and the vertices.
-fn describe_scene(number: u64, scene: &[kernel::DrawCall], prepared: &render::PreparedScene) {
-    eprintln!("-- scene {number}: {} draws", scene.len());
-    // `MURAMASA_PLAYER_SCENEINFO_TEX=dir` writes every texture the scene's draws sampled, as `<scene>_<n>.png`.
-    if let Some(dir) = std::env::var_os("MURAMASA_PLAYER_SCENEINFO_TEX") {
-        for (n, t) in prepared.textures.iter().enumerate() {
-            let file = std::path::Path::new(&dir).join(format!("{number}_{n}.png"));
-            let png = render::encode_png(t.width as u32, t.height as u32, &t.rgba);
-            if let Err(e) = std::fs::write(&file, png) {
-                eprintln!("MURAMASA_PLAYER_SCENEINFO_TEX: {}: {e}", file.display());
-            }
+/// `MURAMASA_PLAYER_SCENEINFO_TEX=dir` writes every texture the scene's draws sampled, as `<scene>_<n>.png`. It runs
+/// on the render thread, after the textures read from colour buffers are resolved.
+fn export_textures(number: u64, prepared: &render::PreparedScene) {
+    let Some(dir) = std::env::var_os("MURAMASA_PLAYER_SCENEINFO_TEX") else {
+        return;
+    };
+    for (n, t) in prepared.textures.iter().enumerate() {
+        let file = std::path::Path::new(&dir).join(format!("{number}_{n}.png"));
+        let png = render::encode_png(t.width as u32, t.height as u32, &t.rgba);
+        if let Err(e) = std::fs::write(&file, png) {
+            eprintln!("MURAMASA_PLAYER_SCENEINFO_TEX: {}: {e}", file.display());
         }
     }
+}
+
+/// Prints every draw of a scene (a texture read from a colour buffer shows as 1x1 here: it is filled in later).
+fn describe_scene(number: u64, scene: &[kernel::DrawCall], prepared: &render::PreparedScene) {
+    eprintln!("-- scene {number}: {} draws", scene.len());
     // `MURAMASA_PLAYER_SCENEINFO_VP=0x8142580c` keeps only the draws of that vertex program.
     let only = std::env::var("MURAMASA_PLAYER_SCENEINFO_VP")
         .ok()
@@ -272,11 +277,20 @@ enum Job {
         target: kernel::SceneTarget,
         sync: Option<u32>,
         scene: render::Deferred,
+        /// The scene's number, when its textures are to be exported (`MURAMASA_PLAYER_SCENEINFO_TEX`).
+        export: Option<u64>,
     },
     /// A scene that drew nothing under this sync object: forget what was shown there.
     Forget { sync: u32 },
     /// Hand the picture last drawn for this sync object to the window.
-    Present { sync: u32 },
+    Present { sync: u32, row: TimelineRow },
+}
+
+/// What the timeline file records about a frame, taken when the emulator submitted it.
+struct TimelineRow {
+    game_us: u64,
+    prepare_us: u64,
+    draws: u64,
 }
 
 /// What the render thread tells the emulator's statistics.
@@ -299,6 +313,7 @@ fn render_thread(
     dump: Option<PathBuf>,
     started: Instant,
     stats: Arc<RenderStats>,
+    mut timeline: Option<std::fs::File>,
 ) {
     // Each colour buffer's picture as the scenes drawn into it have left it, and the buffer each fragment sync
     // object's scene drew into.
@@ -314,6 +329,7 @@ fn render_thread(
                 target,
                 sync,
                 scene,
+                export,
             } => {
                 let mut image = buffers
                     .remove(&target.data)
@@ -328,6 +344,9 @@ fn render_thread(
                         buffers.get(&at)
                     }
                 });
+                if let Some(number) = export {
+                    export_textures(number, &prepared);
+                }
                 image.draw(&prepared);
                 stats
                     .draw_us
@@ -337,7 +356,7 @@ fn render_thread(
                     shown.insert(sync, target.data);
                 }
             }
-            Job::Present { sync } => {
+            Job::Present { sync, row } => {
                 let Some(image) = shown.get(&sync).and_then(|data| buffers.get(data)) else {
                     continue;
                 };
@@ -358,6 +377,15 @@ fn render_thread(
                     }
                 }
                 last_hand = at;
+                if let Some(file) = timeline.as_mut() {
+                    use std::io::Write;
+                    // Unbuffered, so a process that ends without joining this thread leaves every row written.
+                    let _ = writeln!(
+                        file,
+                        "{handed},{at},{},{},{}",
+                        row.game_us, row.prepare_us, row.draws
+                    );
+                }
                 if let (Some(dir), Some(picture)) = (&dump, picture) {
                     // Through a temporary name, so closing the window never leaves a truncated `<n>.png`.
                     let file = dir.join(format!("{handed}.png"));
@@ -365,6 +393,7 @@ fn render_thread(
                     if let Err(e) = std::fs::write(&partial, picture.to_png())
                         .and_then(|()| std::fs::rename(&partial, &file))
                     {
+                        let _ = std::fs::remove_file(&partial);
                         eprintln!("MURAMASA_PLAYER_DUMP: {}: {e}", file.display());
                     }
                 }
@@ -453,9 +482,8 @@ fn emulate(
     let (mut prepare_us, mut slept_us, mut asked_us) = (0u64, 0u64, 0u64);
     // `MURAMASA_PLAYER_TIMELINE=file.csv`: one line per frame handed over (index, wall us, game us, prepare us so
     // far, draws so far), for finding where a session stutters.
-    let mut timeline = std::env::var_os("MURAMASA_PLAYER_TIMELINE")
-        .and_then(|f| std::fs::File::create(f).ok())
-        .map(std::io::BufWriter::new);
+    let timeline =
+        std::env::var_os("MURAMASA_PLAYER_TIMELINE").and_then(|f| std::fs::File::create(f).ok());
     let mut px_draws = 0u64;
     // `MURAMASA_PLAYER_SCENEINFO=5,40` prints what the 5th and the 40th scenes handed to the window are made of.
     let scene_info: Vec<u64> = std::env::var("MURAMASA_PLAYER_SCENEINFO")
@@ -464,17 +492,41 @@ fn emulate(
     // The scenes go to the render thread, a few at a time so that the emulator waits for it when it falls behind.
     let render_stats = Arc::new(RenderStats::default());
     let (jobs, render_jobs) = std::sync::mpsc::sync_channel::<Job>(6);
+    let render_handle;
     {
-        let (mailbox, dump, stats) = (mailbox.clone(), dump.clone(), render_stats.clone());
-        std::thread::Builder::new()
-            .name("render".into())
-            .spawn(move || render_thread(render_jobs, mailbox, dump, started, stats))
-            .expect("spawn the render thread");
+        let (mailbox, dump, stats, quit) = (
+            mailbox.clone(),
+            dump.clone(),
+            render_stats.clone(),
+            quit.clone(),
+        );
+        render_handle = Some(
+            std::thread::Builder::new()
+                .name("render".into())
+                .spawn(move || {
+                    // A failure here must close the window as one on the emulator thread does, not leave the last
+                    // picture up while the game goes on unseen.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        render_thread(render_jobs, mailbox, dump, started, stats, timeline)
+                    }));
+                    if result.is_err() {
+                        eprintln!("-- the render thread stopped on a failure (see above)");
+                        quit.store(true, Ordering::Relaxed);
+                    }
+                })
+                .expect("spawn the render thread"),
+        );
     }
     // The shape of each colour buffer as the scenes drawn into it have left it: all the emulator needs of a buffer
     // to prepare a scene that samples it.
     let mut shapes: HashMap<u32, render::BufferShape> = HashMap::new();
     let (mut ended_seen, mut ended_n) = (0u64, 0u64);
+    // A render thread that is gone (it failed) ends the session, as a failure of the emulator does.
+    let send = |job: Job| {
+        if jobs.send(job).is_err() {
+            quit.store(true, Ordering::Relaxed);
+        }
+    };
     let mut capture = |system: &System| {
         tick = tick.wrapping_add(1);
         if tick.is_multiple_of(2048) {
@@ -521,7 +573,7 @@ fn emulate(
                 if target.width == 0 || target.height == 0 {
                     // Nothing was drawn for this sync object: what an earlier scene left under it is not this.
                     if let Some(sync) = ended.sync {
-                        let _ = jobs.send(Job::Forget { sync });
+                        send(Job::Forget { sync });
                     }
                     continue;
                 }
@@ -560,20 +612,15 @@ fn emulate(
                             all.iter().map(|(n, c)| format!("{n:08x}={c}")).collect();
                         eprintln!("-- calls at scene {ended_n}: {}", line.join(" "));
                     }
-                    describe_scene(ended_n, &ended.draws, prepared.scene());
+                    describe_scene(ended_n, &kept, prepared.scene());
                 }
                 shapes.insert(target.data, shape);
-                let sync = ended.sync;
-                if jobs
-                    .send(Job::Scene {
-                        target,
-                        sync,
-                        scene: prepared,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
+                send(Job::Scene {
+                    target,
+                    sync: ended.sync,
+                    scene: prepared,
+                    export: scene_info.contains(&ended_n).then_some(ended_n),
+                });
             }
             prepare_us += preparing.elapsed().as_micros() as u64;
         }
@@ -597,20 +644,13 @@ fn emulate(
                 &mut asked_us,
             );
         }
-        if let Some(file) = timeline.as_mut() {
-            use std::io::Write;
-            let _ = writeln!(
-                file,
-                "{},{},{},{},{}",
-                render_stats.handed.load(Ordering::Relaxed),
-                started.elapsed().as_micros(),
-                system.kernel.now_us(),
-                prepare_us,
-                px_draws
-            );
-        }
-        let _ = jobs.send(Job::Present {
+        send(Job::Present {
             sync: system.kernel.gxm().last_presented,
+            row: TimelineRow {
+                game_us: system.kernel.now_us(),
+                prepare_us,
+                draws: px_draws,
+            },
         });
     };
     let mut failed = false;
@@ -623,6 +663,11 @@ fn emulate(
             failed = true;
             break;
         }
+    }
+    // Let the render thread finish what it was handed (pictures, dumps) before the session is over.
+    drop(jobs);
+    if let Some(handle) = render_handle {
+        let _ = handle.join();
     }
     // The game's main loop runs inside the executable's start routine, so this is only reached when it ends or
     // fails. The bootstrap context the routine returns to is not code (it starts at 0), and the scheduler has no
