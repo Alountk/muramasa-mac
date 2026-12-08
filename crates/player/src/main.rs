@@ -25,7 +25,7 @@ use kernel::System;
 use sce::Module;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use window::Mailbox;
@@ -178,6 +178,10 @@ fn describe_scene(number: u64, scene: &[kernel::DrawCall], prepared: &render::Pr
                     .collect()
             };
             eprintln!("      layout {:?}", draw.vertex_layout);
+            eprintln!(
+                "      fragment uniforms {:?}",
+                floats(&draw.fragment_uniforms)
+            );
             eprintln!("      uniforms {:?}", floats(&draw.vertex_uniforms));
             for (n, st) in draw.stream_data.iter().enumerate() {
                 eprintln!(
@@ -261,6 +265,114 @@ impl Pacer {
     }
 }
 
+/// What the render thread is asked to do, in the order the emulator produced it.
+enum Job {
+    /// An ended scene, prepared, to draw onto the colour buffer it drew into.
+    Scene {
+        target: kernel::SceneTarget,
+        sync: Option<u32>,
+        scene: render::Deferred,
+    },
+    /// A scene that drew nothing under this sync object: forget what was shown there.
+    Forget { sync: u32 },
+    /// Hand the picture last drawn for this sync object to the window.
+    Present { sync: u32 },
+}
+
+/// What the render thread tells the emulator's statistics.
+#[derive(Default)]
+struct RenderStats {
+    /// Microseconds spent resolving and drawing scenes onto their buffers.
+    draw_us: AtomicU64,
+    /// Pictures handed over, and the longest gap in wall microseconds between two, and how many were over 50 ms.
+    handed: AtomicU64,
+    max_gap_us: AtomicU64,
+    long_gaps: AtomicU64,
+}
+
+/// The render thread: owns the colour buffers, draws every ended scene onto its buffer (the game's buffers keep what
+/// they hold from one scene to the next), and hands the picture of a presented frame to the window, or to the dump.
+/// The emulator prepares the scenes, which needs the game's memory, and goes on while this draws them.
+fn render_thread(
+    jobs: std::sync::mpsc::Receiver<Job>,
+    mailbox: Mailbox,
+    dump: Option<PathBuf>,
+    started: Instant,
+    stats: Arc<RenderStats>,
+) {
+    // Each colour buffer's picture as the scenes drawn into it have left it, and the buffer each fragment sync
+    // object's scene drew into.
+    let mut buffers: HashMap<u32, render::BufferImage> = HashMap::new();
+    let mut shown: HashMap<u32, u32> = HashMap::new();
+    let (mut handed, mut last_hand) = (0u64, 0u64);
+    for job in jobs {
+        match job {
+            Job::Forget { sync } => {
+                shown.remove(&sync);
+            }
+            Job::Scene {
+                target,
+                sync,
+                scene,
+            } => {
+                let mut image = buffers
+                    .remove(&target.data)
+                    .filter(|b| b.shape() == render::BufferShape::of(&target))
+                    .unwrap_or_else(|| render::BufferImage::new(&target));
+                let began = Instant::now();
+                // A scene that samples the buffer it draws into reads what the buffer held before it.
+                let prepared = scene.resolve(&|at| {
+                    if at == target.data {
+                        Some(&image)
+                    } else {
+                        buffers.get(&at)
+                    }
+                });
+                image.draw(&prepared);
+                stats
+                    .draw_us
+                    .fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+                buffers.insert(target.data, image);
+                if let Some(sync) = sync {
+                    shown.insert(sync, target.data);
+                }
+            }
+            Job::Present { sync } => {
+                let Some(image) = shown.get(&sync).and_then(|data| buffers.get(data)) else {
+                    continue;
+                };
+                let prepared = render::display_of(image);
+                // For the dump, the CPU renderer draws the scene before it is handed over.
+                let picture = dump.as_ref().map(|_| render::rasterise_scene(&prepared));
+                *mailbox.lock().expect("scene mailbox") = Some(prepared);
+                handed += 1;
+                stats.handed.store(handed, Ordering::Relaxed);
+                // The gap is measured where the picture reaches the window, after any dump work.
+                let at = started.elapsed().as_micros() as u64;
+                if last_hand != 0 {
+                    stats
+                        .max_gap_us
+                        .fetch_max(at - last_hand, Ordering::Relaxed);
+                    if at - last_hand > 50_000 {
+                        stats.long_gaps.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                last_hand = at;
+                if let (Some(dir), Some(picture)) = (&dump, picture) {
+                    // Through a temporary name, so closing the window never leaves a truncated `<n>.png`.
+                    let file = dir.join(format!("{handed}.png"));
+                    let partial = dir.join(format!("{handed}.png.part"));
+                    if let Err(e) = std::fs::write(&partial, picture.to_png())
+                        .and_then(|()| std::fs::rename(&partial, &file))
+                    {
+                        eprintln!("MURAMASA_PLAYER_DUMP: {}: {e}", file.display());
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn emulate(
     eboot: PathBuf,
     modules_dir: PathBuf,
@@ -275,6 +387,10 @@ fn emulate(
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
     system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
     system.kernel.live_buttons = Some(live);
+    // MURAMASA_PLAYER_CALLS=1 counts the calls of each import and prints the counts with every scene described.
+    if std::env::var_os("MURAMASA_PLAYER_CALLS").is_some() {
+        system.kernel.call_counts = Some(HashMap::new());
+    }
     system.kernel.set_keep_scenes_by_sync(true);
     // A scripted controller (`MURAMASA_PAD`, as in the `run` example) held in virtual time, to repeat a session.
     if let Some(spec) = std::env::var_os("MURAMASA_PAD") {
@@ -333,18 +449,31 @@ fn emulate(
     let stats = std::env::var_os("MURAMASA_PLAYER_STATS").is_some();
     let mut last_stats = 0u64;
     let mut tick = 0u32;
-    // For the stats: scenes handed to the window and microseconds spent preparing them.
-    let (mut handed, mut prepare_us, mut slept_us, mut asked_us) = (0u64, 0u64, 0u64, 0u64);
-    // Wall time of the last scene handed over, the longest gap between two and how many were over 50 ms (stats).
-    let (mut last_hand, mut max_gap_us, mut long_gaps) = (0u64, 0u64, 0u64);
+    // For the stats: microseconds the emulator spent preparing scenes, and the time it slept to keep to the wall clock.
+    let (mut prepare_us, mut slept_us, mut asked_us) = (0u64, 0u64, 0u64);
+    // `MURAMASA_PLAYER_TIMELINE=file.csv`: one line per frame handed over (index, wall us, game us, prepare us so
+    // far, draws so far), for finding where a session stutters.
+    let mut timeline = std::env::var_os("MURAMASA_PLAYER_TIMELINE")
+        .and_then(|f| std::fs::File::create(f).ok())
+        .map(std::io::BufWriter::new);
+    let mut px_draws = 0u64;
     // `MURAMASA_PLAYER_SCENEINFO=5,40` prints what the 5th and the 40th scenes handed to the window are made of.
     let scene_info: Vec<u64> = std::env::var("MURAMASA_PLAYER_SCENEINFO")
         .map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect())
         .unwrap_or_default();
-    // Each colour buffer's picture as the scenes drawn into it have left it, the buffer each fragment sync object's
-    // scene drew into, and how many scenes have been drawn onto them.
-    let mut buffers: HashMap<u32, render::BufferImage> = HashMap::new();
-    let mut shown: HashMap<u32, u32> = HashMap::new();
+    // The scenes go to the render thread, a few at a time so that the emulator waits for it when it falls behind.
+    let render_stats = Arc::new(RenderStats::default());
+    let (jobs, render_jobs) = std::sync::mpsc::sync_channel::<Job>(6);
+    {
+        let (mailbox, dump, stats) = (mailbox.clone(), dump.clone(), render_stats.clone());
+        std::thread::Builder::new()
+            .name("render".into())
+            .spawn(move || render_thread(render_jobs, mailbox, dump, started, stats))
+            .expect("spawn the render thread");
+    }
+    // The shape of each colour buffer as the scenes drawn into it have left it: all the emulator needs of a buffer
+    // to prepare a scene that samples it.
+    let mut shapes: HashMap<u32, render::BufferShape> = HashMap::new();
     let (mut ended_seen, mut ended_n) = (0u64, 0u64);
     let mut capture = |system: &System| {
         tick = tick.wrapping_add(1);
@@ -352,14 +481,21 @@ fn emulate(
             let wall = started.elapsed().as_micros() as u64;
             if stats && wall / 5_000_000 != last_stats {
                 last_stats = wall / 5_000_000;
+                let handed = render_stats.handed.load(Ordering::Relaxed);
                 eprintln!(
-                    "-- stats: game time {:.1} s, wall time {:.1} s, frames {total}, scenes {handed}, {:.1} ms to prepare one, slept {:.1} s of {:.1} s asked, longest gap {:.0} ms, {long_gaps} over 50 ms",
+                    "-- split: prepare {:.1} s, render thread {:.1} s, draws {px_draws}",
+                    prepare_us as f64 / 1e6,
+                    render_stats.draw_us.load(Ordering::Relaxed) as f64 / 1e6,
+                );
+                eprintln!(
+                    "-- stats: game time {:.1} s, wall time {:.1} s, frames {total}, scenes {handed}, {:.1} ms to prepare one, slept {:.1} s of {:.1} s asked, longest gap {:.0} ms, {} over 50 ms",
                     system.kernel.now_us() as f64 / 1e6,
                     wall as f64 / 1e6,
                     prepare_us as f64 / 1000.0 / handed.max(1) as f64,
                     slept_us as f64 / 1e6,
                     asked_us as f64 / 1e6,
-                    max_gap_us as f64 / 1000.0
+                    render_stats.max_gap_us.load(Ordering::Relaxed) as f64 / 1000.0,
+                    render_stats.long_gaps.load(Ordering::Relaxed)
                 );
             }
             if paced {
@@ -373,9 +509,9 @@ fn emulate(
                 );
             }
         }
-        // Every scene that ended since the last look is drawn onto its colour buffer's present contents: the
-        // game's buffers keep what they hold from one scene to the next, and the textures are read while the
-        // game's memory still holds what the scene drew with.
+        // Every scene that ended since the last look is prepared here, while the game's memory still holds what the
+        // scene drew with, and drawn by the render thread onto its colour buffer's present contents: the game's
+        // buffers keep what they hold from one scene to the next.
         let draws = system.kernel.draws();
         if draws.ended_total() > ended_seen {
             let preparing = Instant::now();
@@ -385,38 +521,58 @@ fn emulate(
                 if target.width == 0 || target.height == 0 {
                     // Nothing was drawn for this sync object: what an earlier scene left under it is not this.
                     if let Some(sync) = ended.sync {
-                        shown.remove(&sync);
+                        let _ = jobs.send(Job::Forget { sync });
                     }
                     continue;
                 }
-                let mut image = buffers
-                    .remove(&target.data)
-                    .filter(|b| {
-                        b.picture.width == target.width as usize
-                            && b.picture.height == target.height as usize
-                            && b.stride == target.stride
-                            && b.format == target.format
-                    })
-                    .unwrap_or_else(|| render::BufferImage::new(&target));
-                // A scene that samples the buffer it draws into reads what the buffer held before it.
-                let own = ended
-                    .draws
-                    .iter()
-                    .any(|d| d.state.fragment_textures[0].is_some_and(|w| w[2] & !3 == target.data))
-                    .then(|| image.clone());
-                let prepared =
-                    render::prepare_scene_with(&ended.draws, &system.memory, &|at| match &own {
-                        Some(before) if at == target.data => Some(before),
-                        _ => buffers.get(&at),
-                    });
+                // MURAMASA_PLAYER_ONLY_DRAWS=0,1 draws only those draws of every scene (a diagnostic aid).
+                let kept: Vec<_> = match std::env::var("MURAMASA_PLAYER_ONLY_DRAWS") {
+                    Ok(list) => {
+                        let list: Vec<usize> =
+                            list.split(',').filter_map(|n| n.parse().ok()).collect();
+                        ended
+                            .draws
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| list.contains(i))
+                            .map(|(_, d)| d.clone())
+                            .collect()
+                    }
+                    Err(_) => ended.draws.clone(),
+                };
+                px_draws += kept.len() as u64;
+                // The scene's own buffer counts as it is now: a scene that samples the buffer it draws into reads
+                // what the buffer held before it.
+                let shape = render::BufferShape::of(&target);
+                let prepared = render::prepare_scene_deferred(&kept, &system.memory, &|at| {
+                    if at == target.data {
+                        Some(shape)
+                    } else {
+                        shapes.get(&at).copied()
+                    }
+                });
                 ended_n += 1;
                 if scene_info.contains(&ended_n) {
-                    describe_scene(ended_n, &ended.draws, &prepared);
+                    if let Some(counts) = &system.kernel.call_counts {
+                        let mut all: Vec<_> = counts.iter().collect();
+                        all.sort();
+                        let line: Vec<_> =
+                            all.iter().map(|(n, c)| format!("{n:08x}={c}")).collect();
+                        eprintln!("-- calls at scene {ended_n}: {}", line.join(" "));
+                    }
+                    describe_scene(ended_n, &ended.draws, prepared.scene());
                 }
-                image.draw(&prepared);
-                buffers.insert(target.data, image);
-                if let Some(sync) = ended.sync {
-                    shown.insert(sync, target.data);
+                shapes.insert(target.data, shape);
+                let sync = ended.sync;
+                if jobs
+                    .send(Job::Scene {
+                        target,
+                        sync,
+                        scene: prepared,
+                    })
+                    .is_err()
+                {
+                    return;
                 }
             }
             prepare_us += preparing.elapsed().as_micros() as u64;
@@ -430,15 +586,6 @@ fn emulate(
         if total % every != 0 {
             return;
         }
-        let Some(image) = shown
-            .get(&system.kernel.gxm().last_presented)
-            .and_then(|data| buffers.get(data))
-        else {
-            return;
-        };
-        let preparing = Instant::now();
-        let prepared = render::display_of(image);
-        prepare_us += preparing.elapsed().as_micros() as u64;
         // Hand the picture over at its own moment of game time, not in a burst with the frames around it.
         if paced {
             pace(
@@ -450,27 +597,21 @@ fn emulate(
                 &mut asked_us,
             );
         }
-        handed += 1;
-        // For the dump, the CPU renderer draws the scene before it is handed over.
-        let picture = dump.as_ref().map(|_| render::rasterise_scene(&prepared));
-        *mailbox.lock().expect("scene mailbox") = Some(prepared);
-        // The gap is measured where the picture reaches the window, after any dump work.
-        let at = started.elapsed().as_micros() as u64;
-        if last_hand != 0 {
-            max_gap_us = max_gap_us.max(at - last_hand);
-            long_gaps += u64::from(at - last_hand > 50_000);
+        if let Some(file) = timeline.as_mut() {
+            use std::io::Write;
+            let _ = writeln!(
+                file,
+                "{},{},{},{},{}",
+                render_stats.handed.load(Ordering::Relaxed),
+                started.elapsed().as_micros(),
+                system.kernel.now_us(),
+                prepare_us,
+                px_draws
+            );
         }
-        last_hand = at;
-        if let (Some(dir), Some(picture)) = (&dump, picture) {
-            // Through a temporary name, so closing the window never leaves a truncated `<n>.png`.
-            let file = dir.join(format!("{handed}.png"));
-            let partial = dir.join(format!("{handed}.png.part"));
-            if let Err(e) = std::fs::write(&partial, picture.to_png())
-                .and_then(|()| std::fs::rename(&partial, &file))
-            {
-                eprintln!("MURAMASA_PLAYER_DUMP: {}: {e}", file.display());
-            }
-        }
+        let _ = jobs.send(Job::Present {
+            sync: system.kernel.gxm().last_presented,
+        });
     };
     let mut failed = false;
     for (name, start) in starts {

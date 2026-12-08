@@ -162,6 +162,8 @@ pub struct Kernel {
     /// Print the string and memory-copy calls of the C library with the start of their pointer arguments to stderr;
     /// a diagnostic aid.
     pub trace_libc: bool,
+    /// How many times each import has been called, by NID, when this is `Some`; a diagnostic aid.
+    pub call_counts: Option<HashMap<u32, u64>>,
     /// Buttons held at given times of virtual time; the controller reports none outside these windows.
     pub pad_script: Vec<PadPress>,
     /// Buttons held right now by a live source (a window's keyboard); added to the script's.
@@ -219,6 +221,7 @@ impl Kernel {
             vfs: io::Vfs::default(),
             trace_io: false,
             trace_libc: false,
+            call_counts: None,
             pad_script: Vec::new(),
             live_buttons: None,
             files: io::Files::default(),
@@ -360,6 +363,9 @@ impl Kernel {
     pub fn call(&mut self, nid: u32, cpu: &mut Cpu, memory: &mut Memory) -> Result<Flow, Error> {
         if self.trace_libc {
             io::Vfs::trace_libc_call(nid, cpu, memory);
+        }
+        if let Some(counts) = &mut self.call_counts {
+            *counts.entry(nid).or_default() += 1;
         }
         if let Some(&address) = self.exports.get(&nid) {
             // A loaded module provides this function: continue in its code, with `lr` still the caller's.

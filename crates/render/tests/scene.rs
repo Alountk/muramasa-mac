@@ -939,6 +939,37 @@ mod offscreen {
     }
 
     #[test]
+    fn a_scene_prepared_knowing_only_the_shape_of_the_buffers_resolves_to_the_same_scene() {
+        let targets = HashMap::from([(BUFFER, image(green_screen()))]);
+        let d = sampling_centre(buffer_texture());
+        let direct =
+            prepare_scene_with(std::slice::from_ref(&d), &memory(), &|at| targets.get(&at));
+        // Only the shape is known while preparing; the picture is read when the scene is resolved.
+        let deferred = prepare_scene_deferred(&[d], &memory(), &|at| {
+            targets.get(&at).map(BufferImage::shape)
+        });
+        let placeholder = &deferred.scene().textures[0];
+        assert_eq!((placeholder.width, placeholder.height), (1, 1));
+        let resolved = deferred.resolve(&|at| targets.get(&at));
+        assert_eq!(resolved.textures, direct.textures);
+        assert_eq!(rasterise_scene(&resolved).pixel(480, 272), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn a_buffer_that_cannot_be_read_as_a_texture_is_decoded_from_memory_when_preparing() {
+        // A surface format with another base format than the four-byte colour: not read from the buffer.
+        let mut odd = green_screen();
+        odd.format = 0x0100_0000;
+        let targets = HashMap::from([(BUFFER, image(odd))]);
+        let d = sampling_centre(buffer_texture());
+        let deferred = prepare_scene_deferred(&[d], &memory(), &|at| {
+            targets.get(&at).map(BufferImage::shape)
+        });
+        // Nothing is waiting for a buffer: the slot holds what the memory gave (here, nothing readable).
+        assert!(deferred.scene().draws[0].texture.is_none());
+    }
+
+    #[test]
     fn a_texture_that_is_a_colour_buffer_shows_the_scene_that_drew_into_it() {
         let targets = HashMap::from([(BUFFER, image(green_screen()))]);
         let d = sampling_centre(buffer_texture());
