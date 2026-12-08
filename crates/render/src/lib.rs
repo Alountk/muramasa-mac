@@ -173,11 +173,10 @@ fn uv_register(draw: &DrawCall) -> u16 {
         .unwrap_or(REG_UV)
 }
 
-fn read_vertex(draw: &DrawCall, index: u32) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
+fn read_vertex(draw: &DrawCall, index: u32, uv_reg: u16) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
     let mut position = None;
     let mut colour = [1.0f32; 4];
     let mut uv = [0.0f32; 2];
-    let uv_reg = uv_register(draw);
     for a in &draw.vertex_layout.attributes {
         let stream = draw.stream_data.get(a.stream_index as usize)?;
         let stride = draw
@@ -231,9 +230,10 @@ fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
     // Without coordinates there is little to tell the two spaces apart: a draw is clip space only when it covers the
     // whole of -1..1 on both axes (a full-screen quad, or the triangle (-1,-1) (3,-1) (-1,3)).
     let bound = if has_uv { 1.5 } else { 3.5 };
+    let uv_reg = uv_register(draw);
     let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
     for &i in &draw.indices {
-        let Some(([x, y], _, _)) = read_vertex(draw, i) else {
+        let Some(([x, y], _, _)) = read_vertex(draw, i, uv_reg) else {
             return false;
         };
         if !(x.abs() <= bound && y.abs() <= bound) {
@@ -258,8 +258,9 @@ fn shade_vertex(
     viewport: [f32; 6],
     index: u32,
     clip_space: bool,
+    uv_reg: u16,
 ) -> Option<Vertex> {
-    let ([px, py], colour, uv) = read_vertex(draw, index)?;
+    let ([px, py], colour, uv) = read_vertex(draw, index, uv_reg)?;
     // A column-major 4x4 matrix applied to (x, y, 0, 1), when the program has one.
     let m = |i: usize| uniforms.get(i).copied().unwrap_or(0.0);
     let (cx, cy, cw) = if uniforms.len() >= 16 && !clip_space {
@@ -675,6 +676,7 @@ pub fn prepare_scene_with<'t>(
         };
         let has_texture = texture.is_some();
         let clip_space = takes_clip_space(draw, &uniforms);
+        let uv_reg = uv_register(draw);
         let tint = match uniforms.get(18..22) {
             Some(t) => [t[0], t[1], t[2], t[3]],
             None => [1.0; 4],
@@ -687,7 +689,7 @@ pub fn prepare_scene_with<'t>(
             .indices
             .iter()
             .map(|&i| {
-                shade_vertex(draw, &uniforms, viewport, i, clip_space).map(|mut v| {
+                shade_vertex(draw, &uniforms, viewport, i, clip_space, uv_reg).map(|mut v| {
                     // A clip-space program's coordinates are already 0..1: the scale belongs to the other programs.
                     if has_texture && !clip_space {
                         v.uv = [v.uv[0] * scale[0], v.uv[1] * scale[1]];
