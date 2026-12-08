@@ -499,6 +499,12 @@ impl Gpu {
         })
     }
 
+    /// The largest whole multiple of the game's 960 x 544 a colour buffer can be drawn at on this GPU.
+    pub fn max_scale(&self) -> u32 {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        (limit / WIDTH as u32).min(limit / HEIGHT as u32).max(1)
+    }
+
     /// A colour buffer of `width` x `height` game pixels kept on the GPU at `scale` times that size, transparent black
     /// and with a cleared stencil, to be drawn into with [`Gpu::draw_onto`]. A size over the GPU's limit is an error.
     pub fn new_buffer(&self, width: u32, height: u32, scale: u32) -> Result<GpuBuffer, String> {
@@ -783,7 +789,9 @@ impl Gpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: BUFFER_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let (bw, bh) = buffer.size();
@@ -801,6 +809,44 @@ impl Gpu {
         );
         self.queue.submit(Some(encoder.finish()));
         Ok(texture)
+    }
+
+    /// `buffer` redrawn at `scale` times the game's size, as a new buffer: what it holds is enlarged (or reduced) with
+    /// the bilinear filter, colour and alpha as they are. The stencil is not kept (it starts at zero in every scene).
+    pub fn rescaled(&self, buffer: &GpuBuffer, scale: u32) -> Result<GpuBuffer, String> {
+        let target = self.new_buffer(buffer.width, buffer.height, scale)?;
+        let corner = |x: f32, y: f32| {
+            Some(render::Vertex {
+                x,
+                y,
+                colour: [1.0; 4],
+                uv: [x / WIDTH as f32, y / HEIGHT as f32],
+            })
+        };
+        let (w, h) = (WIDTH as f32, HEIGHT as f32);
+        let scene = PreparedScene {
+            draws: vec![render::PreparedDraw {
+                vertices: vec![
+                    corner(0.0, 0.0),
+                    corner(0.0, h),
+                    corner(w, h),
+                    corner(w, 0.0),
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                texture: Some(0),
+                tint: [1.0; 4],
+                blend: Blend::Replace,
+                stencil: None,
+            }],
+            textures: vec![render::Texture {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+                linear: true,
+            }],
+        };
+        self.draw_onto(&target, &scene, &[(0, &buffer.view)])?;
+        Ok(target)
     }
 
     /// A copy of what `buffer` holds now, which later draws into the buffer do not change: the picture to show.

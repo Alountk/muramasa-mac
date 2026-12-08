@@ -16,7 +16,14 @@ use winit::window::{Window, WindowId};
 
 /// Where the emulator leaves its newest scene; the window takes it and draws it. A scene the window did not get to
 /// is replaced by a newer one.
-pub type Mailbox = Arc<Mutex<Option<PreparedScene>>>;
+pub type Mailbox = Arc<Mutex<Option<Frame>>>;
+
+/// What the window is handed to show: a prepared scene to draw (the CPU render path), or the finished picture of a
+/// colour buffer kept on the GPU, at the scale the buffers are drawn at.
+pub enum Frame {
+    Scene(PreparedScene),
+    Picture(wgpu::Texture),
+}
 
 /// The button a key stands for (the game's controller on the keyboard), or 0 for a key that is not one.
 /// Keys are physical positions, so the layout of the keyboard does not matter.
@@ -78,13 +85,18 @@ pub struct Config {
     pub live: Arc<AtomicU32>,
     pub quit: Arc<AtomicBool>,
     pub mailbox: Mailbox,
+    /// Where the window sends the GPU it opened and the whole multiple of 960 x 544 its pixels make, for the render
+    /// thread to draw the colour buffers with at that size. Dropped unused when the window cannot open.
+    pub gpu: std::sync::mpsc::Sender<(Arc<Gpu>, u32)>,
 }
 
 struct Graphics {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    gpu: Gpu,
+    gpu: Arc<Gpu>,
+    /// The multiple of 960 x 544 the render thread was last told to draw the buffers at.
+    buffers_at: u32,
     /// The picture to save and when, until it has been saved.
     shot: Option<(Shot, Instant)>,
     /// Set when the last `draw` handed a picture to the surface (not when it could not get one).
@@ -125,9 +137,10 @@ impl Graphics {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&device, &config);
-        let gpu = Gpu::new(device, queue, config.format);
+        let gpu = Arc::new(Gpu::new(device, queue, config.format));
         Ok(Graphics {
             presented: false,
+            buffers_at: 1,
             window,
             surface,
             config,
@@ -145,10 +158,10 @@ impl Graphics {
         self.surface.configure(self.gpu.device(), &self.config);
     }
 
-    /// Draws and presents `scene`. True when the picture should be tried again at once: the surface was out of date
+    /// Draws and presents `shown`. True when the picture should be tried again at once: the surface was out of date
     /// and has just been configured again. A window that cannot be drawn in (hidden, minimised) is not retried in a
     /// loop; it is drawn when it shows again (`WindowEvent::Occluded`) or the next scene comes.
-    fn draw(&mut self, scene: &PreparedScene) -> bool {
+    fn draw(&mut self, shown: &Frame) -> bool {
         use wgpu::CurrentSurfaceTexture as Current;
         self.presented = false;
         let frame = match self.surface.get_current_texture() {
@@ -164,10 +177,19 @@ impl Graphics {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        if let Err(e) = self
-            .gpu
-            .draw_fitted(scene, &view, self.config.width, self.config.height)
-        {
+        let drawn = match shown {
+            Frame::Scene(scene) => {
+                self.gpu
+                    .draw_fitted(scene, &view, self.config.width, self.config.height)
+            }
+            Frame::Picture(texture) => self.gpu.show(
+                &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                &view,
+                self.config.width,
+                self.config.height,
+            ),
+        };
+        if let Err(e) = drawn {
             eprintln!("-- cannot draw the scene: {e}");
         }
         self.save_shot(&frame.texture);
@@ -260,7 +282,7 @@ struct App {
     graphics: Option<Graphics>,
     held: Held,
     /// The newest scene taken from the mailbox, drawn again when the window is resized.
-    scene: Option<PreparedScene>,
+    scene: Option<Frame>,
     redraw: bool,
     /// Why the window could not be opened, for `run` to return.
     failure: Option<String>,
@@ -291,7 +313,15 @@ impl ApplicationHandler for App {
             }
         };
         match Graphics::new(window, self.config.shot.take()) {
-            Ok(g) => {
+            Ok(mut g) => {
+                // The buffers get at least the window's real pixels (at most 8 times the game's size).
+                let pixels = g.window.inner_size().width;
+                let buffers_at = pixels
+                    .div_ceil(WIDTH as u32)
+                    .clamp(1, 8)
+                    .min(g.gpu.max_scale());
+                g.buffers_at = buffers_at;
+                let _ = self.config.gpu.send((g.gpu.clone(), buffers_at));
                 g.window.request_redraw();
                 self.graphics = Some(g);
             }
@@ -309,6 +339,16 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(g) = &mut self.graphics {
                     g.resize(size.width, size.height);
+                    // A window that grew past the pixels the buffers are drawn at asks for bigger ones.
+                    let needed = size
+                        .width
+                        .div_ceil(WIDTH as u32)
+                        .clamp(1, 8)
+                        .min(g.gpu.max_scale());
+                    if needed > g.buffers_at {
+                        g.buffers_at = needed;
+                        let _ = self.config.gpu.send((g.gpu.clone(), needed));
+                    }
                 }
                 self.redraw = true;
             }
