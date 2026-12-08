@@ -454,7 +454,7 @@ fn render_thread(
                         let mut image = gpu.read_image(&texture, w, h).ok()?;
                         // Shown over the black screen: opaque.
                         image.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
-                        Some(render::encode_png(w as u32, h as u32, &image.rgba))
+                        Some(render::encode_png(w, h, &image.rgba))
                     });
                     (png, window::Frame::Picture(texture))
                 } else {
