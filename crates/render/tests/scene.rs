@@ -1675,12 +1675,16 @@ mod filtering {
 }
 
 /// A full-screen quad whose vertices carry two sets (position, colour) and one texture coordinate, drawn with the
-/// two-set vertex program `81428b94` at `rate`: the first set is `first`, the second `second`.
-fn morphed_pixel(first: [u8; 4], second: [u8; 4], rate: f32) -> [u8; 4] {
-    morphed_pixel_with_regs(first, second, rate, [0, 4, 8, 12, 16])
-}
-
-fn morphed_pixel_with_regs(first: [u8; 4], second: [u8; 4], rate: f32, regs: [u16; 5]) -> [u8; 4] {
+/// two-set vertex program `81428b94` at `rate`: the first set is `first`, the second `second`, placed by `place`.
+/// Returns the pixel at `probe`.
+fn morphed_draw(
+    first: [u8; 4],
+    second: [u8; 4],
+    rate: f32,
+    regs: [u16; 5],
+    place: fn([f32; 2]) -> [f32; 2],
+    probe: (usize, usize),
+) -> [u8; 4] {
     let attribute = |offset, format, count, reg| VertexAttribute {
         stream_index: 0,
         offset,
@@ -1696,7 +1700,7 @@ fn morphed_pixel_with_regs(first: [u8; 4], second: [u8; 4], rate: f32, regs: [u1
         }
         data.extend(first);
         data.extend([0u8; 8]);
-        for f in c {
+        for f in place(c) {
             data.extend(f.to_le_bytes());
         }
         data.extend(second);
@@ -1719,7 +1723,11 @@ fn morphed_pixel_with_regs(first: [u8; 4], second: [u8; 4], rate: f32, regs: [u1
     let mut uniforms = pixel_projection(1.0 / 512.0);
     uniforms.extend(rate.to_le_bytes());
     d.vertex_uniforms = uniforms;
-    render_scene(&[d], &memory()).pixel(480, 272)
+    render_scene(&[d], &memory()).pixel(probe.0, probe.1)
+}
+
+fn morphed_pixel(first: [u8; 4], second: [u8; 4], rate: f32) -> [u8; 4] {
+    morphed_draw(first, second, rate, [0, 4, 8, 12, 16], |c| c, (480, 272))
 }
 
 #[test]
@@ -1737,7 +1745,20 @@ fn a_morph_program_with_another_register_order_is_read_by_register() {
     // (the first position and colour set), so the second set's colour never shows.
     let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
     assert_eq!(
-        morphed_pixel_with_regs(red, green, 1.0, [0, 4, 8, 16, 12]),
+        morphed_draw(red, green, 1.0, [0, 4, 8, 16, 12], |c| c, (480, 272)),
         [255, 0, 0, 255]
+    );
+}
+
+#[test]
+fn a_morphed_draw_is_not_taken_for_clip_space_from_its_first_set() {
+    // The first set spans -1..1, which alone would read as clip space (no matrix). The program blends the sets and
+    // goes through the matrix like every sprite program: the second set (x 100..300, y -100..100 pixels, at rate 1)
+    // covers pixel (700, 272) under the pixel projection; read as clip coordinates it would be off the picture.
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    let far = |c: [f32; 2]| [200.0 + 100.0 * c[0], 100.0 * c[1]];
+    assert_eq!(
+        morphed_draw(red, green, 1.0, [0, 4, 8, 12, 16], far, (700, 272)),
+        [0, 255, 0, 255]
     );
 }

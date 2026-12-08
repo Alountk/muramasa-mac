@@ -288,7 +288,12 @@ fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
         }
         _ => false,
     };
-    if !projection {
+    // A morphing program's positions are blended later, by the matrix: its first set says nothing of the space.
+    let morphs = draw
+        .indices
+        .first()
+        .is_some_and(|&i| read_morphed(draw, i, uniforms).is_some());
+    if !projection || morphs {
         return false;
     }
     let has_uv = draw
