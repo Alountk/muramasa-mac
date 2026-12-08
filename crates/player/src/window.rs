@@ -212,8 +212,39 @@ impl Graphics {
     }
 }
 
+/// How long each new picture stays on screen, counted in 60 Hz refreshes (`MURAMASA_PLAYER_CADENCE=1` prints the
+/// counts every ten seconds): a game at 30 pictures a second should hold each for exactly two.
+#[derive(Default)]
+struct Cadence {
+    last: Option<Instant>,
+    /// Pictures held for one, two, three and four or more refreshes.
+    counts: [u64; 4],
+    printed: Option<Instant>,
+}
+
+impl Cadence {
+    /// A new picture has just been presented.
+    fn shown(&mut self, now: Instant) {
+        if let Some(last) = self.last {
+            let refreshes = (now.duration_since(last).as_secs_f64() * 60.0).round() as usize;
+            self.counts[refreshes.clamp(1, 4) - 1] += 1;
+        }
+        self.last = Some(now);
+        let printed = *self.printed.get_or_insert(now);
+        if now.duration_since(printed) >= Duration::from_secs(10) {
+            self.printed = Some(now);
+            let [one, two, three, more] = self.counts;
+            eprintln!("-- cadence: held 1 refresh {one}, 2 {two}, 3 {three}, 4+ {more}");
+            self.counts = [0; 4];
+        }
+    }
+}
+
 struct App {
     config: Config,
+    /// Set when the picture in `scene` has not been presented yet.
+    fresh: bool,
+    cadence: Option<Cadence>,
     graphics: Option<Graphics>,
     held: Held,
     /// The newest scene taken from the mailbox, drawn again when the window is resized.
@@ -294,6 +325,11 @@ impl ApplicationHandler for App {
                     (Some(g), Some(scene)) => g.draw(scene),
                     _ => false,
                 };
+                if !self.redraw && std::mem::take(&mut self.fresh) {
+                    if let Some(c) = &mut self.cadence {
+                        c.shown(Instant::now());
+                    }
+                }
             }
             _ => {}
         }
@@ -307,6 +343,7 @@ impl ApplicationHandler for App {
         if let Some(scene) = self.config.mailbox.lock().expect("scene mailbox").take() {
             self.scene = Some(scene);
             self.redraw = true;
+            self.fresh = true;
         }
         // A requested picture of the window waits for its time with nothing else to draw: wake it up for that.
         let shot_due =
@@ -325,6 +362,8 @@ pub fn run(config: Config) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("cannot start the event loop: {e}"))?;
     let mut app = App {
         config,
+        fresh: false,
+        cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
         graphics: None,
         held: Held::default(),
         scene: None,
@@ -340,6 +379,20 @@ pub fn run(config: Config) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_held_for_n_refreshes_is_counted_under_n() {
+        let start = Instant::now();
+        let mut c = Cadence::default();
+        // Pictures shown 33 ms, 17 ms, 50 ms and 100 ms after the previous one: two, one, three, four or more.
+        let mut at = start;
+        c.shown(at);
+        for ms in [33, 17, 50, 100] {
+            at += Duration::from_millis(ms);
+            c.shown(at);
+        }
+        assert_eq!(c.counts, [1, 1, 1, 1]);
+    }
 
     #[test]
     fn keys_stand_for_the_buttons_they_always_did() {
