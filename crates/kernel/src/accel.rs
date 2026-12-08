@@ -76,17 +76,22 @@ pub(crate) const ROUTINES: &[Routine] = &[
 ];
 
 impl System {
+    /// Whether the guest's code at the routine's entry is exactly the code the replacement was written from.
+    fn matches(&self, r: &Routine) -> bool {
+        self.memory
+            .read(r.entry, r.code.len() * 2)
+            .is_ok_and(|bytes| {
+                bytes
+                    .chunks_exact(2)
+                    .zip(r.code)
+                    .all(|(b, &h)| u16::from_le_bytes([b[0], b[1]]) == h)
+            })
+    }
+
     /// Registers the replacement of every known routine whose code the guest holds unchanged.
     pub(crate) fn install_accelerators(&mut self) {
         for (i, r) in ROUTINES.iter().enumerate() {
-            let Ok(bytes) = self.memory.read(r.entry, r.code.len() * 2) else {
-                continue;
-            };
-            let same = bytes
-                .chunks_exact(2)
-                .zip(r.code)
-                .all(|(b, &h)| u16::from_le_bytes([b[0], b[1]]) == h);
-            if same {
+            if self.matches(r) {
                 let page = (r.entry >> 12) as usize;
                 self.hook_pages[page >> 6] |= 1 << (page & 63);
                 self.hooks.insert(r.entry, i);
@@ -98,6 +103,10 @@ impl System {
     /// block, an odd return address, a range that is not mapped or overlaps): the interpreter then runs it.
     pub(crate) fn run_hook(&mut self, cpu: &mut Cpu, which: usize) -> Option<u64> {
         let routine = &ROUTINES[which];
+        // The code may have been written since the hook was installed: the interpreter runs what is there now.
+        if !self.matches(routine) {
+            return None;
+        }
         if cpu.it != 0 || cpu.r[14] & 1 == 0 {
             return None;
         }
@@ -113,6 +122,8 @@ impl System {
         let mut last = None;
         if count != 0 {
             let end = u64::from(dst) + u64::from(bytes);
+            // An unmapped destination is the interpreter's to fault on, before anything is allocated.
+            self.memory.read(dst, bytes as usize).ok()?;
             match routine.kind {
                 Kind::ZeroBytes | Kind::ZeroWords => {
                     self.memory.fill(dst, 0, bytes).ok()?;
@@ -160,7 +171,13 @@ impl System {
         // `bx lr`.
         cpu.thumb = true;
         cpu.r[15] = cpu.r[14] & !1;
-        Some(u64::from(count) * routine.per_element + 3)
+        // The fixed part: `movs`, `cbz` and `bx` for the zeroing routines, `cbz` and `bx` for the others.
+        let fixed = if matches!(routine.kind, Kind::ZeroBytes | Kind::ZeroWords) {
+            3
+        } else {
+            2
+        };
+        Some(u64::from(count) * routine.per_element + fixed)
     }
 }
 
@@ -250,6 +267,35 @@ mod tests {
                 r.kind
             );
         }
+    }
+
+    #[test]
+    fn code_written_after_the_install_is_interpreted() {
+        let mut s = system(true);
+        // `movs r2, #1` instead of `#0`: the loop now fills with ones.
+        s.memory
+            .write(0x8124_a028, &0x2201u16.to_le_bytes())
+            .unwrap();
+        let mut cpu = Cpu::new(0x8124_a028);
+        cpu.thumb = true;
+        cpu.r[0] = DATA;
+        cpu.r[1] = 4;
+        cpu.r[14] = RETURN_SENTINEL | 1;
+        while cpu.r[15] != RETURN_SENTINEL {
+            s.step(&mut cpu).unwrap();
+        }
+        assert_eq!(s.memory.read(DATA, 4).unwrap(), [1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn an_unmapped_destination_faults_in_the_interpreter_without_a_big_allocation() {
+        let mut s = system(true);
+        let mut cpu = Cpu::new(0x8124_a046);
+        cpu.thumb = true;
+        cpu.r[0] = 0x1000_0000;
+        cpu.r[2] = 0x3fff_ffff;
+        cpu.r[14] = RETURN_SENTINEL | 1;
+        assert!(s.run_hook(&mut cpu, 2).is_none());
     }
 
     #[test]

@@ -870,7 +870,9 @@ impl System {
         let page = (cpu.r[15] >> 12) as usize;
         if self.hook_pages[page >> 6] >> (page & 63) & 1 != 0 {
             if let Some(&which) = self.hooks.get(&cpu.r[15]) {
+                let entry = cpu.r[15];
                 if let Some(cost) = self.run_hook(cpu, which) {
+                    self.check_watch(cpu, "a native routine", entry);
                     // The loop's instructions go on the virtual clock as if they had run.
                     if self.kernel.advance(cost) && cpu.r[15] != RETURN_SENTINEL {
                         self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
