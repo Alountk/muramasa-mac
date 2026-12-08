@@ -3,6 +3,7 @@
 use gpu::Gpu;
 use kernel::button;
 use render::{PreparedScene, HEIGHT, WIDTH};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -241,7 +242,11 @@ impl Cadence {
         if now.duration_since(printed) >= Duration::from_secs(10) {
             self.printed = Some(now);
             let [one, two, three, more] = self.counts;
-            eprintln!("-- cadence: gap of 1 refresh {one}, 2 {two}, 3 {three}, 4+ {more}");
+            // Ignoring a failed write: a closed stderr must not stop the window.
+            let _ = writeln!(
+                std::io::stderr(),
+                "-- cadence: gap of 1 refresh {one}, 2 {two}, 3 {three}, 4+ {more}"
+            );
             self.counts = [0; 4];
         }
     }
@@ -334,8 +339,10 @@ impl ApplicationHandler for App {
                 };
                 // Only a picture that was handed to the surface counts; one that could not be (hidden window, no
                 // surface) stays fresh for the draw that succeeds.
-                if self.graphics.as_ref().is_some_and(|g| g.presented) {
-                    self.fresh = false;
+                // A redraw of a picture already shown (a resize) is not a new picture.
+                if self.graphics.as_ref().is_some_and(|g| g.presented)
+                    && std::mem::take(&mut self.fresh)
+                {
                     if let Some(c) = &mut self.cadence {
                         c.shown(Instant::now());
                     }
