@@ -371,11 +371,16 @@ fn emulate(
             for ended in draws.ended_scenes_after(ended_seen) {
                 ended_seen = ended.seq;
                 let Some(target) = ended.target else { continue };
+                if target.width == 0 || target.height == 0 {
+                    continue;
+                }
                 let mut image = buffers
                     .remove(&target.data)
                     .filter(|b| {
                         b.picture.width == target.width as usize
                             && b.picture.height == target.height as usize
+                            && b.stride == target.stride
+                            && b.format == target.format
                     })
                     .unwrap_or_else(|| render::BufferImage::new(&target));
                 // A scene that samples the buffer it draws into reads what the buffer held before it.

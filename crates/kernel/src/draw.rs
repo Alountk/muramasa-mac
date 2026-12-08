@@ -223,9 +223,12 @@ impl Kernel {
     /// Forgets everything (the library was terminated); the uniform region stays mapped.
     pub(crate) fn draw_reset(&mut self) {
         let (mapped, keep) = (self.draws.uniform_mapped, self.draws.keep_by_sync);
+        // The count of ended scenes goes on: a reader that has seen scene n must not take the next ones for old.
+        let ended = self.draws.ended_total;
         self.draws = Draws {
             uniform_mapped: mapped,
             keep_by_sync: keep,
+            ended_total: ended,
             ..Draws::default()
         };
     }

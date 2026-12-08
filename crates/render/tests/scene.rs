@@ -694,6 +694,19 @@ fn a_position_only_square_in_pixels_still_goes_through_the_pixel_projection() {
 }
 
 #[test]
+fn a_tiny_position_only_square_in_pixels_is_not_taken_for_clip_space() {
+    // About five pixels wide through the pixel projection: it must not grow to fill the screen.
+    let d = positions_only(
+        &[[-2.0, 2.0], [-2.0, -2.0], [2.0, -2.0], [2.0, 2.0]],
+        &[0, 1, 2, 3],
+        pixel_projection(1.0),
+    );
+    let p = render_scene(&[d], &memory());
+    assert_eq!(p.pixel(480, 272), [255, 255, 255, 255]);
+    assert_eq!(p.pixel(20, 20), [0, 0, 0, 255]);
+}
+
+#[test]
 fn positions_in_pixels_still_go_through_the_pixel_projection() {
     // The same projection with positions in pixels (+-100): a 200 x 200 square at the centre, as before.
     let mut m = memory();
@@ -1027,6 +1040,40 @@ mod offscreen {
         assert_eq!(shown.pixel(800, 100), [0, 0, 0, 255], "never drawn: black");
     }
 
+    #[test]
+    fn showing_a_buffer_does_not_weight_the_colour_by_its_coverage_twice() {
+        let shape = SceneTarget {
+            data: BUFFER,
+            format: 0,
+            width: 960,
+            height: 544,
+            stride: 1024,
+        };
+        let mut buffer = BufferImage::new(&shape);
+        // Half-covered red as a transparent buffer holds it: the colour is already weighted by the coverage.
+        let i = (100 * 960 + 100) * 4;
+        buffer.picture.rgba[i..i + 4].copy_from_slice(&[128, 0, 0, 128]);
+        let shown = rasterise_scene(&render::display_of(&buffer));
+        assert_eq!(shown.pixel(100, 100), [128, 0, 0, 255]);
+    }
+
+    #[test]
+    fn drawing_onto_a_buffer_without_pixels_changes_nothing() {
+        let shape = SceneTarget {
+            data: BUFFER,
+            format: 0,
+            width: 0,
+            height: 544,
+            stride: 1024,
+        };
+        let mut buffer = BufferImage::new(&shape);
+        buffer.draw(&prepare_scene(
+            &[columns(0.0, 480.0, [0, 255, 0, 255])],
+            &memory(),
+        ));
+        assert!(buffer.picture.rgba.is_empty());
+    }
+
     fn red_screen(format: u32) -> TargetScene {
         TargetScene {
             format,
@@ -1125,6 +1172,58 @@ fn coordinates_are_the_attribute_that_is_not_a_copy_of_the_position() {
             },
             VertexStream {
                 stride: 20,
+                index_source: 0,
+            },
+        ],
+    };
+    let scene = prepare_scene(&[d], &m);
+    let v = scene.draws[0].vertices[0].as_ref().expect("vertex 0");
+    assert_eq!(v.uv, [0.25, 0.75]);
+}
+
+#[test]
+fn coordinates_in_another_stream_at_the_position_offset_are_not_taken_for_a_copy() {
+    let attribute = |stream, offset, format, count, reg| VertexAttribute {
+        stream_index: stream,
+        offset,
+        format,
+        component_count: count,
+        reg_index: reg,
+    };
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800);
+    // Stream 0 holds the position, a colour and a decoy two-component attribute at register 16; stream 1 holds the
+    // coordinates, which start at offset 0 like the position does.
+    let q = vertices(&[
+        ([-0.5, 0.5], WHITE, [0.9, 0.9]),
+        ([-0.5, -0.5], WHITE, [0.9, 0.9]),
+        ([0.5, -0.5], WHITE, [0.9, 0.9]),
+    ]);
+    let uv: Vec<u8> = (0..3)
+        .flat_map(|_| [0.25f32, 0.75].into_iter().flat_map(f32::to_le_bytes))
+        .collect();
+    let mut d = draw(
+        FAN,
+        &[0, 1, 2],
+        q.clone(),
+        uniforms([1.0, 1.0], [1.0; 4]),
+        Some(words),
+    );
+    d.stream_data = vec![q, uv];
+    d.vertex_layout = VertexLayout {
+        attributes: vec![
+            attribute(0, 0, 9, 2, 0),
+            attribute(0, 8, 4, 4, 4),
+            attribute(0, 12, 9, 2, 16),
+            attribute(1, 0, 9, 2, 8),
+        ],
+        streams: vec![
+            VertexStream {
+                stride: 20,
+                index_source: 0,
+            },
+            VertexStream {
+                stride: 8,
                 index_source: 0,
             },
         ],

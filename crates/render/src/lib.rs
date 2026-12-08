@@ -127,21 +127,47 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
 
 /// The attributes of the vertex a draw's index names, as the program's input registers hold them: position,
 /// colour and texture coordinates.
+/// The first two floats of an attribute for the vertex `index` names, if the streams hold them.
+fn attribute_value(draw: &DrawCall, a: &kernel::VertexAttribute, index: u32) -> Option<[f32; 2]> {
+    let stream = draw.stream_data.get(a.stream_index as usize)?;
+    let stride = draw
+        .vertex_layout
+        .streams
+        .get(a.stream_index as usize)?
+        .stride as usize;
+    let at = (index as usize)
+        .checked_mul(stride)?
+        .checked_add(a.offset as usize)?;
+    let value = read_attribute(a.format, a.component_count as usize, stream.get(at..)?)?;
+    Some([*value.first()?, *value.get(1)?])
+}
+
 /// The register of the texture coordinates. A program that carries copies of the position before them (the game's
-/// 9-attribute layout) has a copy at the usual register: the coordinates are then the last two-component attribute
-/// that does not sit where the position does.
+/// 9-attribute layout, whose second stream starts with the position again) has a copy at the usual register: the
+/// coordinates are then the last two-component attribute whose values are not the position's. Offsets cannot tell
+/// the copy apart (it may sit at the same offset in another stream, as coordinates may), so the first vertex's
+/// values decide.
 fn uv_register(draw: &DrawCall) -> u16 {
     let attributes = &draw.vertex_layout.attributes;
     let at = |reg| attributes.iter().find(|a| a.reg_index == reg);
-    match (at(REG_POSITION), at(REG_UV)) {
-        (Some(p), Some(u)) if p.offset == u.offset => attributes
-            .iter()
-            .filter(|a| a.component_count == 2 && a.offset != p.offset && a.reg_index > REG_UV)
-            .map(|a| a.reg_index)
-            .max()
-            .unwrap_or(REG_UV),
-        _ => REG_UV,
+    let first = draw.indices.first().copied().unwrap_or(0);
+    let (Some(p), Some(u)) = (at(REG_POSITION), at(REG_UV)) else {
+        return REG_UV;
+    };
+    let position = attribute_value(draw, p, first);
+    if position.is_none() || attribute_value(draw, u, first) != position {
+        return REG_UV;
     }
+    attributes
+        .iter()
+        .filter(|a| {
+            a.component_count == 2
+                && a.reg_index > REG_UV
+                && attribute_value(draw, a, first).is_some_and(|v| Some(v) != position)
+        })
+        .map(|a| a.reg_index)
+        .max()
+        .unwrap_or(REG_UV)
 }
 
 fn read_vertex(draw: &DrawCall, index: u32) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
@@ -214,8 +240,9 @@ fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
         hi = [hi[0].max(x), hi[1].max(y)];
     }
     if !has_uv {
+        // The corner of clip space sits exactly at -1; a small pixel-space square about the origin does not.
         return !draw.indices.is_empty()
-            && lo.iter().all(|&l| l <= -1.0)
+            && lo.iter().all(|&l| (l + 1.0).abs() < 1e-3)
             && hi.iter().all(|&h| h >= 1.0);
     }
     !draw.indices.is_empty() && (hi[0] - lo[0] >= 0.2 || hi[1] - lo[1] >= 0.2)
@@ -582,7 +609,14 @@ pub fn display_of(buffer: &BufferImage) -> PreparedScene {
         textures: vec![texture::Texture {
             width: buffer.picture.width,
             height: buffer.picture.height,
-            rgba: buffer.picture.rgba.clone(),
+            // The picture holds colour already weighted by its coverage; over the black screen that is what shows, so
+            // the draw is opaque and the weighting is not applied again.
+            rgba: buffer
+                .picture
+                .rgba
+                .chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect(),
         }],
     }
 }
@@ -748,6 +782,9 @@ pub fn rasterise_scene(scene: &PreparedScene) -> Picture {
 
 /// Draws a prepared scene over `picture` with the CPU rasteriser.
 pub fn rasterise_onto(scene: &PreparedScene, mut picture: Picture) -> Picture {
+    if picture.width == 0 || picture.height == 0 {
+        return picture;
+    }
     let prepared = &scene.draws;
     let materials: Vec<Material> = prepared
         .iter()
