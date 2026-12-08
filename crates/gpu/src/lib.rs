@@ -51,6 +51,9 @@ pub struct Gpu {
     buffer_pipelines: Mutex<PipelineCache>,
 }
 
+/// How many buffer pipelines are kept before the cache starts again.
+const MAX_BUFFER_PIPELINES: usize = 256;
+
 /// The pipelines for buffers by blend index and stencil state.
 type PipelineCache = HashMap<(usize, Option<StencilKey>), Arc<wgpu::RenderPipeline>>;
 
@@ -680,6 +683,12 @@ impl Gpu {
                 cache: None,
             });
         let pipeline = Arc::new(pipeline);
+        // The stencil states come from the game's draws: a cache that only grew would keep every state ever seen.
+        // The few a game uses fit; past the bound the cache starts again (the pipelines in use stay alive in their
+        // passes).
+        if cache.len() >= MAX_BUFFER_PIPELINES {
+            cache.clear();
+        }
         cache.insert((blend, stencil), pipeline.clone());
         pipeline
     }
@@ -888,9 +897,18 @@ impl Gpu {
         let target = texture;
         // Rows of the copy are padded to 256 bytes.
         let row = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        // One staging buffer holds the whole picture: a picture over the device's buffer limit is an error here,
+        // not a validation panic from the allocation.
+        let bytes = u64::from(row) * u64::from(height);
+        let limit = self.device.limits().max_buffer_size;
+        if bytes > limit {
+            return Err(format!(
+                "a {width}x{height} picture needs {bytes} bytes to read back, over this GPU's buffer limit of {limit}"
+            ));
+        }
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size: u64::from(row) * u64::from(height),
+            size: bytes,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });

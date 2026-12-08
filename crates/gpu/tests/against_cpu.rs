@@ -597,3 +597,27 @@ fn a_buffer_read_as_a_texture_is_its_picture_with_transparent_black_where_it_is_
         at(10, 10)
     );
 }
+
+#[test]
+fn reading_back_a_picture_over_the_buffer_limit_is_an_error_not_a_panic() {
+    let Some(gpu) = gpu() else { return };
+    // 4 bytes a pixel, rows padded to 256: more than any device's buffer limit allows in one staging buffer.
+    let limit = gpu.device().limits().max_buffer_size;
+    let width = 16384u32;
+    let height = u32::try_from(limit / u64::from(width * 4) + 1).unwrap();
+    let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    assert!(gpu.read_image(&texture, width, height).is_err());
+}
