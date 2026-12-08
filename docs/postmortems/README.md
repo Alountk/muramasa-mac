@@ -17,3 +17,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [008 Render thread](008-render-thread.md) | Select Play Style and gameplay ran at about 45 ms a frame |
 | [009 Window scaling](009-window-scaling.md) | The window showed the picture as blocks and the GPU ignored texture filtering |
 | [010 A fill clears the buffer](010-fill-clears-buffer.md) | The unselected panel stayed lit and the previous panel showed through |
+| [011 Vertex morph](011-vertex-morph.md) | Programs that blend vertex sets were drawn from their first set |

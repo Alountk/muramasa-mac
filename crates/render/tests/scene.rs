@@ -1673,3 +1673,92 @@ mod filtering {
         assert_eq!(middle_pixel(false), [255, 255, 255, 255]);
     }
 }
+
+/// A full-screen quad whose vertices carry two sets (position, colour) and one texture coordinate, drawn with the
+/// two-set vertex program `81428b94` at `rate`: the first set is `first`, the second `second`, placed by `place`.
+/// Returns the pixel at `probe`.
+fn morphed_draw(
+    first: [u8; 4],
+    second: [u8; 4],
+    rate: f32,
+    regs: [u16; 5],
+    place: fn([f32; 2]) -> [f32; 2],
+    probe: (usize, usize),
+) -> [u8; 4] {
+    let attribute = |offset, format, count, reg| VertexAttribute {
+        stream_index: 0,
+        offset,
+        format,
+        component_count: count,
+        reg_index: reg,
+    };
+    let corners = [[-1.0f32, 1.0], [-1.0, -1.0], [1.0, -1.0], [1.0, 1.0]];
+    let mut data = Vec::new();
+    for c in corners {
+        for f in c {
+            data.extend(f.to_le_bytes());
+        }
+        data.extend(first);
+        data.extend([0u8; 8]);
+        for f in place(c) {
+            data.extend(f.to_le_bytes());
+        }
+        data.extend(second);
+    }
+    let mut d = draw(FAN, &[0, 1, 2, 3], data, Vec::new(), None);
+    d.vertex_program_header = 0x8142_8b94;
+    d.vertex_layout = VertexLayout {
+        attributes: vec![
+            attribute(0, 9, 2, regs[0]),
+            attribute(8, 4, 4, regs[1]),
+            attribute(12, 9, 2, regs[2]),
+            attribute(20, 9, 2, regs[3]),
+            attribute(28, 4, 4, regs[4]),
+        ],
+        streams: vec![VertexStream {
+            stride: 32,
+            index_source: 0,
+        }],
+    };
+    let mut uniforms = pixel_projection(1.0 / 512.0);
+    uniforms.extend(rate.to_le_bytes());
+    d.vertex_uniforms = uniforms;
+    render_scene(&[d], &memory()).pixel(probe.0, probe.1)
+}
+
+fn morphed_pixel(first: [u8; 4], second: [u8; 4], rate: f32) -> [u8; 4] {
+    morphed_draw(first, second, rate, [0, 4, 8, 12, 16], |c| c, (480, 272))
+}
+
+#[test]
+fn the_two_set_vertex_program_blends_its_colours_by_the_rate() {
+    // Docs round sixteen: `colour = mix(colour1, colour2, rate)` (vertex uniform word 22).
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    assert_eq!(morphed_pixel(red, green, 0.0), [255, 0, 0, 255]);
+    assert_eq!(morphed_pixel(red, green, 1.0), [0, 255, 0, 255]);
+    assert_eq!(morphed_pixel(red, green, 0.5), [128, 128, 0, 255]);
+}
+
+#[test]
+fn a_morph_program_with_another_register_order_is_read_by_register() {
+    // The measured layout lists registers 0, 4, 8, 12, 16; any other is not blended, it is read as every program is
+    // (the first position and colour set), so the second set's colour never shows.
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    assert_eq!(
+        morphed_draw(red, green, 1.0, [0, 4, 8, 16, 12], |c| c, (480, 272)),
+        [255, 0, 0, 255]
+    );
+}
+
+#[test]
+fn a_morphed_draw_is_not_taken_for_clip_space_from_its_first_set() {
+    // The first set spans -1..1, which alone would read as clip space (no matrix). The program blends the sets and
+    // goes through the matrix like every sprite program: the second set (x 100..300, y -100..100 pixels, at rate 1)
+    // covers pixel (700, 272) under the pixel projection; read as clip coordinates it would be off the picture.
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    let far = |c: [f32; 2]| [200.0 + 100.0 * c[0], 100.0 * c[1]];
+    assert_eq!(
+        morphed_draw(red, green, 1.0, [0, 4, 8, 12, 16], far, (700, 272)),
+        [0, 255, 0, 255]
+    );
+}
