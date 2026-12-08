@@ -854,10 +854,10 @@ fn a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked() {
     r.call(SCE_GXM_SET_VERTEX_STREAM, [c, 0, 0x8300_0000, 0], &[], &[]);
     let (target, surface) = (r.target, STACK + 0x600);
     // `sceGxmColorSurfaceInit(surface, format, type, scale, outputRegisterSize, width, height, stride, data)`.
-    let init = |r: &mut Rig, (w, h, stride): (u32, u32, u32), data: u32| {
+    let init = |r: &mut Rig, (w, h, stride): (u32, u32, u32), data: u32, format: u32| {
         r.call(
             SCE_GXM_COLOR_SURFACE_INIT,
-            [surface, 0, 0, 0],
+            [surface, format, 0, 0],
             &[0, w, h, stride, data],
             &[],
         );
@@ -874,9 +874,9 @@ fn a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked() {
         assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
     };
     assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
-    init(&mut r, (960, 544, 1024), BUFFER_A);
+    init(&mut r, (960, 544, 1024), BUFFER_A, 0);
     scene(&mut r, &[3, 6]);
-    init(&mut r, (256, 128, 256), BUFFER_B);
+    init(&mut r, (256, 128, 256), BUFFER_B, 0x1000);
     scene(&mut r, &[3]);
     let draws = r.kernel.draws();
     let a = draws.target_scene(BUFFER_A).expect("buffer A kept");
@@ -884,11 +884,12 @@ fn a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked() {
     assert_eq!(a.draws.len(), 2);
     let b = draws.target_scene(BUFFER_B).expect("buffer B kept");
     assert_eq!((b.width, b.height, b.stride), (256, 128, 256));
+    assert_eq!((a.format, b.format), (0, 0x1000));
     assert_eq!(b.draws.len(), 1);
     assert!(draws.target_scene(0xa200_0000).is_none());
     // A later scene into the same buffer is the latest one for it, and the earlier one is still there for the
     // scenes that ended before the later one.
-    init(&mut r, (960, 544, 1024), BUFFER_A);
+    init(&mut r, (960, 544, 1024), BUFFER_A, 0);
     scene(&mut r, &[3, 3, 3]);
     let draws = r.kernel.draws();
     let latest = draws.target_scene(BUFFER_A).expect("latest scene kept");

@@ -371,12 +371,13 @@ impl Kernel {
             }
             SCE_GXM_END_SCENE => match self.gxm.scene.take() {
                 Some(scene) if scene.context == a0 => {
-                    // The colour surface `sceGxmColorSurfaceInit` filled: width, height, stride and data are its
-                    // words 3 to 6. A scene without a readable surface has no buffer to be kept under.
+                    // The colour surface `sceGxmColorSurfaceInit` filled: format is its word 1; width, height, stride and
+                    // data are its words 3 to 6. A scene without a readable surface has no buffer to be kept under.
                     let word = |n: u32| memory.read_u32(scene.color_surface + 4 * n).ok();
                     let target = (scene.color_surface != 0)
                         .then(|| {
                             Some(ColourTarget {
+                                format: word(1)?,
                                 width: word(3)?,
                                 height: word(4)?,
                                 stride: word(5)?,

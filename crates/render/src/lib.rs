@@ -528,7 +528,7 @@ fn prepare_in<'t>(
 
 /// The texture a draw names when its data address is a colour buffer some scene drew into: that scene, prepared
 /// and painted, as the `width` x `height` texture the descriptor declares (what the scene did not cover is
-/// transparent). `None` when the address is no known buffer, or the chain is too deep.
+/// transparent). `None` when the address is no known buffer, the descriptor or the surface is not four bytes a texel of the `U8U8U8U8` kind, or the chain is too deep.
 fn offscreen_texture<'t>(
     words: [u32; 4],
     memory: &Memory,
@@ -558,7 +558,13 @@ fn offscreen_texture<'t>(
     // memory, whichever shape each gives it.
     let stride = (source.stride as usize).max(1);
     let swizzled = texture::is_swizzled(words);
-    let mode = texture::four_component_mode(words);
+    // Only a descriptor of four bytes a texel reads a four-byte colour buffer (`U8U8U8U8`, the base format of surface
+    // format word 0); any other is read from memory as before.
+    let mode = texture::four_component_mode(words)?;
+    if source.format & 0xf000_0000 != 0 {
+        return None;
+    }
+    let surface_mode = (source.format >> 12) & 3;
     let mut rgba = vec![0u8; width * height * 4];
     let (w, h) = (picture.width.min(target_w), picture.height.min(target_h));
     for ty in 0..height {
@@ -573,11 +579,12 @@ fn offscreen_texture<'t>(
                 let from = (sy * picture.width + sx) * 4;
                 let mut px = [0u8; 4];
                 px.copy_from_slice(&picture.rgba[from..from + 4]);
-                let px = mode.map_or(px, |m| texture::components(px, m));
+                // The picture is RGBA; the memory holds the surface's byte order, which the descriptor then reads.
+                let px = texture::components(texture::surface_bytes(px, surface_mode), mode);
                 rgba[(ty * width + tx) * 4..][..4].copy_from_slice(&px);
-            } else if let Some(m) = mode {
+            } else {
                 // Nothing was drawn there: transparent black, which a constant-one alpha mode makes opaque.
-                let px = texture::components([0; 4], m);
+                let px = texture::components([0; 4], mode);
                 rgba[(ty * width + tx) * 4..][..4].copy_from_slice(&px);
             }
         }

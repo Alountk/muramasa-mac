@@ -148,6 +148,8 @@ pub struct TargetScene {
     pub data: u32,
     /// The order the scene ended in (the first scene to end is 1).
     pub seq: u64,
+    /// The colour surface's format word, as `sceGxmColorSurfaceInit` was given it.
+    pub format: u32,
     pub width: u32,
     pub height: u32,
     /// Row stride in pixels.
@@ -162,6 +164,7 @@ const KEPT_TARGET_SCENES: usize = 16;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ColourTarget {
     pub data: u32,
+    pub format: u32,
     pub width: u32,
     pub height: u32,
     pub stride: u32,
@@ -261,6 +264,7 @@ impl Kernel {
             self.draws.by_target.push_back(TargetScene {
                 data: t.data,
                 seq,
+                format: t.format,
                 width: t.width,
                 height: t.height,
                 stride: t.stride,

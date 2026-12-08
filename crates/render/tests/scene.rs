@@ -681,6 +681,7 @@ mod offscreen {
         TargetScene {
             data: BUFFER,
             seq: 1,
+            format: 0,
             width: 960,
             height: 544,
             stride: 1024,
@@ -726,6 +727,7 @@ mod offscreen {
         let own = TargetScene {
             data: BUFFER,
             seq: 1,
+            format: 0,
             width: 960,
             height: 544,
             stride: 1024,
@@ -786,6 +788,7 @@ mod offscreen {
         let big = TargetScene {
             data: BUFFER,
             seq: 1,
+            format: 0,
             width: 1024,
             height: 1024,
             stride: 1024,
@@ -810,6 +813,7 @@ mod offscreen {
         let target = TargetScene {
             data: BUFFER,
             seq: 1,
+            format: 0,
             width: 960,
             height: 544,
             stride: 960,
@@ -850,6 +854,7 @@ mod offscreen {
         TargetScene {
             data: BUFFER,
             seq: 1,
+            format: 0,
             width: 4,
             height: 4,
             stride: 4,
@@ -899,6 +904,7 @@ mod offscreen {
         let empty = TargetScene {
             data: BUFFER,
             seq: 1,
+            format: 0,
             width: 4,
             height: 4,
             stride: 4,
@@ -962,5 +968,54 @@ mod offscreen {
             &|s, _, _| rasterise_scene(s),
         );
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
+    }
+
+    fn red_screen(format: u32) -> TargetScene {
+        TargetScene {
+            format,
+            draws: vec![draw(
+                FAN,
+                &[0, 1, 2, 3],
+                full_quad([255, 0, 0, 255]),
+                uniforms([0.0, 0.0], [1.0; 4]),
+                None,
+            )],
+            ..green_screen()
+        }
+    }
+
+    fn centre_of(target: TargetScene, words: [u32; 4]) -> [u8; 4] {
+        let targets = HashMap::from([(BUFFER, target)]);
+        let scene = prepare_scene_with(
+            &[sampling_centre(words)],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, w, h| rasterise_offscreen_sized(s, w, h),
+        );
+        rasterise_scene(&scene).pixel(480, 272)
+    }
+
+    #[test]
+    fn a_descriptor_that_is_not_four_bytes_a_texel_is_not_fed_by_the_buffer() {
+        // A U8 descriptor over a red buffer: the buffer's pixels are not its texels, so the memory (unmapped here:
+        // the draw does not sample and keeps its white vertex colour) decides.
+        let mut words = buffer_texture();
+        words[1] &= !(0x1f << 24); // format U8, the type stays linear
+        assert_eq!(centre_of(red_screen(0), words), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn the_surface_format_decides_how_the_descriptor_reads_the_buffers_bytes() {
+        // An ARGB colour surface (format 0x1000) holds red as bytes B, G, R, A. An ARGB descriptor (mode 1) reads
+        // red back; an ABGR descriptor (mode 0) reads the same bytes as blue.
+        let mut argb = buffer_texture();
+        argb[3] = 1 << 28;
+        let mut abgr = buffer_texture();
+        abgr[3] = 0;
+        assert_eq!(centre_of(red_screen(0x1000), argb), [255, 0, 0, 255]);
+        assert_eq!(centre_of(red_screen(0x1000), abgr), [0, 0, 255, 255]);
+        // The game's own surfaces are ABGR (format 0) and keep reading as before.
+        assert_eq!(centre_of(red_screen(0), abgr), [255, 0, 0, 255]);
     }
 }

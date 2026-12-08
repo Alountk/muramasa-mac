@@ -165,6 +165,17 @@ pub(crate) fn components(src: [u8; 4], mode: u32) -> [u8; 4] {
     }
 }
 
+/// The inverse of [`components`] for the four modes a colour surface can have (`SceGxmColorSwizzle4Mode`: ABGR,
+/// ARGB, RGBA, BGRA): the bytes a surface of `mode` holds for an RGBA pixel.
+pub(crate) fn surface_bytes(rgba: [u8; 4], mode: u32) -> [u8; 4] {
+    match mode & 3 {
+        0 => rgba,
+        1 => [rgba[2], rgba[1], rgba[0], rgba[3]],
+        2 => [rgba[3], rgba[2], rgba[1], rgba[0]],
+        _ => [rgba[3], rgba[0], rgba[1], rgba[2]],
+    }
+}
+
 /// The four-byte format of a descriptor with its component mode: `Some(mode)` for `U8U8U8U8`, the only format a
 /// colour buffer is read as.
 pub(crate) fn four_component_mode(words: [u32; 4]) -> Option<u32> {
