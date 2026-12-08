@@ -5,9 +5,10 @@ Logo frames that hold two draws showed only those draws, not the whole image the
 missing.
 
 ## Cause
-Two rules were absent. Colour buffers keep their contents from one scene to the next, and every scene begins with
-two full-screen draws whose stencil function is NEVER with a REPLACE operation (reference 1, then 0): they write the
-stencil and no colour. Treating them as ordinary draws or clearing the buffer each scene loses what was drawn before.
+Two rules were absent. Colour buffers keep their contents from one scene to the next, and the scenes observed in the
+logos begin with two full-screen draws whose stencil function is NEVER with a REPLACE operation (reference 1, then
+0): they write the stencil and no colour. (Where such groups fall in a frame is not established: the title scenes
+add a third, EQUAL draw, see page 005.) Treating them as ordinary draws or clearing the buffer each scene loses what was drawn before.
 
 ## Detection
 Captures of consecutive frames in the reference runtime: at most nine draws a frame, yet the picture was complete.

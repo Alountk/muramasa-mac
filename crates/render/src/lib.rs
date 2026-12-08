@@ -404,10 +404,11 @@ pub fn program_samples(memory: &Memory, header: u32) -> bool {
     declared.is_none_or(|all| all.iter().any(|p| p.category == gxp::Category::Sampler))
 }
 
-/// Whether a fragment program fills with a colour: it declares a uniform and no sampler, so what it outputs is the
-/// colour the game set in the fragment uniforms. Measured: the program the game starts every scene with declares
-/// `_Color` alone, and the reference runtime draws its full-screen triangle in the uniform's colour (opaque black)
-/// whatever the vertices carry. A program that cannot be read does not fill.
+/// Whether a fragment program fills with a colour: its parameter table is a single uniform named `_Color`, so what it
+/// outputs is the colour the game set in the fragment uniforms. Measured: the program the game starts every scene
+/// with declares `_Color` alone, and the reference runtime draws its full-screen triangle in the uniform's colour
+/// (opaque black) whatever the vertices carry. Other uniform-only programs are not this: the `_Fog` ones keep the
+/// vertex colour's alpha (`docs/gxp-programs.md`). A program that cannot be read does not fill.
 pub fn program_fills(memory: &Memory, header: u32) -> bool {
     let declared = (|| {
         let head = memory.read(header, gxp::HEADER_WORDS * 4).ok()?;
@@ -416,8 +417,7 @@ pub fn program_fills(memory: &Memory, header: u32) -> bool {
         gxp::parameters(bytes)
     })();
     declared.is_some_and(|all| {
-        all.iter().any(|p| p.category == gxp::Category::Uniform)
-            && all.iter().all(|p| p.category != gxp::Category::Sampler)
+        matches!(all.as_slice(), [p] if p.category == gxp::Category::Uniform && p.name == "_Color")
     })
 }
 
@@ -729,7 +729,15 @@ pub fn prepare_scene_with<'t>(
         let has_texture = texture.is_some();
         let clip_space = takes_clip_space(draw, &uniforms);
         let uv_reg = uv_register(draw);
+        // A fill program outputs the fragment uniforms' colour (four floats, when the game set them), not the
+        // vertices' and not the tint's.
+        let fill = draw.fragment_uniforms.get(..16).filter(|_| {
+            *fills
+                .entry(draw.fragment_program_header)
+                .or_insert_with(|| program_fills(memory, draw.fragment_program_header))
+        });
         let tint = match uniforms.get(18..22) {
+            _ if fill.is_some() => [1.0; 4],
             Some(t) => [t[0], t[1], t[2], t[3]],
             None => [1.0; 4],
         };
@@ -737,7 +745,7 @@ pub fn prepare_scene_with<'t>(
             uniforms.get(16).copied().unwrap_or(1.0),
             uniforms.get(17).copied().unwrap_or(1.0),
         ];
-        let vertices: Vec<Option<Vertex>> = draw
+        let mut vertices: Vec<Option<Vertex>> = draw
             .indices
             .iter()
             .map(|&i| {
@@ -750,18 +758,11 @@ pub fn prepare_scene_with<'t>(
                 })
             })
             .collect();
-        // A fill program outputs the fragment uniforms' colour, not the vertices' (four floats, when the game set them).
-        let mut vertices = vertices;
-        if let Some(c) = draw.fragment_uniforms.get(..16) {
-            if *fills
-                .entry(draw.fragment_program_header)
-                .or_insert_with(|| program_fills(memory, draw.fragment_program_header))
-            {
-                let f = |i: usize| f32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap());
-                let colour = [f(0), f(1), f(2), f(3)];
-                for v in vertices.iter_mut().flatten() {
-                    v.colour = colour;
-                }
+        if let Some(c) = fill {
+            let f = |i: usize| f32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap());
+            let colour = [f(0), f(1), f(2), f(3)];
+            for v in vertices.iter_mut().flatten() {
+                v.colour = colour;
             }
         }
         let blend = *blends

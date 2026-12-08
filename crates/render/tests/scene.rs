@@ -821,6 +821,41 @@ fn a_colour_uniform_program_without_fragment_uniforms_keeps_the_vertex_colour() 
 }
 
 #[test]
+fn a_fog_only_program_keeps_the_vertex_colour_whatever_its_fragment_uniforms() {
+    // The `_Fog` programs blend by the vertex colour's alpha (`docs/gxp-programs.md`); they are not fills.
+    assert_eq!(
+        centre_filled(&[("_Fog", 1)], Some([0.0, 0.0, 0.0, 1.0])),
+        [255, 255, 255, 255]
+    );
+}
+
+#[test]
+fn a_fill_is_not_multiplied_by_the_vertex_tint() {
+    let mut m = memory();
+    let header = DATA + 0x1000;
+    program_with_parameters(&mut m, header, &[("_Color", 1)]);
+    let q = vertices(&[
+        ([-100.0, 100.0], WHITE, [0.0, 0.0]),
+        ([-100.0, -100.0], WHITE, [0.0, 4.0]),
+        ([100.0, -100.0], WHITE, [4.0, 4.0]),
+        ([100.0, 100.0], WHITE, [4.0, 0.0]),
+    ]);
+    // A red tint in the vertex uniforms (floats 18 to 21) must not darken a green fill.
+    let mut uniforms = pixel_projection(0.25);
+    uniforms.resize(22 * 4, 0);
+    for (i, v) in [1.0f32, 0.0, 0.0, 1.0].iter().enumerate() {
+        uniforms[(18 + i) * 4..(19 + i) * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let mut d = draw(FAN, &[0, 1, 2, 3], q, uniforms, None);
+    d.fragment_program_header = header;
+    d.fragment_uniforms = [0.0f32, 1.0, 0.0, 1.0]
+        .iter()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+    assert_eq!(render_scene(&[d], &m).pixel(480, 272), [0, 255, 0, 255]);
+}
+
+#[test]
 fn a_program_with_a_sampler_does_not_fill_even_with_fragment_uniforms() {
     let textured = [("_Color", 1), ("_Tex", 2)];
     assert_eq!(

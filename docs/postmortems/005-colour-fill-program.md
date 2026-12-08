@@ -5,7 +5,7 @@ On "Please press X" the koi that should swim over the moon was a grey rectangle 
 looked dull and the sky washed out to white.
 
 ## Cause
-Every scene starts with a full-screen triangle (stencil EQUAL, reference 0) drawn by a program that declares `_Color`
+The title scenes observed start with a full-screen triangle (stencil EQUAL, reference 0) drawn by a program that declares `_Color`
 (a uniform) and no sampler. Its output is the fragment uniforms' colour, opaque black. The player drew it with the
 vertex colour, white, and it painted over the colour buffers.
 
@@ -15,9 +15,10 @@ replay of draw 3 rendered black; the fragment uniforms of that draw were `[0, 0,
 tables separated the fill program (`_Color`) from the textured ones (`_Tex`).
 
 ## Fix and test
-`render::program_fills`: a program that declares a uniform and no sampler takes the fragment uniforms' colour when the
+`render::program_fills`: a program whose whole parameter table is the single uniform `_Color` takes the fragment uniforms' colour when the
 game set them. Tests: `a_program_declaring_only_a_colour_uniform_fills_with_that_colour`,
 `a_colour_uniform_program_without_fragment_uniforms_keeps_the_vertex_colour`,
+`a_fog_only_program_keeps_the_vertex_colour_whatever_its_fragment_uniforms`, `a_fill_is_not_multiplied_by_the_vertex_tint`,
 `a_program_with_a_sampler_does_not_fill_even_with_fragment_uniforms`.
 
 ## Lesson
