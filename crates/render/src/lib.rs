@@ -390,6 +390,20 @@ pub enum Blend {
     Subtract,
 }
 
+/// Whether the fragment program at `header` reads a texture: whether its parameter table declares a sampler. A
+/// program that declares none ignores the texture the game left bound (measured: the program the logo's brush
+/// strokes use draws flat bands of the vertex colour, whatever the bound texture holds). A table that cannot be
+/// read counts as sampling, which is what every draw did before.
+pub fn program_samples(memory: &Memory, header: u32) -> bool {
+    let declared = (|| {
+        let head = memory.read(header, gxp::HEADER_WORDS * 4).ok()?;
+        let parsed = gxp::Header::parse(head).ok()?;
+        let bytes = memory.read(header, parsed.size as usize).ok()?;
+        gxp::parameters(bytes)
+    })();
+    declared.is_none_or(|all| all.iter().any(|p| p.category == gxp::Category::Sampler))
+}
+
 /// The blend a fragment program of the guest's memory selects, from its last instruction word.
 pub fn program_blend(memory: &Memory, header: u32) -> Blend {
     let last = (|| {
@@ -641,6 +655,8 @@ pub fn prepare_scene_with<'t>(
 ) -> PreparedScene {
     let mut scene = PreparedScene::default();
     let mut decoded: HashMap<[u32; 4], Option<usize>> = HashMap::new();
+    // Whether each fragment program of the scene declares a sampler: a program is read once, however many draws use it.
+    let mut samplers: HashMap<u32, bool> = HashMap::new();
     let mut blends: HashMap<u32, Blend> = HashMap::new();
     for draw in draws {
         let uniforms = floats(&draw.vertex_uniforms);
@@ -664,6 +680,11 @@ pub fn prepare_scene_with<'t>(
                 .iter()
                 .any(|a| a.reg_index == REG_UV),
         };
+        let samples = samples
+            && words.is_some()
+            && *samplers
+                .entry(draw.fragment_program_header)
+                .or_insert_with(|| program_samples(memory, draw.fragment_program_header));
         let texture = match words {
             Some(w) if samples => *decoded.entry(w).or_insert_with(|| {
                 let fed = offscreen_texture(w, buffers);
