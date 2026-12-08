@@ -133,6 +133,21 @@ impl Kernel {
         self.need_switch || self.steps - self.slice_start >= SLICE_STEPS
     }
 
+    /// The instructions the running thread may still run before the scheduler must be asked (zero when a switch is due).
+    pub fn slice_left(&self) -> u64 {
+        if self.need_switch {
+            return 0;
+        }
+        SLICE_STEPS.saturating_sub(self.steps - self.slice_start)
+    }
+
+    /// Counts `n` instructions that ran natively; true when the scheduler should run, as for [`Kernel::tick`].
+    #[inline]
+    pub fn advance(&mut self, n: u64) -> bool {
+        self.steps += n;
+        self.need_switch || self.steps - self.slice_start >= SLICE_STEPS
+    }
+
     /// Whether the running thread's wait ended by its deadline; reading it clears it.
     pub(crate) fn take_timeout(&mut self) -> bool {
         std::mem::take(&mut self.cur().timed_out)
