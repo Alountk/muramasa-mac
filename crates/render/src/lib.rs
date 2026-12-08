@@ -173,6 +173,9 @@ fn uv_register(draw: &DrawCall) -> u16 {
         .unwrap_or(REG_UV)
 }
 
+/// The vertex program of the solid fill (`8142580c`, with the `_Color` fragment program).
+const FILL_VERTEX_PROGRAM: u32 = 0x8142_580c;
+
 /// The vertex programs that blend several vertex sets (`docs/gxp-programs.md`, rounds sixteen and seventeen).
 const MORPH2_PROGRAM: u32 = 0x8142_8b94;
 const MORPH4_PROGRAM: u32 = 0x8142_88e4;
@@ -279,6 +282,11 @@ const PIXEL_PROJECTION_SCALE: f32 = 0.01;
 /// has the pixel projection, and every position lies within -1.5..1.5 and the quad is not a point; without coordinates
 /// only a draw covering all of -1..1 is (see the body).
 fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
+    // The solid fill's vertex program (`docs/gxp-programs.md`, round eighteen) has no matrix: its four corners of
+    // -1..1 are clip coordinates and cover the whole target.
+    if draw.vertex_program_header == FILL_VERTEX_PROGRAM {
+        return true;
+    }
     let projection = match (uniforms.first(), uniforms.get(5)) {
         (Some(&x), Some(&y)) if uniforms.len() >= 16 => {
             x != 0.0
