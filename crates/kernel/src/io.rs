@@ -4,6 +4,7 @@ use crate::{Error, Kernel, Res};
 use loader::Memory;
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -57,7 +58,9 @@ impl Vfs {
                 Err(_) => "<unreadable>".to_string(),
             }
         };
-        eprintln!(
+        // A diagnostic never stops the emulation: a failed write to stderr is ignored.
+        let _ = writeln!(
+            std::io::stderr(),
             "libc {name}({:#x}, {:#x}, {:#x}) a0={:?} a1={:?}",
             cpu.r[0],
             cpu.r[1],
@@ -184,7 +187,7 @@ impl Kernel {
             Res::Ret(v) => format!("{v:#x}"),
             _ => "(blocks)".to_string(),
         };
-        eprintln!("io {what} {name:?} -> {result}");
+        let _ = writeln!(std::io::stderr(), "io {what} {name:?} -> {result}");
     }
 
     /// Makes `device` (for example `app0`) stand for the host directories `roots`, first match wins.
