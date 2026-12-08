@@ -982,6 +982,45 @@ mod offscreen {
     }
 
     #[test]
+    fn a_backend_keeping_the_buffers_reads_the_ones_the_descriptor_reads_row_by_row() {
+        let reads = |words: [u32; 4], stride: u32, format: u32| {
+            let shape = BufferShape {
+                width: 960,
+                height: 544,
+                stride,
+                format,
+            };
+            prepare_scene_deferred(&[sampling_centre(words)], &memory(), &|at| {
+                (at == BUFFER).then_some(shape)
+            })
+            .buffer_reads(&|at| (at == BUFFER).then_some(shape))
+        };
+        // The game's own descriptor: 1024 wide, over a buffer whose rows are 1024 pixels.
+        assert_eq!(
+            reads(buffer_texture(), 1024, 0),
+            vec![(
+                0,
+                BufferRead {
+                    address: BUFFER,
+                    width: 1024,
+                    height: 1024
+                }
+            )]
+        );
+        // Rows of another width than the descriptor's: the texels are not the buffer's pixels in place.
+        assert!(reads(buffer_texture(), 960, 0).is_empty());
+        // Another component order, or Z-order: converted by the CPU path only.
+        let mut reordered = buffer_texture();
+        reordered[3] = 2 << 28;
+        assert!(reads(reordered, 1024, 0).is_empty());
+        let mut swizzled = buffer_texture();
+        swizzled[1] = (1 << 29) | (0x0c << 24) | (10 << 16) | 10;
+        assert!(reads(swizzled, 1024, 0).is_empty());
+        // A buffer in another surface byte order.
+        assert!(reads(buffer_texture(), 1024, 1 << 20).is_empty());
+    }
+
+    #[test]
     fn a_buffer_that_cannot_be_read_as_a_texture_is_decoded_from_memory_when_preparing() {
         // A surface format with another base format than the four-byte colour: not read from the buffer.
         let mut odd = green_screen();

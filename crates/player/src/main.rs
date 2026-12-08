@@ -8,7 +8,11 @@
 //! `sceIoOpen` and `sceIoGetstat` (path and result) to stderr.
 //!
 //! `MURAMASA_PLAYER_SCALE=N` (default 2) opens the window at N times 960 x 544 logical pixels: 2 is about 1080p, 4
-//! about 4K; the picture is drawn at the window's real pixels and keeps its proportions when the window is resized.
+//! about 4K; the picture keeps its proportions when the window is resized. The game's colour buffers live on the GPU
+//! at the window's real pixels (a whole multiple of 960 x 544, at most 8), so what the game draws is rasterised at
+//! that size, not stretched from 960 x 544. `MURAMASA_PLAYER_RENDER=cpu` draws them with the CPU renderer at the
+//! game's own size instead (the reference the GPU path is tested against; `MURAMASA_PLAYER_DUMP` pictures are then
+//! 960 x 544, and with the GPU path they are the size of the buffers).
 //! `MURAMASA_PLAYER_SHOT=file.png` writes what the window draws on its surface once it has been open for
 //! `MURAMASA_PLAYER_SHOT_AFTER` seconds (default 60). `MURAMASA_PAD` (a pad script, as in the `run` example) and `MURAMASA_PLAYER_DUMP=dir` (the scenes handed to the
 //! window, drawn by the CPU renderer as `<n>.png`; the window may show only the newest of two published between
@@ -57,9 +61,15 @@ fn main() {
     let live = Arc::new(AtomicU32::new(0));
     let quit = Arc::new(AtomicBool::new(false));
     let mailbox: Mailbox = Arc::new(Mutex::new(None));
+    // The window hands the GPU it opened to the render thread, which keeps the colour buffers on it
+    // (`MURAMASA_PLAYER_RENDER=cpu` draws them with the CPU renderer instead, at the game's own size).
+    let (gpu_tx, gpu_rx) = std::sync::mpsc::channel();
+    let gpu_rx =
+        (std::env::var("MURAMASA_PLAYER_RENDER").as_deref() != Ok("cpu")).then_some(gpu_rx);
 
     let worker = {
         let (live, quit, mailbox) = (live.clone(), quit.clone(), mailbox.clone());
+        let render = gpu_rx;
         std::thread::Builder::new()
             .name("emulator".into())
             .stack_size(64 << 20)
@@ -67,7 +77,7 @@ fn main() {
                 let done = quit.clone();
                 // A failure on this thread (a missing module, a bad ELF) must close the window, not leave it black.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    emulate(eboot, modules_dir, every, live, quit, mailbox)
+                    emulate(eboot, modules_dir, every, live, quit, mailbox, render)
                 }));
                 if result.is_err() {
                     eprintln!("-- the emulator stopped on a failure (see above)");
@@ -92,6 +102,7 @@ fn main() {
         live,
         quit: quit.clone(),
         mailbox,
+        gpu: gpu_tx,
     });
     if let Err(e) = &result {
         eprintln!("-- {e}");
@@ -314,7 +325,15 @@ fn render_thread(
     started: Instant,
     stats: Arc<RenderStats>,
     mut timeline: Option<std::fs::File>,
+    gpu_rx: Option<std::sync::mpsc::Receiver<(Arc<gpu::Gpu>, u32)>>,
 ) {
+    // The GPU the window opened and the multiple of the game's size its pixels make, once it has (waited for at the
+    // first scene): with it the colour buffers live on the GPU at that size. Without it (`MURAMASA_PLAYER_RENDER=cpu`, or no window) the CPU draws them.
+    let mut gpu: Option<Arc<gpu::Gpu>> = None;
+    let mut scale = 1;
+    let mut gpu_rx = gpu_rx;
+    let mut gbuffers: HashMap<u32, (gpu::GpuBuffer, render::BufferShape)> = HashMap::new();
+    let mut warned_sizes = std::collections::HashSet::new();
     // Each colour buffer's picture as the scenes drawn into it have left it, and the buffer each fragment sync
     // object's scene drew into.
     let mut buffers: HashMap<u32, render::BufferImage> = HashMap::new();
@@ -331,6 +350,72 @@ fn render_thread(
                 scene,
                 export,
             } => {
+                if let Some(rx) = gpu_rx.take() {
+                    // The first scene waits for the window to open.
+                    if let Ok((opened, at)) = rx.recv() {
+                        (gpu, scale) = (Some(opened), at);
+                    }
+                }
+                if let Some(gpu) = &gpu {
+                    let shape = render::BufferShape::of(&target);
+                    let began = Instant::now();
+                    let buffer = match gbuffers.remove(&target.data) {
+                        Some((b, s)) if s == shape => Some(b),
+                        _ => gpu
+                            .new_buffer(target.width, target.height, scale)
+                            .map_err(|e| {
+                                if warned_sizes.insert((target.width, target.height)) {
+                                    eprintln!("-- {e}: its scenes are not drawn");
+                                }
+                            })
+                            .ok(),
+                    };
+                    if let Some(buffer) = buffer {
+                        let reads = scene.buffer_reads(&|at| {
+                            if at == target.data {
+                                Some(shape)
+                            } else {
+                                gbuffers.get(&at).map(|(_, s)| *s)
+                            }
+                        });
+                        // What each texture that is a colour buffer reads, taken before this scene draws into it.
+                        let textures: Vec<(usize, wgpu::Texture)> = reads
+                            .iter()
+                            .filter_map(|(slot, read)| {
+                                let from = if read.address == target.data {
+                                    &buffer
+                                } else {
+                                    &gbuffers.get(&read.address)?.0
+                                };
+                                gpu.resolve(from, read.width, read.height)
+                                    .ok()
+                                    .map(|t| (*slot, t))
+                            })
+                            .collect();
+                        let views: Vec<(usize, wgpu::TextureView)> = textures
+                            .iter()
+                            .map(|(slot, t)| {
+                                (
+                                    *slot,
+                                    t.create_view(&wgpu::TextureViewDescriptor::default()),
+                                )
+                            })
+                            .collect();
+                        let sources: Vec<(usize, &wgpu::TextureView)> =
+                            views.iter().map(|(slot, v)| (*slot, v)).collect();
+                        if let Err(e) = gpu.draw_onto(&buffer, &scene.into_unresolved(), &sources) {
+                            eprintln!("-- cannot draw a scene onto its buffer: {e}");
+                        }
+                        gbuffers.insert(target.data, (buffer, shape));
+                        if let Some(sync) = sync {
+                            shown.insert(sync, target.data);
+                        }
+                    }
+                    stats
+                        .draw_us
+                        .fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    continue;
+                }
                 let mut image = buffers
                     .remove(&target.data)
                     .filter(|b| b.shape() == render::BufferShape::of(&target))
@@ -357,13 +442,33 @@ fn render_thread(
                 }
             }
             Job::Present { sync, row } => {
-                let Some(image) = shown.get(&sync).and_then(|data| buffers.get(data)) else {
-                    continue;
+                // The picture for the dump, as PNG bytes, and what the window is handed.
+                let (png, frame) = if let Some(gpu) = &gpu {
+                    let Some((buffer, _)) = shown.get(&sync).and_then(|data| gbuffers.get(data))
+                    else {
+                        continue;
+                    };
+                    let texture = gpu.snapshot(buffer);
+                    let (w, h) = buffer.size();
+                    let png = dump.as_ref().and_then(|_| {
+                        let mut image = gpu.read_image(&texture, w, h).ok()?;
+                        // Shown over the black screen: opaque.
+                        image.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                        Some(render::encode_png(w as u32, h as u32, &image.rgba))
+                    });
+                    (png, window::Frame::Picture(texture))
+                } else {
+                    let Some(image) = shown.get(&sync).and_then(|data| buffers.get(data)) else {
+                        continue;
+                    };
+                    let prepared = render::display_of(image);
+                    // For the dump, the CPU renderer draws the scene before it is handed over.
+                    let png = dump
+                        .as_ref()
+                        .map(|_| render::rasterise_scene(&prepared).to_png());
+                    (png, window::Frame::Scene(prepared))
                 };
-                let prepared = render::display_of(image);
-                // For the dump, the CPU renderer draws the scene before it is handed over.
-                let picture = dump.as_ref().map(|_| render::rasterise_scene(&prepared));
-                *mailbox.lock().expect("scene mailbox") = Some(prepared);
+                *mailbox.lock().expect("scene mailbox") = Some(frame);
                 handed += 1;
                 stats.handed.store(handed, Ordering::Relaxed);
                 // The gap is measured where the picture reaches the window, after any dump work.
@@ -386,11 +491,11 @@ fn render_thread(
                         row.game_us, row.prepare_us, row.draws
                     );
                 }
-                if let (Some(dir), Some(picture)) = (&dump, picture) {
+                if let (Some(dir), Some(png)) = (&dump, png) {
                     // Through a temporary name, so closing the window never leaves a truncated `<n>.png`.
                     let file = dir.join(format!("{handed}.png"));
                     let partial = dir.join(format!("{handed}.png.part"));
-                    if let Err(e) = std::fs::write(&partial, picture.to_png())
+                    if let Err(e) = std::fs::write(&partial, png)
                         .and_then(|()| std::fs::rename(&partial, &file))
                     {
                         let _ = std::fs::remove_file(&partial);
@@ -409,6 +514,7 @@ fn emulate(
     live: Arc<AtomicU32>,
     quit: Arc<AtomicBool>,
     mailbox: Mailbox,
+    render: Option<std::sync::mpsc::Receiver<(Arc<gpu::Gpu>, u32)>>,
 ) {
     run_at_full_speed();
     let mut system = System::new();
@@ -507,7 +613,7 @@ fn emulate(
                     // A failure here must close the window as one on the emulator thread does, not leave the last
                     // picture up while the game goes on unseen.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        render_thread(render_jobs, mailbox, dump, started, stats, timeline)
+                        render_thread(render_jobs, mailbox, dump, started, stats, timeline, render)
                     }));
                     if result.is_err() {
                         eprintln!("-- the render thread stopped on a failure (see above)");

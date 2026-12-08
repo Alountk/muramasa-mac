@@ -621,3 +621,124 @@ fn reading_back_a_picture_over_the_buffer_limit_is_an_error_not_a_panic() {
     });
     assert!(gpu.read_image(&texture, width, height).is_err());
 }
+
+/// Every pixel of a picture repeated `scale` times across and down.
+fn enlarged(picture: &Picture, scale: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(picture.rgba.len() * scale * scale);
+    for y in 0..picture.height {
+        let row: Vec<u8> = (0..picture.width)
+            .flat_map(|x| {
+                let at = (y * picture.width + x) * 4;
+                std::iter::repeat(picture.rgba[at..at + 4].to_vec())
+                    .take(scale)
+                    .flatten()
+            })
+            .collect();
+        for _ in 0..scale {
+            out.extend_from_slice(&row);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_buffer_at_two_and_four_times_is_the_cpu_picture_enlarged_where_the_scene_is_pixel_aligned() {
+    let Some(gpu) = gpu() else { return };
+    let test = |func, reference| StencilTest {
+        func,
+        stencil_fail: 0,
+        depth_pass: 2,
+        compare_mask: 0xff,
+        write_mask: 0xff,
+        reference,
+    };
+    // Whole-pixel rectangles under alpha, add, subtract and a fill, with a stencil shape, over two scenes.
+    let first = PreparedScene {
+        draws: vec![
+            rect(
+                100.0,
+                100.0,
+                500.0,
+                400.0,
+                [0.9, 0.2, 0.1, 0.5],
+                Blend::Alpha,
+                None,
+            ),
+            stencilled(
+                rect(200.0, 150.0, 600.0, 450.0, [0.0; 4], Blend::Alpha, None),
+                test(7, 1),
+            ),
+            stencilled(
+                rect(
+                    0.0,
+                    0.0,
+                    960.0,
+                    544.0,
+                    [0.2, 0.9, 0.3, 0.6],
+                    Blend::Add,
+                    None,
+                ),
+                test(2, 1),
+            ),
+        ],
+        textures: vec![],
+    };
+    let second = PreparedScene {
+        draws: vec![
+            rect(
+                300.0,
+                50.0,
+                700.0,
+                300.0,
+                [0.5, 0.5, 0.5, 0.4],
+                Blend::Subtract,
+                None,
+            ),
+            rect(400.0, 200.0, 440.0, 240.0, [0.0; 4], Blend::Replace, None),
+        ],
+        textures: vec![],
+    };
+    let mut cpu = Picture::transparent(WIDTH, HEIGHT);
+    for scene in [&first, &second] {
+        cpu = rasterise_onto(scene, cpu);
+    }
+    for scale in [2u32, 4] {
+        let target = gpu.new_buffer(WIDTH as u32, HEIGHT as u32, scale).unwrap();
+        for scene in [&first, &second] {
+            gpu.draw_onto(&target, scene, &[]).unwrap();
+        }
+        let image = gpu.read_buffer(&target).unwrap();
+        assert_eq!(
+            (image.width, image.height),
+            (WIDTH * scale as usize, HEIGHT * scale as usize)
+        );
+        assert_close(
+            &enlarged(&cpu, scale as usize),
+            &image.rgba,
+            2,
+            &format!("at {scale} times"),
+        );
+    }
+}
+
+#[test]
+fn a_buffer_read_as_a_texture_keeps_its_scale() {
+    let Some(gpu) = gpu() else { return };
+    let source = gpu.new_buffer(WIDTH as u32, HEIGHT as u32, 4).unwrap();
+    let painted = PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            480.0,
+            544.0,
+            [0.8, 0.3, 0.1, 1.0],
+            Blend::Alpha,
+            None,
+        )],
+        textures: vec![],
+    };
+    gpu.draw_onto(&source, &painted, &[]).unwrap();
+    let texture = gpu.resolve(&source, 1024, 1024).unwrap();
+    // 1024 game pixels at four times each.
+    assert_eq!((texture.width(), texture.height()), (4096, 4096));
+}

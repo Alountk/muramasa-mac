@@ -756,6 +756,15 @@ impl BufferImage {
     }
 }
 
+/// A texture of a draw that is a colour buffer, as a backend keeping the buffers reads it: the buffer at `address`,
+/// its top left `width` x `height` pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferRead {
+    pub address: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// A prepared scene whose textures that come from colour buffers are still to be filled in: the memory the rest was
 /// read from is not needed to finish it, only the buffers' pictures, so a thread that owns the buffers can do it.
 #[derive(Debug)]
@@ -769,6 +778,46 @@ impl Deferred {
     /// The scene as it stands: the slots waiting for a buffer hold a 1 x 1 transparent texture.
     pub fn scene(&self) -> &PreparedScene {
         &self.scene
+    }
+
+    /// The slots waiting for a colour buffer that a backend keeping the buffers itself can fill straight from the
+    /// buffer: the descriptor reads the pixels row by row in the surface's own byte order, rows as wide as the
+    /// buffer's stride (what the game's offscreen passes do). A slot whose descriptor reads them in any other way
+    /// (Z-order, another component order, another row width) is not listed and stays as it is. The shape is
+    /// asked for by the buffer's data address.
+    pub fn buffer_reads(
+        &self,
+        shapes: &dyn Fn(u32) -> Option<BufferShape>,
+    ) -> Vec<(usize, BufferRead)> {
+        self.waiting
+            .iter()
+            .filter_map(|(slot, words)| {
+                let address = words[2] & !3;
+                let shape = shapes(address)?;
+                if !offscreen_viable(*words, &shape) {
+                    return None;
+                }
+                let (width, height) = texture::dimensions(*words)?;
+                let identity = !texture::is_swizzled(*words)
+                    && texture::four_component_mode(*words) == Some(0)
+                    && (shape.format >> 20) & 3 == 0
+                    && shape.stride as usize == width;
+                identity.then_some((
+                    *slot,
+                    BufferRead {
+                        address,
+                        width: u32::try_from(width).ok()?,
+                        height: u32::try_from(height).ok()?,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// The scene without its buffer textures filled in, for a backend that reads the buffers itself (see
+    /// [`Deferred::buffer_reads`]).
+    pub fn into_unresolved(self) -> PreparedScene {
+        self.scene
     }
 
     /// Fills in the textures read from colour buffers, as [`prepare_scene_with`] does when it is given `buffers`.
