@@ -3,6 +3,7 @@
 use gpu::Gpu;
 use kernel::button;
 use render::{PreparedScene, HEIGHT, WIDTH};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -86,6 +87,8 @@ struct Graphics {
     gpu: Gpu,
     /// The picture to save and when, until it has been saved.
     shot: Option<(Shot, Instant)>,
+    /// Set when the last `draw` handed a picture to the surface (not when it could not get one).
+    presented: bool,
 }
 
 impl Graphics {
@@ -124,6 +127,7 @@ impl Graphics {
         surface.configure(&device, &config);
         let gpu = Gpu::new(device, queue, config.format);
         Ok(Graphics {
+            presented: false,
             window,
             surface,
             config,
@@ -146,6 +150,7 @@ impl Graphics {
     /// loop; it is drawn when it shows again (`WindowEvent::Occluded`) or the next scene comes.
     fn draw(&mut self, scene: &PreparedScene) -> bool {
         use wgpu::CurrentSurfaceTexture as Current;
+        self.presented = false;
         let frame = match self.surface.get_current_texture() {
             Current::Success(frame) | Current::Suboptimal(frame) => frame,
             Current::Outdated | Current::Lost => {
@@ -167,6 +172,7 @@ impl Graphics {
         }
         self.save_shot(&frame.texture);
         self.gpu.queue().present(frame);
+        self.presented = true;
         false
     }
 
@@ -212,8 +218,45 @@ impl Graphics {
     }
 }
 
+/// The gap between each new picture and the previous one when it is handed to the surface, in 60 Hz refreshes
+/// (`MURAMASA_PLAYER_CADENCE=1` prints the counts every ten seconds): a game at 30 pictures a second should give two.
+/// This is the submission cadence, not a display timestamp: with a vertical-sync surface the call waits for the
+/// refresh, so in steady state it follows what is shown, but a picture queued early can appear later than it says.
+#[derive(Default)]
+struct Cadence {
+    last: Option<Instant>,
+    /// Gaps of one, two, three and four or more refreshes.
+    counts: [u64; 4],
+    printed: Option<Instant>,
+}
+
+impl Cadence {
+    /// A new picture has just been handed to the surface.
+    fn shown(&mut self, now: Instant) {
+        if let Some(last) = self.last {
+            let refreshes = (now.duration_since(last).as_secs_f64() * 60.0).round() as usize;
+            self.counts[refreshes.clamp(1, 4) - 1] += 1;
+        }
+        self.last = Some(now);
+        let printed = *self.printed.get_or_insert(now);
+        if now.duration_since(printed) >= Duration::from_secs(10) {
+            self.printed = Some(now);
+            let [one, two, three, more] = self.counts;
+            // Ignoring a failed write: a closed stderr must not stop the window.
+            let _ = writeln!(
+                std::io::stderr(),
+                "-- cadence: gap of 1 refresh {one}, 2 {two}, 3 {three}, 4+ {more}"
+            );
+            self.counts = [0; 4];
+        }
+    }
+}
+
 struct App {
     config: Config,
+    /// Set when the picture in `scene` has not been presented yet.
+    fresh: bool,
+    cadence: Option<Cadence>,
     graphics: Option<Graphics>,
     held: Held,
     /// The newest scene taken from the mailbox, drawn again when the window is resized.
@@ -294,6 +337,16 @@ impl ApplicationHandler for App {
                     (Some(g), Some(scene)) => g.draw(scene),
                     _ => false,
                 };
+                // Only a picture that was handed to the surface counts; one that could not be (hidden window, no
+                // surface) stays fresh for the draw that succeeds.
+                // A redraw of a picture already shown (a resize) is not a new picture.
+                if self.graphics.as_ref().is_some_and(|g| g.presented)
+                    && std::mem::take(&mut self.fresh)
+                {
+                    if let Some(c) = &mut self.cadence {
+                        c.shown(Instant::now());
+                    }
+                }
             }
             _ => {}
         }
@@ -307,6 +360,7 @@ impl ApplicationHandler for App {
         if let Some(scene) = self.config.mailbox.lock().expect("scene mailbox").take() {
             self.scene = Some(scene);
             self.redraw = true;
+            self.fresh = true;
         }
         // A requested picture of the window waits for its time with nothing else to draw: wake it up for that.
         let shot_due =
@@ -325,6 +379,8 @@ pub fn run(config: Config) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("cannot start the event loop: {e}"))?;
     let mut app = App {
         config,
+        fresh: false,
+        cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
         graphics: None,
         held: Held::default(),
         scene: None,
@@ -340,6 +396,20 @@ pub fn run(config: Config) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gap_of_n_refreshes_is_counted_under_n() {
+        let start = Instant::now();
+        let mut c = Cadence::default();
+        // Pictures handed over 33 ms, 17 ms, 50 ms and 100 ms after the previous one: two, one, three, four or more.
+        let mut at = start;
+        c.shown(at);
+        for ms in [33, 17, 50, 100] {
+            at += Duration::from_millis(ms);
+            c.shown(at);
+        }
+        assert_eq!(c.counts, [1, 1, 1, 1]);
+    }
 
     #[test]
     fn keys_stand_for_the_buttons_they_always_did() {
