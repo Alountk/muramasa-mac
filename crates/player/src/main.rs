@@ -145,6 +145,31 @@ fn export_textures(number: u64, prepared: &render::PreparedScene) {
     }
 }
 
+/// [`export_textures`] for a scene drawn on the GPU: the textures the scene decoded, and for each one that is a
+/// colour buffer the buffer's picture as the GPU resolved it (at the buffers' scale).
+fn export_gpu_textures(
+    gpu: &gpu::Gpu,
+    number: u64,
+    prepared: &render::PreparedScene,
+    resolved: &[(usize, wgpu::Texture)],
+) {
+    let mut scene = render::PreparedScene {
+        draws: Vec::new(),
+        textures: prepared.textures.clone(),
+    };
+    for (slot, texture) in resolved {
+        if let Ok(image) = gpu.read_image(texture, texture.width(), texture.height()) {
+            scene.textures[*slot] = render::Texture {
+                width: image.width,
+                height: image.height,
+                rgba: image.rgba,
+                linear: false,
+            };
+        }
+    }
+    export_textures(number, &scene);
+}
+
 /// Prints every draw of a scene (a texture read from a colour buffer shows as 1x1 here: it is filled in later).
 fn describe_scene(number: u64, scene: &[kernel::DrawCall], prepared: &render::PreparedScene) {
     eprintln!("-- scene {number}: {} draws", scene.len());
@@ -350,10 +375,27 @@ fn render_thread(
                 scene,
                 export,
             } => {
-                if let Some(rx) = gpu_rx.take() {
-                    // The first scene waits for the window to open.
-                    if let Ok((opened, at)) = rx.recv() {
+                if let Some(rx) = &gpu_rx {
+                    // The first scene waits for the window to open; after that, a window that grew sends the
+                    // bigger scale its pixels need, and what the buffers hold is carried over to it.
+                    let mut news = Vec::new();
+                    if gpu.is_none() {
+                        news.extend(rx.recv().ok());
+                    }
+                    news.extend(rx.try_iter());
+                    for (opened, at) in news {
+                        if gpu.is_some() && at != scale {
+                            for (buffer, _) in gbuffers.values_mut() {
+                                match opened.rescaled(buffer, at) {
+                                    Ok(bigger) => *buffer = bigger,
+                                    Err(e) => eprintln!("-- cannot enlarge a buffer: {e}"),
+                                }
+                            }
+                        }
                         (gpu, scale) = (Some(opened), at);
+                    }
+                    if gpu.is_none() {
+                        gpu_rx = None;
                     }
                 }
                 if let Some(gpu) = &gpu {
@@ -403,13 +445,27 @@ fn render_thread(
                             .collect();
                         let sources: Vec<(usize, &wgpu::TextureView)> =
                             views.iter().map(|(slot, v)| (*slot, v)).collect();
-                        if let Err(e) = gpu.draw_onto(&buffer, &scene.into_unresolved(), &sources) {
+                        let prepared = scene.into_unresolved();
+                        if let Some(number) = export {
+                            export_gpu_textures(gpu, number, &prepared, &textures);
+                        }
+                        let drawn = gpu.draw_onto(&buffer, &prepared, &sources);
+                        if let Err(e) = &drawn {
                             eprintln!("-- cannot draw a scene onto its buffer: {e}");
                         }
                         gbuffers.insert(target.data, (buffer, shape));
-                        if let Some(sync) = sync {
-                            shown.insert(sync, target.data);
+                        match (sync, drawn) {
+                            (Some(sync), Ok(())) => {
+                                shown.insert(sync, target.data);
+                            }
+                            // A scene that was not drawn is not a picture to show: forget what the sync showed.
+                            (Some(sync), Err(_)) => {
+                                shown.remove(&sync);
+                            }
+                            (None, _) => {}
                         }
+                    } else if let Some(sync) = sync {
+                        shown.remove(&sync);
                     }
                     stats
                         .draw_us

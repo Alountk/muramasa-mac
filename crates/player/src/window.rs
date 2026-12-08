@@ -95,6 +95,8 @@ struct Graphics {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gpu: Arc<Gpu>,
+    /// The multiple of 960 x 544 the render thread was last told to draw the buffers at.
+    buffers_at: u32,
     /// The picture to save and when, until it has been saved.
     shot: Option<(Shot, Instant)>,
     /// Set when the last `draw` handed a picture to the surface (not when it could not get one).
@@ -138,6 +140,7 @@ impl Graphics {
         let gpu = Arc::new(Gpu::new(device, queue, config.format));
         Ok(Graphics {
             presented: false,
+            buffers_at: 1,
             window,
             surface,
             config,
@@ -310,10 +313,11 @@ impl ApplicationHandler for App {
             }
         };
         match Graphics::new(window, self.config.shot.take()) {
-            Ok(g) => {
+            Ok(mut g) => {
                 // The buffers get at least the window's real pixels (at most 8 times the game's size).
                 let pixels = g.window.inner_size().width;
                 let buffers_at = pixels.div_ceil(WIDTH as u32).clamp(1, 8);
+                g.buffers_at = buffers_at;
                 let _ = self.config.gpu.send((g.gpu.clone(), buffers_at));
                 g.window.request_redraw();
                 self.graphics = Some(g);
@@ -332,6 +336,12 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(g) = &mut self.graphics {
                     g.resize(size.width, size.height);
+                    // A window that grew past the pixels the buffers are drawn at asks for bigger ones.
+                    let needed = size.width.div_ceil(WIDTH as u32).clamp(1, 8);
+                    if needed > g.buffers_at {
+                        g.buffers_at = needed;
+                        let _ = self.config.gpu.send((g.gpu.clone(), needed));
+                    }
                 }
                 self.redraw = true;
             }

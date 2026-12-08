@@ -740,3 +740,45 @@ fn a_buffer_read_as_a_texture_keeps_its_scale() {
     // 1024 game pixels at four times each.
     assert_eq!((texture.width(), texture.height()), (4096, 4096));
 }
+
+#[test]
+fn a_buffer_rescaled_keeps_its_picture_and_its_alpha() {
+    let Some(gpu) = gpu() else { return };
+    let small = gpu.new_buffer(WIDTH as u32, HEIGHT as u32, 1).unwrap();
+    let scene = PreparedScene {
+        draws: vec![
+            rect(
+                100.0,
+                100.0,
+                500.0,
+                400.0,
+                [0.9, 0.2, 0.1, 0.5],
+                Blend::Alpha,
+                None,
+            ),
+            rect(
+                300.0,
+                50.0,
+                700.0,
+                300.0,
+                [0.1, 0.8, 0.9, 1.0],
+                Blend::Alpha,
+                None,
+            ),
+        ],
+        textures: vec![],
+    };
+    gpu.draw_onto(&small, &scene, &[]).unwrap();
+    let big = gpu.rescaled(&small, 2).unwrap();
+    assert_eq!(big.size(), (2 * WIDTH as u32, 2 * HEIGHT as u32));
+    let (a, b) = (
+        gpu.read_buffer(&small).unwrap(),
+        gpu.read_buffer(&big).unwrap(),
+    );
+    // Away from edges every pixel of the small picture is the four pixels of the big one.
+    for (x, y) in [(150usize, 150usize), (400, 120), (600, 250), (20, 20)] {
+        let from = &a.rgba[(y * WIDTH + x) * 4..][..4];
+        let to = &b.rgba[((2 * y) * (2 * WIDTH) + 2 * x) * 4..][..4];
+        assert_close(from, to, 2, &format!("pixel {x},{y}"));
+    }
+}

@@ -803,6 +803,44 @@ impl Gpu {
         Ok(texture)
     }
 
+    /// `buffer` redrawn at `scale` times the game's size, as a new buffer: what it holds is enlarged (or reduced) with
+    /// the bilinear filter, colour and alpha as they are. The stencil is not kept (it starts at zero in every scene).
+    pub fn rescaled(&self, buffer: &GpuBuffer, scale: u32) -> Result<GpuBuffer, String> {
+        let target = self.new_buffer(buffer.width, buffer.height, scale)?;
+        let corner = |x: f32, y: f32| {
+            Some(render::Vertex {
+                x,
+                y,
+                colour: [1.0; 4],
+                uv: [x / WIDTH as f32, y / HEIGHT as f32],
+            })
+        };
+        let (w, h) = (WIDTH as f32, HEIGHT as f32);
+        let scene = PreparedScene {
+            draws: vec![render::PreparedDraw {
+                vertices: vec![
+                    corner(0.0, 0.0),
+                    corner(0.0, h),
+                    corner(w, h),
+                    corner(w, 0.0),
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                texture: Some(0),
+                tint: [1.0; 4],
+                blend: Blend::Replace,
+                stencil: None,
+            }],
+            textures: vec![render::Texture {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+                linear: true,
+            }],
+        };
+        self.draw_onto(&target, &scene, &[(0, &buffer.view)])?;
+        Ok(target)
+    }
+
     /// A copy of what `buffer` holds now, which later draws into the buffer do not change: the picture to show.
     pub fn snapshot(&self, buffer: &GpuBuffer) -> wgpu::Texture {
         let (w, h) = buffer.size();
