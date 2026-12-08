@@ -9,6 +9,7 @@
 //! Threads are cooperative and deterministic (see the `sched` module): blocking calls park the calling thread and
 //! the scheduler runs another.
 
+mod accel;
 mod audio;
 mod ctrl;
 mod draw;
@@ -662,6 +663,10 @@ pub struct System {
     /// asks whether the pc is a stub, and almost all pcs are on pages that hold none, so the table is only
     /// consulted for the pages that do.
     stub_pages: Vec<u64>,
+    /// Natively replaced routines of the game (`accel`): the index into `accel::ROUTINES` by entry address, and
+    /// one bit per 4 KiB page that holds an entry, so the common pcs never reach the table.
+    hooks: HashMap<u32, usize, BuildHasherDefault<AddressHasher>>,
+    hook_pages: Vec<u64>,
     /// Imported variables whose exporting module is not loaded yet.
     pending_variables: Vec<loader::VariableImport>,
     next_module_base: u32,
@@ -693,6 +698,8 @@ impl System {
             kernel: Kernel::new(),
             stubs: HashMap::default(),
             stub_pages: vec![0; 1 << 14],
+            hooks: HashMap::default(),
+            hook_pages: vec![0; 1 << 14],
             pending_variables: Vec::new(),
             next_module_base: MODULE_REGION,
             lenient: false,
@@ -726,6 +733,7 @@ impl System {
         self.bind_variables()?;
         if !relocatable {
             self.kernel.find_process_param(&loaded, &self.memory);
+            self.install_accelerators();
         }
         Ok(loaded)
     }
@@ -858,6 +866,18 @@ impl System {
                 Flow::Done => Event::Called { library, nid, args },
                 Flow::Blocked => Event::Blocked { library, nid },
             });
+        }
+        let page = (cpu.r[15] >> 12) as usize;
+        if self.hook_pages[page >> 6] >> (page & 63) & 1 != 0 {
+            if let Some(&which) = self.hooks.get(&cpu.r[15]) {
+                if let Some(cost) = self.run_hook(cpu, which) {
+                    // The loop's instructions go on the virtual clock as if they had run.
+                    if self.kernel.advance(cost) && cpu.r[15] != RETURN_SENTINEL {
+                        self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+                    }
+                    return Ok(Event::Executed);
+                }
+            }
         }
         let before = cpu.r[15];
         cpu.step(&mut self.memory).map_err(SystemError::Cpu)?;

@@ -19,3 +19,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [010 A fill clears the buffer](010-fill-clears-buffer.md) | The unselected panel stayed lit and the previous panel showed through |
 | [011 Vertex morph](011-vertex-morph.md) | Programs that blend vertex sets were drawn from their first set |
 | [012 The fill covered a few pixels](012-fill-covers-target.md) | The offscreen clear cleared nothing, so panels piled up in one buffer |
+| [013 Boot copy loops](013-boot-copy-loops.md) | The start-up ran at half speed because the interpreter ran the game's copy and fill loops one element at a time |
