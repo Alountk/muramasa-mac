@@ -1570,3 +1570,49 @@ mod stencil {
         assert_eq!(render(&[fill]).pixel(10, 10), [0, 255, 0, 255]);
     }
 }
+
+mod filtering {
+    use super::*;
+
+    /// A 4 x 4 pixel square at the top-left of the picture sampling the middle of a 2 x 1 texture, black then white:
+    /// the point lies midway between the two texel centres.
+    fn middle_pixel(linear: bool) -> [u8; 4] {
+        let corner = |x: f32, y: f32| {
+            Some(Vertex {
+                x,
+                y,
+                colour: [1.0; 4],
+                uv: [0.5, 0.5],
+            })
+        };
+        let scene = PreparedScene {
+            draws: vec![PreparedDraw {
+                vertices: vec![
+                    corner(0.0, 0.0),
+                    corner(0.0, 4.0),
+                    corner(4.0, 4.0),
+                    corner(4.0, 0.0),
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                texture: Some(0),
+                tint: [1.0; 4],
+                blend: Blend::Alpha,
+                stencil: None,
+            }],
+            textures: vec![Texture {
+                width: 2,
+                height: 1,
+                rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],
+                linear,
+            }],
+        };
+        rasterise_scene(&scene).pixel(2, 2)
+    }
+
+    #[test]
+    fn a_linear_texture_blends_where_a_nearest_one_cuts() {
+        // u = 0.5 of 2 texels is 1.0: the border between them.
+        assert_eq!(middle_pixel(true), [128, 128, 128, 255]);
+        assert_eq!(middle_pixel(false), [255, 255, 255, 255]);
+    }
+}

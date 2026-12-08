@@ -175,6 +175,7 @@ fn a_texture_is_sampled_by_nearest_texel_and_modulated_by_the_colour() {
             width: 4,
             height: 4,
             rgba,
+            linear: false,
         }],
     };
     check(&scene, "texture");
@@ -247,18 +248,21 @@ fn a_texture_the_gpu_cannot_hold_or_that_does_not_match_its_bytes_is_an_error_no
         width: limit + 1,
         height: 1,
         rgba: vec![255; 4 * (limit + 1)],
+        linear: false,
     };
     assert!(gpu.render_image(&scene(vec![wide], Some(0)), 1).is_err());
     let short = Texture {
         width: 4,
         height: 4,
         rgba: vec![255; 10],
+        linear: false,
     };
     assert!(gpu.render_image(&scene(vec![short], Some(0)), 1).is_err());
     let empty = Texture {
         width: 0,
         height: 4,
         rgba: vec![],
+        linear: false,
     };
     assert!(gpu.render_image(&scene(vec![empty], Some(0)), 1).is_err());
     assert!(

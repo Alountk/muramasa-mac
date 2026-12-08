@@ -531,9 +531,9 @@ fn rasterise(band: &mut Band, tri: [&Vertex; 3], material: &Material) {
             if let Some(t) = material.texture {
                 let u = mix(|v| v.uv[0]) * t.width as f32;
                 let v = mix(|v| v.uv[1]) * t.height as f32;
-                let texel = t.texel(u.floor() as i64, v.floor() as i64);
+                let texel = t.sample(u, v);
                 for (o, s) in rgba.iter_mut().zip(texel) {
-                    *o *= s as f32 / 255.0;
+                    *o *= s / 255.0;
                 }
             }
             for (o, t) in rgba.iter_mut().zip(material.tint) {
@@ -665,6 +665,7 @@ pub fn display_of(buffer: &BufferImage) -> PreparedScene {
                 .chunks_exact(4)
                 .flat_map(|p| [p[0], p[1], p[2], 255])
                 .collect(),
+            linear: false,
         }],
     }
 }
@@ -838,6 +839,8 @@ fn offscreen_texture<'t>(
         width,
         height,
         rgba,
+        // A colour buffer is read with the nearest texel (measured, see `texture::is_linear`).
+        linear: false,
     })
 }
 
