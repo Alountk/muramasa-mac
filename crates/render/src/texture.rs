@@ -42,6 +42,16 @@ impl Texture {
     /// as 0..255 floats: the nearest texel, or the blend of the four around the point when the texture is linear.
     /// Edges are clamped.
     pub fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        // Beyond the texture the edge texel shows (edges clamp), so the coordinates are bounded first: an extreme
+        // one must not overflow the neighbour index below. NaN becomes 0.
+        let bound = |c: f32, size: usize| {
+            if c.is_nan() {
+                0.0
+            } else {
+                c.clamp(-1.0, size as f32 + 1.0)
+            }
+        };
+        let (u, v) = (bound(u, self.width), bound(v, self.height));
         if !self.linear {
             let t = self.texel(u.floor() as i64, v.floor() as i64);
             return t.map(f32::from);
@@ -351,6 +361,17 @@ mod filter_tests {
         assert_eq!(t.sample(2.0, 0.5)[0], 255.0);
         // A quarter of the way from the first centre to the second.
         assert_eq!(t.sample(0.75, 0.5)[0], 63.75);
+    }
+
+    #[test]
+    fn coordinates_far_beyond_the_texture_show_its_edge_texel_without_overflowing() {
+        for linear in [false, true] {
+            let t = strip(linear);
+            assert_eq!(t.sample(1e20, 0.5)[0], 255.0);
+            assert_eq!(t.sample(-1e20, 0.5)[0], 0.0);
+            assert_eq!(t.sample(f32::INFINITY, 1e30)[0], 255.0);
+            assert_eq!(t.sample(f32::NAN, 0.5)[0], 0.0);
+        }
     }
 
     #[test]
