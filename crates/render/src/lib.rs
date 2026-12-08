@@ -17,7 +17,7 @@ pub use png::{adler32, crc32};
 pub use png::encode as encode_png;
 pub use texture::{decode as decode_texture, morton, Texture};
 
-use kernel::{DrawCall, TargetScene};
+use kernel::{DrawCall, SceneTarget};
 use loader::Memory;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -525,45 +525,81 @@ pub struct PreparedScene {
     pub textures: Vec<Texture>,
 }
 
+/// A colour buffer as the scenes drawn into it have left it: the game's buffers keep their contents from one scene
+/// to the next, and a scene adds to them (measured: a frame of the logo that has two draws still shows the whole
+/// image). It is also what a draw reads when it samples the buffer as a texture.
+#[derive(Debug, Clone)]
+pub struct BufferImage {
+    pub picture: Picture,
+    /// Row stride in pixels, and the surface's format word.
+    pub stride: u32,
+    pub format: u32,
+}
+
+impl BufferImage {
+    /// An empty (transparent black) buffer of the shape a scene's colour surface describes.
+    pub fn new(target: &SceneTarget) -> BufferImage {
+        BufferImage {
+            picture: Picture::transparent(target.width as usize, target.height as usize),
+            stride: target.stride,
+            format: target.format,
+        }
+    }
+
+    /// Draws a prepared scene onto the buffer's present contents.
+    pub fn draw(&mut self, scene: &PreparedScene) {
+        let picture = std::mem::replace(&mut self.picture, Picture::transparent(0, 0));
+        self.picture = rasterise_onto(scene, picture);
+    }
+}
+
+/// A prepared scene that shows a colour buffer: one draw over the whole screen sampling the buffer's image, which any
+/// backend draws as it draws the rest (transparent parts show the black screen under them).
+pub fn display_of(buffer: &BufferImage) -> PreparedScene {
+    let corner = |x: f32, y: f32| {
+        Some(Vertex {
+            x,
+            y,
+            colour: [1.0; 4],
+            uv: [x / WIDTH as f32, y / HEIGHT as f32],
+        })
+    };
+    let (w, h) = (WIDTH as f32, HEIGHT as f32);
+    PreparedScene {
+        draws: vec![PreparedDraw {
+            vertices: vec![
+                corner(0.0, 0.0),
+                corner(0.0, h),
+                corner(w, h),
+                corner(w, 0.0),
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            texture: Some(0),
+            tint: [1.0; 4],
+            blend: Blend::Alpha,
+            stencil: None,
+        }],
+        textures: vec![texture::Texture {
+            width: buffer.picture.width,
+            height: buffer.picture.height,
+            rgba: buffer.picture.rgba.clone(),
+        }],
+    }
+}
+
 /// Prepares `draws`: vertices shaded, textures decoded, blends looked up. Textures are read from `memory` now, so
 /// this should be called while the game's memory still holds what the scene drew with.
 pub fn prepare_scene(draws: &[DrawCall], memory: &Memory) -> PreparedScene {
-    prepare_scene_with(
-        draws,
-        memory,
-        u64::MAX,
-        &|_, _| None,
-        &rasterise_offscreen_sized,
-    )
+    prepare_scene_with(draws, memory, &|_| None)
 }
 
-/// The scenes that feed a colour buffer a draw samples as a texture, deepest first: how many levels are followed.
-const MAX_OFFSCREEN_DEPTH: usize = 4;
-
-/// Like [`prepare_scene`], for a scene whose draws may sample a colour buffer that another scene drew into (the game
-/// composes its menus, titles and logos that way). `before` is the order the scene being prepared ended in;
-/// `targets(address, before)` finds the latest scene that drew into the buffer at `address` and ended before
-/// `before`, and `paint` draws a prepared scene into a transparent target of the given width and height. The texture
-/// a draw names at such an address is that picture, in place of whatever the memory holds. A scene sampling the
-/// buffer it draws into sees what an earlier scene left there, and the chain is cut after [`MAX_OFFSCREEN_DEPTH`]
-/// levels.
+/// Like [`prepare_scene`], for a scene whose draws may sample a colour buffer (the game composes its menus, titles
+/// and logos that way): `buffers` finds the buffer at a data address. The texture a draw names at such an address
+/// is that buffer's image, in place of whatever the memory holds.
 pub fn prepare_scene_with<'t>(
     draws: &[DrawCall],
     memory: &Memory,
-    before: u64,
-    targets: &dyn Fn(u32, u64) -> Option<&'t TargetScene>,
-    paint: &dyn Fn(&PreparedScene, usize, usize) -> Picture,
-) -> PreparedScene {
-    prepare_in(draws, memory, before, targets, paint, 0)
-}
-
-fn prepare_in<'t>(
-    draws: &[DrawCall],
-    memory: &Memory,
-    before: u64,
-    targets: &dyn Fn(u32, u64) -> Option<&'t TargetScene>,
-    paint: &dyn Fn(&PreparedScene, usize, usize) -> Picture,
-    depth: usize,
+    buffers: &dyn Fn(u32) -> Option<&'t BufferImage>,
 ) -> PreparedScene {
     let mut scene = PreparedScene::default();
     let mut decoded: HashMap<[u32; 4], Option<usize>> = HashMap::new();
@@ -592,7 +628,7 @@ fn prepare_in<'t>(
         };
         let texture = match words {
             Some(w) if samples => *decoded.entry(w).or_insert_with(|| {
-                let fed = offscreen_texture(w, memory, before, targets, paint, depth);
+                let fed = offscreen_texture(w, buffers);
                 fed.or_else(|| texture::decode(w, memory)).map(|t| {
                     scene.textures.push(t);
                     scene.textures.len() - 1
@@ -638,33 +674,23 @@ fn prepare_in<'t>(
     scene
 }
 
-/// The texture a draw names when its data address is a colour buffer some scene drew into: that scene, prepared
-/// and painted, as the `width` x `height` texture the descriptor declares (what the scene did not cover is
-/// transparent). `None` when the address is no known buffer, the descriptor or the surface is not four bytes a texel of the `U8U8U8U8` kind, or the chain is too deep.
+/// The texture a draw names when its data address is a colour buffer: the buffer's image, as the `width` x `height`
+/// texture the descriptor declares (what was never drawn is transparent). `None` when the address is no known
+/// buffer, or the descriptor or the surface is not four bytes a texel of the `U8U8U8U8` kind.
 fn offscreen_texture<'t>(
     words: [u32; 4],
-    memory: &Memory,
-    before: u64,
-    targets: &dyn Fn(u32, u64) -> Option<&'t TargetScene>,
-    paint: &dyn Fn(&PreparedScene, usize, usize) -> Picture,
-    depth: usize,
+    buffers: &dyn Fn(u32) -> Option<&'t BufferImage>,
 ) -> Option<Texture> {
-    if depth >= MAX_OFFSCREEN_DEPTH {
-        return None;
-    }
-    let at = words[2] & !3;
-    let source = targets(at, before)?;
+    let source = buffers(words[2] & !3)?;
+    let picture = &source.picture;
     let (width, height) = texture::dimensions(words)?;
     if width.checked_mul(height)? > texture::MAX_TEXELS {
         return None;
     }
-    let (target_w, target_h) = (source.width as usize, source.height as usize);
-    if target_w == 0 || target_h == 0 || target_w.checked_mul(target_h)? > texture::MAX_TEXELS {
+    let (target_w, target_h) = (picture.width, picture.height);
+    if target_w == 0 || target_h == 0 {
         return None;
     }
-    // The scene saw the buffers as they were when it ran: what ended before it.
-    let prepared = prepare_in(&source.draws, memory, source.seq, targets, paint, depth + 1);
-    let picture = paint(&prepared, target_w, target_h);
     // The memory holds the buffer's pixels `stride` to a row; the descriptor numbers its texels row by row or in
     // Z-order and arranges the bytes of each by its component mode. Texel `i` of the descriptor is pixel `i` of the
     // memory, whichever shape each gives it.
@@ -678,7 +704,7 @@ fn offscreen_texture<'t>(
     }
     let surface_mode = (source.format >> 12) & 3;
     let mut rgba = vec![0u8; width * height * 4];
-    let (w, h) = (picture.width.min(target_w), picture.height.min(target_h));
+    let (w, h) = (target_w, target_h);
     for ty in 0..height {
         for tx in 0..width {
             let index = if swizzled {
@@ -717,11 +743,6 @@ pub fn render_scene(draws: &[DrawCall], memory: &Memory) -> Picture {
 /// same picture as one thread would.
 pub fn rasterise_scene(scene: &PreparedScene) -> Picture {
     rasterise_onto(scene, Picture::black())
-}
-
-/// Draws a prepared scene into an offscreen target of `width` x `height`, which starts out transparent.
-pub fn rasterise_offscreen_sized(scene: &PreparedScene, width: usize, height: usize) -> Picture {
-    rasterise_onto(scene, Picture::transparent(width, height))
 }
 
 /// Draws a prepared scene over `picture` with the CPU rasteriser.
