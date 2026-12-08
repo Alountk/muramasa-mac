@@ -723,6 +723,68 @@ fn positions_in_pixels_still_go_through_the_pixel_projection() {
     assert_eq!(p.pixel(20, 20), [0, 0, 0, 255]);
 }
 
+/// A GXP program with no code whose parameter table holds `entries` (name, category nibble), at `at` in `m`.
+fn program_with_parameters(m: &mut Memory, at: u32, entries: &[(&str, u32)]) {
+    let mut b = vec![0u8; 0x70];
+    b[..4].copy_from_slice(b"GXP\0");
+    let names_at = 16 * entries.len();
+    let (mut table, mut names) = (Vec::new(), Vec::new());
+    for (i, (name, category)) in entries.iter().enumerate() {
+        let offset = names_at + names.len() - 16 * i;
+        for w in [offset as u32, *category, 1, i as u32] {
+            table.extend(w.to_le_bytes());
+        }
+        names.extend(name.as_bytes());
+        names.push(0);
+    }
+    b.extend(table);
+    b.extend(names);
+    let size = b.len() as u32;
+    let mut put = |word: usize, v: u32| b[word * 4..word * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    put(2, size);
+    put(9, entries.len() as u32);
+    put(26, 0x70 - 0x68);
+    m.write(at, &b).unwrap();
+}
+
+/// The centre pixel of a white quad over a red texture drawn with a fragment program declaring `entries`.
+fn centre_with_program(entries: Option<&[(&str, u32)]>) -> [u8; 4] {
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800);
+    let header = DATA + 0x1000;
+    if let Some(entries) = entries {
+        program_with_parameters(&mut m, header, entries);
+    }
+    let q = vertices(&[
+        ([-100.0, 100.0], WHITE, [0.0, 0.0]),
+        ([-100.0, -100.0], WHITE, [0.0, 4.0]),
+        ([100.0, -100.0], WHITE, [4.0, 4.0]),
+        ([100.0, 100.0], WHITE, [4.0, 0.0]),
+    ]);
+    let mut d = draw(FAN, &[0, 1, 2, 3], q, pixel_projection(0.25), Some(words));
+    d.fragment_program_header = if entries.is_some() { header } else { 0 };
+    render_scene(&[d], &m).pixel(480, 272)
+}
+
+#[test]
+fn a_fragment_program_without_a_sampler_ignores_the_bound_texture() {
+    // Category 1 is a uniform, 2 a sampler. Measured: the program the logo's brush strokes use declares no sampler
+    // and the reference runtime draws flat bands of the vertex colour whatever texture is bound.
+    let flat = [("_uColour", 1)];
+    assert_eq!(centre_with_program(Some(&flat)), [255, 255, 255, 255]);
+}
+
+#[test]
+fn a_fragment_program_with_a_sampler_reads_the_bound_texture() {
+    let textured = [("_uColour", 1), ("_sTex", 2)];
+    assert_eq!(centre_with_program(Some(&textured)), [255, 0, 0, 255]);
+}
+
+#[test]
+fn a_fragment_program_that_cannot_be_read_still_samples() {
+    assert_eq!(centre_with_program(None), [255, 0, 0, 255]);
+}
+
 mod offscreen {
     use super::*;
     use kernel::SceneTarget;
