@@ -10,9 +10,9 @@ Objective: menus, title and logos compose their picture from offscreen scenes; d
 - S5 (measured): the selector screen ("Play Muramasa Rebirth" / "Genroku Legends", frame 227) appears in the reference before the Aksys logo; ours goes straight to it. Nothing in `crates/` answers the add-on content calls (`sceAppUtil` add-on mount/info); `dump/own/addcont/PCSE00240/` holds four packs.
 
 ## Tasks
-- T1 (S3): kernel records, per ended scene, its colour surface (data, width, height, stride, format; layout written by `sceGxmColorSurfaceInit`: words 3..6) with its draws, latest per data address. Route: inline.
-- T2 (S3): render prepares the scenes that feed a texture first and uses their picture as the texture (recursion with a depth limit, never the scene itself). Route: inline.
-- T3 (S4): clears of the target (check against the reference with RECOMP_REPLAY_VERTS).
+- T1 (S3): kernel records, per ended scene, its colour surface with its draws, latest per data address. `sceGxmColorSurfaceInit` writes the format at word 1 and width, height, stride and data at words 3..6 (the format is not kept yet). Route: inline. Done in PR #84 (`Draws::target_scene`), test `a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked`.
+- T2 (S3): render prepares the scenes that feed a texture first and uses their picture as the texture (recursion with a depth limit, never the scene itself). Route: inline. Done in PR #84 (`prepare_scene_with`); the player paints them with the CPU for now (3.4-4.1 ms to prepare a scene in the scripted session).
+- T3 (S4): clears of the target. Measured with the reference replay of frame_1435 (draws 325-327 of the last scene): 325 writes red only, 327 (a triangle) leaves the target black, so they are clears; for a display scene that starts black and for an offscreen target that starts transparent they change nothing yet. Not needed for now.
 - T4 (S5): add-on content calls and the selector.
 - T5: compare each reference capture with our scene (title "Please press X", title menu Begin/Back, Vanillaware emblem, Select Play Style, character page).
 
@@ -20,3 +20,4 @@ Objective: menus, title and logos compose their picture from offscreen scenes; d
 - L1 2026-12-08 (user): "la siguiente iteracion es que se viera toda la presentacion bien y los menus correctamente, son partes que se van a utilizar constantemente, si necesitas que hagamos pruebas con nativ para ver que falla solo dimelo"
 - L2 2026-12-08 (user): "de momento con esto creo que tenemos para trabajar" (after the F12 captures listed in S3, plus 665, 2309, 2747, 2941, 3225, 3445 not yet looked at).
 - L3: PR #82 merged: clip-space title strips (vertex program 0x81428600). Reference tooling: gfxreplay built from the recipe in Engram topic muramasa-rust/replay-oracle.
+- L4 2026-12-08: with T1+T2 the Vanillaware emblem and the CRIWARE logo appear. The title ("Please press X", frame_1435) still differs: the koi is yellow and in the top-left corner instead of blue and centred on the moon, and the moon is a stair-stepped block (our scene 800: draw 0 samples the offscreen target with Add blend; the offscreen scene seems drawn at the wrong scale or viewport). Next: compare each offscreen scene of that capture (replay with RECOMP_REPLAY_DRAWS=k) with ours (MURAMASA_PLAYER_SCENEINFO, _TEX).

@@ -147,7 +147,60 @@ fn decode_block(format: u32, block: &[u8]) -> [[u8; 4]; 16] {
 }
 
 /// Most texels one texture may have: 4096 x 4096.
-const MAX_TEXELS: usize = 1 << 24;
+pub(crate) const MAX_TEXELS: usize = 1 << 24;
+
+/// The four bytes of a four-component texel in memory order, arranged as RGBA by the descriptor's component mode
+/// (`SceGxmTextureSwizzle4Mode`: the names list the components from the high byte to the low byte of the
+/// little-endian texel; a `1` is a constant one).
+pub(crate) fn components(src: [u8; 4], mode: u32) -> [u8; 4] {
+    match mode {
+        0 => [src[0], src[1], src[2], src[3]], // ABGR
+        1 => [src[2], src[1], src[0], src[3]], // ARGB
+        2 => [src[3], src[2], src[1], src[0]], // RGBA
+        3 => [src[1], src[2], src[3], src[0]], // BGRA
+        4 => [src[0], src[1], src[2], 255],    // 1BGR
+        5 => [src[2], src[1], src[0], 255],    // 1RGB
+        6 => [src[3], src[2], src[1], 255],    // RGB1
+        _ => [src[1], src[2], src[3], 255],    // BGR1
+    }
+}
+
+/// The inverse of [`components`] for the four modes a colour surface can have (`SceGxmColorSwizzle4Mode`: ABGR,
+/// ARGB, RGBA, BGRA): the bytes a surface of `mode` holds for an RGBA pixel.
+pub(crate) fn surface_bytes(rgba: [u8; 4], mode: u32) -> [u8; 4] {
+    match mode & 3 {
+        0 => rgba,
+        1 => [rgba[2], rgba[1], rgba[0], rgba[3]],
+        2 => [rgba[3], rgba[2], rgba[1], rgba[0]],
+        _ => [rgba[3], rgba[0], rgba[1], rgba[2]],
+    }
+}
+
+/// The four-byte format of a descriptor with its component mode: `Some(mode)` for `U8U8U8U8`, the only format a
+/// colour buffer is read as.
+pub(crate) fn four_component_mode(words: [u32; 4]) -> Option<u32> {
+    ((words[1] >> 24) & 0x1f == FORMAT_U8U8U8U8).then_some((words[3] >> 28) & 7)
+}
+
+/// Whether the descriptor lays its texels out in Z-order (`TYPE_SWIZZLED`) rather than row by row.
+pub(crate) fn is_swizzled(words: [u32; 4]) -> bool {
+    words[1] >> 29 == TYPE_SWIZZLED
+}
+
+/// The width and height in texels the control words describe, for a type this module knows.
+pub fn dimensions(words: [u32; 4]) -> Option<(usize, usize)> {
+    match words[1] >> 29 {
+        TYPE_SWIZZLED => Some((
+            1usize << ((words[1] >> 16) & 0xf),
+            1usize << (words[1] & 0xf),
+        )),
+        TYPE_LINEAR => Some((
+            (((words[1] >> 12) & 0xfff) + 1) as usize,
+            ((words[1] & 0xfff) + 1) as usize,
+        )),
+        _ => None,
+    }
+}
 
 /// Decodes the base level of the texture the four control words describe, reading its data from `memory`.
 /// `None` for a type, format or size that is not supported yet, or data that is not readable.
@@ -156,17 +209,7 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     let base = (words[1] >> 24) & 0x1f;
     let extended = words[0] >> 31 == 1;
     let swizzle = (words[3] >> 28) & 7;
-    let (width, height) = match kind {
-        TYPE_SWIZZLED => (
-            1usize << ((words[1] >> 16) & 0xf),
-            1usize << (words[1] & 0xf),
-        ),
-        TYPE_LINEAR => (
-            (((words[1] >> 12) & 0xfff) + 1) as usize,
-            ((words[1] & 0xfff) + 1) as usize,
-        ),
-        _ => return None,
-    };
+    let (width, height) = dimensions(words)?;
     if width.checked_mul(height)? > MAX_TEXELS {
         return None;
     }
@@ -221,18 +264,7 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
                 FORMAT_U8 => [src[0], src[0], src[0], 255],
                 // Two components, in memory order; the colour decoding of them is a guess until measured.
                 FORMAT_U8U8 => [src[0], src[1], 0, 255],
-                _ => match swizzle {
-                    // `SceGxmTextureSwizzle4Mode`: the names list the components from the high byte to the low byte
-                    // of the little-endian texel; a `1` is a constant one.
-                    0 => [src[0], src[1], src[2], src[3]], // ABGR
-                    1 => [src[2], src[1], src[0], src[3]], // ARGB
-                    2 => [src[3], src[2], src[1], src[0]], // RGBA
-                    3 => [src[1], src[2], src[3], src[0]], // BGRA
-                    4 => [src[0], src[1], src[2], 255],    // 1BGR
-                    5 => [src[2], src[1], src[0], 255],    // 1RGB
-                    6 => [src[3], src[2], src[1], 255],    // RGB1
-                    _ => [src[1], src[2], src[3], 255],    // BGR1
-                },
+                _ => components([src[0], src[1], src[2], src[3]], swizzle),
             };
             let o = (y * width + x) * 4;
             rgba[o..o + 4].copy_from_slice(&out);

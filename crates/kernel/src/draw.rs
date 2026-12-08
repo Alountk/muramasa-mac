@@ -9,7 +9,7 @@
 use crate::patcher::VertexLayout;
 use crate::{Error, Kernel, Res};
 use loader::Memory;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub const SCE_GXM_SET_VIEWPORT_ENABLE: u32 = 0x814f_61eb;
 pub const SCE_GXM_SET_VIEWPORT: u32 = 0x3eb3_380b;
@@ -140,6 +140,36 @@ fn read_indices(memory: &Memory, format: u32, data: u32, count: u32) -> Vec<u32>
         .collect()
 }
 
+/// A scene that drew into a colour buffer. The latest few are kept in the order they ended, because several scenes
+/// reuse one buffer and a scene may sample what an earlier scene left in the buffer it is itself drawing into.
+#[derive(Debug, Clone)]
+pub struct TargetScene {
+    /// The data address of the colour buffer.
+    pub data: u32,
+    /// The order the scene ended in (the first scene to end is 1).
+    pub seq: u64,
+    /// The colour surface's format word, as `sceGxmColorSurfaceInit` was given it.
+    pub format: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Row stride in pixels.
+    pub stride: u32,
+    pub draws: Vec<DrawCall>,
+}
+
+/// How many ended scenes [`Draws::target_scene_before`] can look back over.
+const KEPT_TARGET_SCENES: usize = 16;
+
+/// The colour buffer a scene drew into, as its colour surface describes it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ColourTarget {
+    pub data: u32,
+    pub format: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct Draws {
     contexts: HashMap<u32, ContextState>,
@@ -153,6 +183,12 @@ pub struct Draws {
     /// display-queue entry shows is still there after a later scene (an offscreen pass) has ended.
     pub keep_by_sync: bool,
     by_sync: HashMap<u32, Vec<DrawCall>>,
+    /// The order each scene in `by_sync` ended in.
+    sync_seq: HashMap<u32, u64>,
+    /// The scenes that ended into a colour buffer, oldest first, at most [`KEPT_TARGET_SCENES`].
+    by_target: VecDeque<TargetScene>,
+    /// How many scenes have ended while `keep_by_sync` was set.
+    ended: u64,
     /// Every draw since the library started.
     pub total: u64,
     /// Bytes of stream data the scene being recorded keeps.
@@ -167,6 +203,26 @@ impl Draws {
     /// The draws of the latest ended scene whose fragment sync object is `sync` (only with `keep_by_sync`).
     pub fn scene_for_sync(&self, sync: u32) -> Option<&[DrawCall]> {
         self.by_sync.get(&sync).map(Vec::as_slice)
+    }
+
+    /// The latest ended scene that drew into the colour buffer at `data` (only with `keep_by_sync`): what a later
+    /// draw sampling that buffer as a texture needs to have drawn first.
+    pub fn target_scene(&self, data: u32) -> Option<&TargetScene> {
+        self.target_scene_before(data, u64::MAX)
+    }
+
+    /// The latest scene that drew into the colour buffer at `data` and ended before the scene numbered `before`:
+    /// what that scene saw in the buffer when it sampled it.
+    pub fn target_scene_before(&self, data: u32, before: u64) -> Option<&TargetScene> {
+        self.by_target
+            .iter()
+            .rev()
+            .find(|t| t.data == data && t.seq < before)
+    }
+
+    /// The order the latest scene that signalled the fragment sync object `sync` ended in.
+    pub fn scene_seq_for_sync(&self, sync: u32) -> Option<u64> {
+        self.sync_seq.get(&sync).copied()
     }
 }
 
@@ -188,12 +244,32 @@ impl Kernel {
     }
 
     /// The scene ended: its draws are the last scene's, and with `keep_by_sync` the latest one for `sync`.
-    pub(crate) fn draw_end_scene(&mut self, sync: Option<u32>) {
+    pub(crate) fn draw_end_scene(&mut self, sync: Option<u32>, target: Option<ColourTarget>) {
         self.draws.last_scene = std::mem::take(&mut self.draws.current);
-        if let (true, Some(sync)) = (self.draws.keep_by_sync, sync) {
+        if !self.draws.keep_by_sync {
+            return;
+        }
+        self.draws.ended += 1;
+        let seq = self.draws.ended;
+        if let Some(sync) = sync {
             self.draws
                 .by_sync
                 .insert(sync, self.draws.last_scene.clone());
+            self.draws.sync_seq.insert(sync, seq);
+        }
+        if let Some(t) = target {
+            if self.draws.by_target.len() == KEPT_TARGET_SCENES {
+                self.draws.by_target.pop_front();
+            }
+            self.draws.by_target.push_back(TargetScene {
+                data: t.data,
+                seq,
+                format: t.format,
+                width: t.width,
+                height: t.height,
+                stride: t.stride,
+                draws: self.draws.last_scene.clone(),
+            });
         }
     }
 

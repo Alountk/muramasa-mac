@@ -117,6 +117,16 @@ fn run_at_full_speed() {}
 /// Prints every draw of a scene: its programs, the texture it asked for and what became of it, and the vertices.
 fn describe_scene(number: u64, scene: &[kernel::DrawCall], prepared: &render::PreparedScene) {
     eprintln!("-- scene {number}: {} draws", scene.len());
+    // `MURAMASA_PLAYER_SCENEINFO_TEX=dir` writes every texture the scene's draws sampled, as `<scene>_<n>.png`.
+    if let Some(dir) = std::env::var_os("MURAMASA_PLAYER_SCENEINFO_TEX") {
+        for (n, t) in prepared.textures.iter().enumerate() {
+            let file = std::path::Path::new(&dir).join(format!("{number}_{n}.png"));
+            let png = render::encode_png(t.width as u32, t.height as u32, &t.rgba);
+            if let Err(e) = std::fs::write(&file, png) {
+                eprintln!("MURAMASA_PLAYER_SCENEINFO_TEX: {}: {e}", file.display());
+            }
+        }
+    }
     // `MURAMASA_PLAYER_SCENEINFO_VP=0x8142580c` keeps only the draws of that vertex program.
     let only = std::env::var("MURAMASA_PLAYER_SCENEINFO_VP")
         .ok()
@@ -360,7 +370,15 @@ fn emulate(
         // Only the preparing (vertices shaded, textures decoded while the game's memory still holds them) is done
         // here; the window draws.
         let preparing = Instant::now();
-        let prepared = render::prepare_scene(scene, &system.memory);
+        let prepared = render::prepare_scene_with(
+            scene,
+            &system.memory,
+            draws
+                .scene_seq_for_sync(system.kernel.gxm().last_presented)
+                .unwrap_or(u64::MAX),
+            &|buffer, before| draws.target_scene_before(buffer, before),
+            &render::rasterise_offscreen_sized,
+        );
         prepare_us += preparing.elapsed().as_micros() as u64;
         // Hand the picture over at its own moment of game time, not in a burst with the frames around it.
         if paced {

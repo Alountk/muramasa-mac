@@ -647,3 +647,387 @@ fn positions_in_pixels_still_go_through_the_pixel_projection() {
     assert_eq!(p.pixel(480, 272), [255, 0, 0, 255]);
     assert_eq!(p.pixel(20, 20), [0, 0, 0, 255]);
 }
+
+mod offscreen {
+    use super::*;
+    use kernel::TargetScene;
+    use std::collections::HashMap;
+
+    const BUFFER: u32 = 0xa000_0000;
+
+    /// The descriptor of a 1024 x 1024 linear four-byte texture at `BUFFER`, as the game binds a colour buffer.
+    fn buffer_texture() -> [u32; 4] {
+        [0, (3 << 29) | (0x0c << 24) | (1023 << 12) | 1023, BUFFER, 0]
+    }
+
+    /// A draw whose every vertex samples texel (480, 272) of a 1024 x 1024 texture.
+    fn sampling_centre(words: [u32; 4]) -> DrawCall {
+        let q = vertices(&[
+            ([-1.0, 1.0], WHITE, [480.0, 272.0]),
+            ([-1.0, -1.0], WHITE, [480.0, 272.0]),
+            ([1.0, -1.0], WHITE, [480.0, 272.0]),
+            ([1.0, 1.0], WHITE, [480.0, 272.0]),
+        ]);
+        draw(
+            FAN,
+            &[0, 1, 2, 3],
+            q,
+            uniforms([1.0 / 1024.0; 2], [1.0; 4]),
+            Some(words),
+        )
+    }
+
+    fn green_screen() -> TargetScene {
+        TargetScene {
+            data: BUFFER,
+            seq: 1,
+            format: 0,
+            width: 960,
+            height: 544,
+            stride: 1024,
+            draws: vec![draw(
+                FAN,
+                &[0, 1, 2, 3],
+                full_quad([0, 255, 0, 255]),
+                uniforms([0.0, 0.0], [1.0; 4]),
+                None,
+            )],
+        }
+    }
+
+    #[test]
+    fn a_texture_that_is_a_colour_buffer_shows_the_scene_that_drew_into_it() {
+        let targets = HashMap::from([(BUFFER, green_screen())]);
+        let d = sampling_centre(buffer_texture());
+        let scene = prepare_scene_with(
+            &[d],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, _, _| rasterise_scene(s),
+        );
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn without_a_scene_for_the_buffer_the_texture_is_read_from_memory_as_before() {
+        let d = sampling_centre(buffer_texture());
+        let scene = prepare_scene_with(&[d], &memory(), u64::MAX, &|_, _| None, &|s, _, _| {
+            rasterise_scene(s)
+        });
+        // The buffer's memory is not mapped: the draw does not sample and keeps its white vertex colour.
+        assert_eq!(
+            rasterise_scene(&scene).pixel(480, 272),
+            [255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn a_scene_that_samples_its_own_buffer_does_not_recurse_forever() {
+        let own = TargetScene {
+            data: BUFFER,
+            seq: 1,
+            format: 0,
+            width: 960,
+            height: 544,
+            stride: 1024,
+            draws: vec![sampling_centre(buffer_texture())],
+        };
+        let targets = HashMap::from([(BUFFER, own)]);
+        let d = sampling_centre(buffer_texture());
+        let scene = prepare_scene_with(
+            &[d],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, _, _| rasterise_scene(s),
+        );
+        assert_eq!(scene.draws.len(), 1);
+    }
+
+    /// A draw filling the pixels `x0..x1` of a 960-wide target, all rows, with `colour`.
+    fn columns(x0: f32, x1: f32, colour: [u8; 4]) -> DrawCall {
+        let (a, b) = (x0 / 480.0 - 1.0, x1 / 480.0 - 1.0);
+        let q = vertices(&[
+            ([a, 1.0], colour, [0.0, 0.0]),
+            ([a, -1.0], colour, [0.0, 0.0]),
+            ([b, -1.0], colour, [0.0, 0.0]),
+            ([b, 1.0], colour, [0.0, 0.0]),
+        ]);
+        draw(FAN, &[0, 1, 2, 3], q, uniforms([0.0, 0.0], [1.0; 4]), None)
+    }
+
+    /// A draw whose every vertex samples texel (`x`, `y`) of a 1024 x 1024 texture.
+    fn sampling(words: [u32; 4], x: f32, y: f32) -> DrawCall {
+        let q = vertices(&[
+            ([-1.0, 1.0], WHITE, [x, y]),
+            ([-1.0, -1.0], WHITE, [x, y]),
+            ([1.0, -1.0], WHITE, [x, y]),
+            ([1.0, 1.0], WHITE, [x, y]),
+        ]);
+        draw(
+            FAN,
+            &[0, 1, 2, 3],
+            q,
+            uniforms([1.0 / 1024.0; 2], [1.0; 4]),
+            Some(words),
+        )
+    }
+
+    #[test]
+    fn a_buffer_larger_than_the_screen_is_painted_at_its_own_size() {
+        // A 1024 x 1024 target whose viewport spans all of it: the corner past the screen's 960 x 544 is drawn.
+        let mut filler = draw(
+            FAN,
+            &[0, 1, 2, 3],
+            full_quad([0, 255, 0, 255]),
+            uniforms([0.0, 0.0], [1.0; 4]),
+            None,
+        );
+        filler.state.viewport = Some([512.0, 512.0, 512.0, -512.0, 0.0, 1.0]);
+        let big = TargetScene {
+            data: BUFFER,
+            seq: 1,
+            format: 0,
+            width: 1024,
+            height: 1024,
+            stride: 1024,
+            draws: vec![filler],
+        };
+        let targets = HashMap::from([(BUFFER, big)]);
+        let d = sampling(buffer_texture(), 1000.0, 900.0);
+        let scene = prepare_scene_with(
+            &[d],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, w, h| rasterise_offscreen_sized(s, w, h),
+        );
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn a_texture_wider_than_the_buffers_stride_reads_the_memory_as_rows_of_that_stride() {
+        // The target is 960 wide with a stride of 960 pixels, bound as a 1024-wide linear texture: texel (50, 1) is
+        // the 1074th pixel in memory, which is pixel (114, 1) of the target.
+        let target = TargetScene {
+            data: BUFFER,
+            seq: 1,
+            format: 0,
+            width: 960,
+            height: 544,
+            stride: 960,
+            draws: vec![
+                columns(0.0, 960.0, [0, 255, 0, 255]),
+                columns(100.0, 600.0, [255, 0, 0, 255]),
+                columns(600.0, 960.0, [0, 0, 255, 255]),
+            ],
+        };
+        let targets = HashMap::from([(BUFFER, target)]);
+        let d = sampling(buffer_texture(), 50.0, 1.0);
+        let scene = prepare_scene_with(
+            &[d],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, w, h| rasterise_offscreen_sized(s, w, h),
+        );
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [255, 0, 0, 255]);
+    }
+
+    /// A 4 x 4 target (its viewport maps -1..1 onto 4 pixels) whose pixel 2 of row 0 is red and every other pixel
+    /// green, as a stride-4 colour buffer.
+    fn tiny_target() -> TargetScene {
+        let column = |x0: f32, x1: f32, colour: [u8; 4]| {
+            let (a, b) = (x0 / 2.0 - 1.0, x1 / 2.0 - 1.0);
+            let q = vertices(&[
+                ([a, 1.0], colour, [0.0, 0.0]),
+                ([a, -1.0], colour, [0.0, 0.0]),
+                ([b, -1.0], colour, [0.0, 0.0]),
+                ([b, 1.0], colour, [0.0, 0.0]),
+            ]);
+            let mut d = draw(FAN, &[0, 1, 2, 3], q, uniforms([0.0, 0.0], [1.0; 4]), None);
+            d.state.viewport = Some([2.0, 2.0, 2.0, -2.0, 0.0, 1.0]);
+            d
+        };
+        // Row 0 only is checked below: red in column 2, green elsewhere.
+        TargetScene {
+            data: BUFFER,
+            seq: 1,
+            format: 0,
+            width: 4,
+            height: 4,
+            stride: 4,
+            draws: vec![
+                column(0.0, 4.0, [0, 255, 0, 255]),
+                column(2.0, 3.0, [255, 0, 0, 255]),
+            ],
+        }
+    }
+
+    /// A draw whose every vertex samples texel (`x`, `y`) of a 4 x 4 texture.
+    fn sampling_tiny(words: [u32; 4], x: f32, y: f32) -> DrawCall {
+        let q = vertices(&[
+            ([-1.0, 1.0], WHITE, [x, y]),
+            ([-1.0, -1.0], WHITE, [x, y]),
+            ([1.0, -1.0], WHITE, [x, y]),
+            ([1.0, 1.0], WHITE, [x, y]),
+        ]);
+        draw(
+            FAN,
+            &[0, 1, 2, 3],
+            q,
+            uniforms([0.25; 2], [1.0; 4]),
+            Some(words),
+        )
+    }
+
+    #[test]
+    fn a_swizzled_descriptor_reads_the_buffer_in_z_order() {
+        // Texel (1, 0) of a swizzled 4 x 4 texture is the third pixel of the memory: pixel (2, 0) of the buffer.
+        let words = [0, (0x0c << 24) | (2 << 16) | 2, BUFFER, 0];
+        let targets = HashMap::from([(BUFFER, tiny_target())]);
+        let scene = prepare_scene_with(
+            &[sampling_tiny(words, 1.0, 0.0)],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, w, h| rasterise_offscreen_sized(s, w, h),
+        );
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn the_component_mapping_of_the_descriptor_applies_to_a_buffer_texture() {
+        // Mode 4 (1BGR) makes alpha a constant one: an empty, transparent buffer reads as opaque black and replaces
+        // what is under it.
+        let empty = TargetScene {
+            data: BUFFER,
+            seq: 1,
+            format: 0,
+            width: 4,
+            height: 4,
+            stride: 4,
+            draws: Vec::new(),
+        };
+        let linear = |mode: u32| {
+            [
+                0,
+                (3 << 29) | (0x0c << 24) | (3 << 12) | 3,
+                BUFFER,
+                mode << 28,
+            ]
+        };
+        let targets = HashMap::from([(BUFFER, empty)]);
+        let over_red = |words: [u32; 4]| {
+            let red = draw(
+                FAN,
+                &[0, 1, 2, 3],
+                full_quad([255, 0, 0, 255]),
+                uniforms([0.0, 0.0], [1.0; 4]),
+                None,
+            );
+            let scene = prepare_scene_with(
+                &[red, sampling_tiny(words, 0.0, 0.0)],
+                &memory(),
+                u64::MAX,
+                &|at, before| targets.get(&at).filter(|t| t.seq < before),
+                &|s, w, h| rasterise_offscreen_sized(s, w, h),
+            );
+            rasterise_scene(&scene).pixel(480, 272)
+        };
+        assert_eq!(over_red(linear(4)), [0, 0, 0, 255], "1BGR: alpha is one");
+        assert_eq!(
+            over_red(linear(0)),
+            [255, 0, 0, 255],
+            "ABGR: the transparent buffer leaves the red"
+        );
+    }
+
+    #[test]
+    fn a_scene_sampling_the_buffer_it_draws_into_sees_what_an_earlier_scene_left() {
+        // Two scenes drew into one buffer: the first filled it green, the second only copied the buffer onto itself.
+        // The screen samples the buffer after both and must see green, not the empty memory.
+        let fill = |seq| TargetScene {
+            seq,
+            ..green_screen()
+        };
+        let copy = TargetScene {
+            seq: 2,
+            draws: vec![sampling_centre(buffer_texture())],
+            ..green_screen()
+        };
+        let scenes = [fill(1), copy];
+        let lookup =
+            |at: u32, before: u64| scenes.iter().rev().find(|t| t.data == at && t.seq < before);
+        let scene = prepare_scene_with(
+            &[sampling_centre(buffer_texture())],
+            &memory(),
+            3,
+            &lookup,
+            &|s, _, _| rasterise_scene(s),
+        );
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
+    }
+
+    fn red_screen(format: u32) -> TargetScene {
+        TargetScene {
+            format,
+            draws: vec![draw(
+                FAN,
+                &[0, 1, 2, 3],
+                full_quad([255, 0, 0, 255]),
+                uniforms([0.0, 0.0], [1.0; 4]),
+                None,
+            )],
+            ..green_screen()
+        }
+    }
+
+    fn centre_of(target: TargetScene, words: [u32; 4]) -> [u8; 4] {
+        let targets = HashMap::from([(BUFFER, target)]);
+        let scene = prepare_scene_with(
+            &[sampling_centre(words)],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, w, h| rasterise_offscreen_sized(s, w, h),
+        );
+        rasterise_scene(&scene).pixel(480, 272)
+    }
+
+    #[test]
+    fn a_descriptor_that_is_not_four_bytes_a_texel_is_not_fed_by_the_buffer() {
+        // A U8 descriptor over a red buffer: the buffer's pixels are not its texels, so the memory (unmapped here:
+        // the draw does not sample and keeps its white vertex colour) decides.
+        let mut words = buffer_texture();
+        words[1] &= !(0x1f << 24); // format U8, the type stays linear
+        assert_eq!(centre_of(red_screen(0), words), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn the_surface_format_decides_how_the_descriptor_reads_the_buffers_bytes() {
+        // An ARGB colour surface (format 0x00100000) holds red as bytes B, G, R, A. An ARGB descriptor (mode 1) reads
+        // red back; an ABGR descriptor (mode 0) reads the same bytes as blue.
+        let mut argb = buffer_texture();
+        argb[3] = 1 << 28;
+        let mut abgr = buffer_texture();
+        abgr[3] = 0;
+        assert_eq!(centre_of(red_screen(0x0010_0000), argb), [255, 0, 0, 255]);
+        assert_eq!(centre_of(red_screen(0x0010_0000), abgr), [0, 0, 255, 255]);
+        // The game's own surfaces are ABGR (format 0) and keep reading as before.
+        assert_eq!(centre_of(red_screen(0), abgr), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_surface_of_another_base_format_is_not_read_as_four_bytes_a_pixel() {
+        // F16F16F16F16 (0x01000000) and F16F16 (0x00800000) have no swizzle bit set: they are not ABGR bytes.
+        for format in [0x0100_0000, 0x0080_0000, 0x1000_0000] {
+            assert_eq!(
+                centre_of(red_screen(format), buffer_texture()),
+                [255, 255, 255, 255],
+                "format {format:#x} falls back to the memory"
+            );
+        }
+    }
+}

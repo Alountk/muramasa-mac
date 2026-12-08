@@ -7,6 +7,7 @@
 //! structures with a layout of ours (the game only passes them back, and it stays inside their size). A colour
 //! surface: 1 when enabled, format, type, width, height, stride in pixels, data address, output register size. A
 //! depth-stencil surface (0x14 bytes): format, type, stride in samples, depth address, stencil address.
+use crate::draw::ColourTarget;
 use crate::{Error, Kernel, Res};
 use loader::Memory;
 use std::collections::HashMap;
@@ -370,7 +371,25 @@ impl Kernel {
             }
             SCE_GXM_END_SCENE => match self.gxm.scene.take() {
                 Some(scene) if scene.context == a0 => {
-                    self.draw_end_scene((scene.fragment_sync != 0).then_some(scene.fragment_sync));
+                    // The colour surface `sceGxmColorSurfaceInit` filled: format is its word 1; width, height, stride and
+                    // data are its words 3 to 6. A scene without a readable surface has no buffer to be kept under.
+                    let word = |n: u32| memory.read_u32(scene.color_surface + 4 * n).ok();
+                    let target = (scene.color_surface != 0)
+                        .then(|| {
+                            Some(ColourTarget {
+                                format: word(1)?,
+                                width: word(3)?,
+                                height: word(4)?,
+                                stride: word(5)?,
+                                data: word(6)?,
+                            })
+                        })
+                        .flatten()
+                        .filter(|t| t.data != 0);
+                    self.draw_end_scene(
+                        (scene.fragment_sync != 0).then_some(scene.fragment_sync),
+                        target,
+                    );
                     self.gxm.finished_scenes.push(scene);
                     ret(0)
                 }
