@@ -1762,3 +1762,35 @@ fn a_morphed_draw_is_not_taken_for_clip_space_from_its_first_set() {
         [0, 255, 0, 255]
     );
 }
+
+#[test]
+fn the_solid_fill_vertex_program_covers_the_whole_target_whatever_its_uniforms() {
+    // Docs round eighteen: `8142580c` has no matrix, its corners of -1..1 are clip coordinates, whatever words the
+    // game's uniform buffer holds (measured: through the sprite projection the quad was a few pixels wide and a
+    // transparent fill, which replaces the buffer, cleared almost nothing of what the last scene drew).
+    let mut m = memory();
+    let header = DATA + 0x1000;
+    program_with_parameters(&mut m, header, &[("_Color", 1)]);
+    let q = || {
+        vertices(&[
+            ([-1.0, 1.0], WHITE, [0.0, 0.0]),
+            ([-1.0, -1.0], WHITE, [0.0, 1.0]),
+            ([1.0, -1.0], WHITE, [1.0, 1.0]),
+            ([1.0, 1.0], WHITE, [1.0, 0.0]),
+        ])
+    };
+    let earlier = draw(FAN, &[0, 1, 2, 3], q(), pixel_projection(1.0), None);
+    // Words the draw's uniform buffer happens to hold: a matrix that would halve the quad if it were applied.
+    let mut halving = [0.0f32; 16];
+    halving[0] = 0.5;
+    halving[5] = 0.5;
+    halving[15] = 1.0;
+    let halving: Vec<u8> = halving.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let mut clear = draw(FAN, &[0, 1, 2, 3], q(), halving, None);
+    clear.vertex_program_header = 0x8142_580c;
+    clear.fragment_program_header = header;
+    clear.fragment_uniforms = [0.0f32; 4].iter().flat_map(|f| f.to_le_bytes()).collect();
+    let p = render_scene(&[earlier, clear], &m);
+    assert_eq!(p.pixel(100, 100), [0, 0, 0, 0]);
+    assert_eq!(p.pixel(900, 500), [0, 0, 0, 0]);
+}
