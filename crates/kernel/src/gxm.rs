@@ -7,7 +7,7 @@
 //! structures with a layout of ours (the game only passes them back, and it stays inside their size). A colour
 //! surface: 1 when enabled, format, type, width, height, stride in pixels, data address, output register size. A
 //! depth-stencil surface (0x14 bytes): format, type, stride in samples, depth address, stencil address.
-use crate::draw::ColourTarget;
+use crate::draw::SceneTarget;
 use crate::{Error, Kernel, Res};
 use loader::Memory;
 use std::collections::HashMap;
@@ -376,7 +376,7 @@ impl Kernel {
                     let word = |n: u32| memory.read_u32(scene.color_surface + 4 * n).ok();
                     let target = (scene.color_surface != 0)
                         .then(|| {
-                            Some(ColourTarget {
+                            Some(SceneTarget {
                                 format: word(1)?,
                                 width: word(3)?,
                                 height: word(4)?,

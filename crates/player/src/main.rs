@@ -19,6 +19,7 @@ mod window;
 use cpu::Cpu;
 use kernel::System;
 use sce::Module;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -159,6 +160,11 @@ fn describe_scene(number: u64, scene: &[kernel::DrawCall], prepared: &render::Pr
             texture,
             done.tint,
             done.blend
+        );
+        eprintln!(
+            "      stencil {:?} first vertices {:?}",
+            done.stencil,
+            valid.iter().take(3).collect::<Vec<_>>()
         );
         // The raw inputs of the vertex stage, for a draw that lands somewhere unexpected.
         if std::env::var_os("MURAMASA_PLAYER_SCENEINFO_RAW").is_some() {
@@ -324,6 +330,11 @@ fn emulate(
     let scene_info: Vec<u64> = std::env::var("MURAMASA_PLAYER_SCENEINFO")
         .map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect())
         .unwrap_or_default();
+    // Each colour buffer's picture as the scenes drawn into it have left it, the buffer each fragment sync object's
+    // scene drew into, and how many scenes have been drawn onto them.
+    let mut buffers: HashMap<u32, render::BufferImage> = HashMap::new();
+    let mut shown: HashMap<u32, u32> = HashMap::new();
+    let (mut ended_seen, mut ended_n) = (0u64, 0u64);
     let mut capture = |system: &System| {
         tick = tick.wrapping_add(1);
         if tick.is_multiple_of(2048) {
@@ -351,6 +362,45 @@ fn emulate(
                 );
             }
         }
+        // Every scene that ended since the last look is drawn onto its colour buffer's present contents: the
+        // game's buffers keep what they hold from one scene to the next, and the textures are read while the
+        // game's memory still holds what the scene drew with.
+        let draws = system.kernel.draws();
+        if draws.ended_total() > ended_seen {
+            let preparing = Instant::now();
+            for ended in draws.ended_scenes_after(ended_seen) {
+                ended_seen = ended.seq;
+                let Some(target) = ended.target else { continue };
+                let mut image = buffers
+                    .remove(&target.data)
+                    .filter(|b| {
+                        b.picture.width == target.width as usize
+                            && b.picture.height == target.height as usize
+                    })
+                    .unwrap_or_else(|| render::BufferImage::new(&target));
+                // A scene that samples the buffer it draws into reads what the buffer held before it.
+                let own = ended
+                    .draws
+                    .iter()
+                    .any(|d| d.state.fragment_textures[0].is_some_and(|w| w[2] & !3 == target.data))
+                    .then(|| image.clone());
+                let prepared =
+                    render::prepare_scene_with(&ended.draws, &system.memory, &|at| match &own {
+                        Some(before) if at == target.data => Some(before),
+                        _ => buffers.get(&at),
+                    });
+                ended_n += 1;
+                if scene_info.contains(&ended_n) {
+                    describe_scene(ended_n, &ended.draws, &prepared);
+                }
+                image.draw(&prepared);
+                buffers.insert(target.data, image);
+                if let Some(sync) = ended.sync {
+                    shown.insert(sync, target.data);
+                }
+            }
+            prepare_us += preparing.elapsed().as_micros() as u64;
+        }
         let now = u64::from(system.kernel.gxm().presented);
         if now == seen {
             return;
@@ -360,25 +410,14 @@ fn emulate(
         if total % every != 0 {
             return;
         }
-        let draws = system.kernel.draws();
-        let Some(scene) = draws
-            .scene_for_sync(system.kernel.gxm().last_presented)
-            .filter(|s| !s.is_empty())
+        let Some(image) = shown
+            .get(&system.kernel.gxm().last_presented)
+            .and_then(|data| buffers.get(data))
         else {
             return;
         };
-        // Only the preparing (vertices shaded, textures decoded while the game's memory still holds them) is done
-        // here; the window draws.
         let preparing = Instant::now();
-        let prepared = render::prepare_scene_with(
-            scene,
-            &system.memory,
-            draws
-                .scene_seq_for_sync(system.kernel.gxm().last_presented)
-                .unwrap_or(u64::MAX),
-            &|buffer, before| draws.target_scene_before(buffer, before),
-            &render::rasterise_offscreen_sized,
-        );
+        let prepared = render::display_of(image);
         prepare_us += preparing.elapsed().as_micros() as u64;
         // Hand the picture over at its own moment of game time, not in a burst with the frames around it.
         if paced {
@@ -392,9 +431,6 @@ fn emulate(
             );
         }
         handed += 1;
-        if scene_info.contains(&handed) {
-            describe_scene(handed, scene, &prepared);
-        }
         // For the dump, the CPU renderer draws the scene before it is handed over.
         let picture = dump.as_ref().map(|_| render::rasterise_scene(&prepared));
         *mailbox.lock().expect("scene mailbox") = Some(prepared);

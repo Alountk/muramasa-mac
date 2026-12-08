@@ -42,6 +42,7 @@ fn rect(
         texture,
         tint: [1.0; 4],
         blend,
+        stencil: None,
     }
 }
 

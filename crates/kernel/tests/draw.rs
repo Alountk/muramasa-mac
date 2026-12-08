@@ -838,7 +838,7 @@ fn scenes_are_not_kept_by_sync_unless_asked() {
 }
 
 #[test]
-fn a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked() {
+fn an_ended_scene_is_kept_with_its_colour_buffer_and_order_when_asked() {
     const BUFFER_A: u32 = 0xa000_0000;
     const BUFFER_B: u32 = 0xa100_0000;
     let mut r = Rig::new();
@@ -878,28 +878,35 @@ fn a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked() {
     scene(&mut r, &[3, 6]);
     init(&mut r, (256, 128, 256), BUFFER_B, 0x0010_0000);
     scene(&mut r, &[3]);
-    let draws = r.kernel.draws();
-    let a = draws.target_scene(BUFFER_A).expect("buffer A kept");
-    assert_eq!((a.width, a.height, a.stride), (960, 544, 1024));
-    assert_eq!(a.draws.len(), 2);
-    let b = draws.target_scene(BUFFER_B).expect("buffer B kept");
-    assert_eq!((b.width, b.height, b.stride), (256, 128, 256));
-    assert_eq!((a.format, b.format), (0, 0x0010_0000));
-    assert_eq!(b.draws.len(), 1);
-    assert!(draws.target_scene(0xa200_0000).is_none());
-    // A later scene into the same buffer is the latest one for it, and the earlier one is still there for the
-    // scenes that ended before the later one.
+    // A later scene into the same buffer is a scene of its own, after the earlier ones.
     init(&mut r, (960, 544, 1024), BUFFER_A, 0);
     scene(&mut r, &[3, 3, 3]);
-    let draws = r.kernel.draws();
-    let latest = draws.target_scene(BUFFER_A).expect("latest scene kept");
-    assert_eq!(latest.draws.len(), 3);
-    let earlier = draws
-        .target_scene_before(BUFFER_A, latest.seq)
-        .expect("earlier scene kept");
-    assert_eq!(earlier.draws.len(), 2);
-    assert!(earlier.seq < latest.seq);
-    assert!(draws.target_scene_before(BUFFER_A, earlier.seq).is_none());
+    let ended: Vec<_> = r.kernel.draws().ended_scenes_after(0).collect();
+    // Scene 1 is the one the rig opened: it had no colour surface.
+    assert_eq!(
+        ended.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    assert!(ended[0].target.is_none());
+    let target = |n: usize| ended[n].target.expect("the colour surface was read");
+    let shape = |n: usize| {
+        let t = target(n);
+        (t.data, t.width, t.height, t.stride, t.format)
+    };
+    assert_eq!(shape(1), (BUFFER_A, 960, 544, 1024, 0));
+    assert_eq!(ended[1].draws.len(), 2);
+    assert_eq!(shape(2), (BUFFER_B, 256, 128, 256, 0x0010_0000));
+    assert_eq!(ended[2].draws.len(), 1);
+    assert_eq!(shape(3).0, BUFFER_A);
+    assert_eq!(ended[3].draws.len(), 3);
+    // A caller that has seen scene 3 gets only the later ones.
+    let after: Vec<_> = r
+        .kernel
+        .draws()
+        .ended_scenes_after(3)
+        .map(|e| e.seq)
+        .collect();
+    assert_eq!(after, [4]);
 }
 
 #[test]
@@ -907,5 +914,5 @@ fn scenes_are_not_kept_by_colour_buffer_unless_asked() {
     let mut r = Rig::new();
     let c = r.context;
     assert_eq!(r.call(SCE_GXM_END_SCENE, [c, 0, 0, 0], &[], &[]), 0);
-    assert!(r.kernel.draws().target_scene(0).is_none());
+    assert_eq!(r.kernel.draws().ended_scenes_after(0).count(), 0);
 }
