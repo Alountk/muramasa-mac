@@ -298,10 +298,9 @@ fn emulate(
         }
     }
     // MURAMASA_ADDCONT names the directory of the game's add-on content, which the game opens as `addcont0:`.
-    if let Some(dirs) = std::env::var_os("MURAMASA_ADDCONT") {
-        system
-            .kernel
-            .mount("addcont0", std::env::split_paths(&dirs).collect());
+    // It is one directory, taken as it is: a path with a colon in it is not a list of roots.
+    if let Some(dir) = std::env::var_os("MURAMASA_ADDCONT") {
+        system.kernel.mount("addcont0", vec![PathBuf::from(dir)]);
     }
     if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
         system
