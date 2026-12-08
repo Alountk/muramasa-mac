@@ -86,6 +86,8 @@ struct Graphics {
     gpu: Gpu,
     /// The picture to save and when, until it has been saved.
     shot: Option<(Shot, Instant)>,
+    /// Set when the last `draw` handed a picture to the surface (not when it could not get one).
+    presented: bool,
 }
 
 impl Graphics {
@@ -124,6 +126,7 @@ impl Graphics {
         surface.configure(&device, &config);
         let gpu = Gpu::new(device, queue, config.format);
         Ok(Graphics {
+            presented: false,
             window,
             surface,
             config,
@@ -146,6 +149,7 @@ impl Graphics {
     /// loop; it is drawn when it shows again (`WindowEvent::Occluded`) or the next scene comes.
     fn draw(&mut self, scene: &PreparedScene) -> bool {
         use wgpu::CurrentSurfaceTexture as Current;
+        self.presented = false;
         let frame = match self.surface.get_current_texture() {
             Current::Success(frame) | Current::Suboptimal(frame) => frame,
             Current::Outdated | Current::Lost => {
@@ -167,6 +171,7 @@ impl Graphics {
         }
         self.save_shot(&frame.texture);
         self.gpu.queue().present(frame);
+        self.presented = true;
         false
     }
 
@@ -212,18 +217,20 @@ impl Graphics {
     }
 }
 
-/// How long each new picture stays on screen, counted in 60 Hz refreshes (`MURAMASA_PLAYER_CADENCE=1` prints the
-/// counts every ten seconds): a game at 30 pictures a second should hold each for exactly two.
+/// The gap between each new picture and the previous one when it is handed to the surface, in 60 Hz refreshes
+/// (`MURAMASA_PLAYER_CADENCE=1` prints the counts every ten seconds): a game at 30 pictures a second should give two.
+/// This is the submission cadence, not a display timestamp: with a vertical-sync surface the call waits for the
+/// refresh, so in steady state it follows what is shown, but a picture queued early can appear later than it says.
 #[derive(Default)]
 struct Cadence {
     last: Option<Instant>,
-    /// Pictures held for one, two, three and four or more refreshes.
+    /// Gaps of one, two, three and four or more refreshes.
     counts: [u64; 4],
     printed: Option<Instant>,
 }
 
 impl Cadence {
-    /// A new picture has just been presented.
+    /// A new picture has just been handed to the surface.
     fn shown(&mut self, now: Instant) {
         if let Some(last) = self.last {
             let refreshes = (now.duration_since(last).as_secs_f64() * 60.0).round() as usize;
@@ -234,7 +241,7 @@ impl Cadence {
         if now.duration_since(printed) >= Duration::from_secs(10) {
             self.printed = Some(now);
             let [one, two, three, more] = self.counts;
-            eprintln!("-- cadence: held 1 refresh {one}, 2 {two}, 3 {three}, 4+ {more}");
+            eprintln!("-- cadence: gap of 1 refresh {one}, 2 {two}, 3 {three}, 4+ {more}");
             self.counts = [0; 4];
         }
     }
@@ -325,7 +332,10 @@ impl ApplicationHandler for App {
                     (Some(g), Some(scene)) => g.draw(scene),
                     _ => false,
                 };
-                if !self.redraw && std::mem::take(&mut self.fresh) {
+                // Only a picture that was handed to the surface counts; one that could not be (hidden window, no
+                // surface) stays fresh for the draw that succeeds.
+                if self.graphics.as_ref().is_some_and(|g| g.presented) {
+                    self.fresh = false;
                     if let Some(c) = &mut self.cadence {
                         c.shown(Instant::now());
                     }
@@ -381,10 +391,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picture_held_for_n_refreshes_is_counted_under_n() {
+    fn a_gap_of_n_refreshes_is_counted_under_n() {
         let start = Instant::now();
         let mut c = Cadence::default();
-        // Pictures shown 33 ms, 17 ms, 50 ms and 100 ms after the previous one: two, one, three, four or more.
+        // Pictures handed over 33 ms, 17 ms, 50 ms and 100 ms after the previous one: two, one, three, four or more.
         let mut at = start;
         c.shown(at);
         for ms in [33, 17, 50, 100] {
