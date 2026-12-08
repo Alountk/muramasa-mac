@@ -679,6 +679,8 @@ mod offscreen {
 
     fn green_screen() -> TargetScene {
         TargetScene {
+            data: BUFFER,
+            seq: 1,
             width: 960,
             height: 544,
             stride: 1024,
@@ -696,16 +698,22 @@ mod offscreen {
     fn a_texture_that_is_a_colour_buffer_shows_the_scene_that_drew_into_it() {
         let targets = HashMap::from([(BUFFER, green_screen())]);
         let d = sampling_centre(buffer_texture());
-        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s, _, _| {
-            rasterise_scene(s)
-        });
+        let scene = prepare_scene_with(
+            &[d],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, _, _| rasterise_scene(s),
+        );
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
     }
 
     #[test]
     fn without_a_scene_for_the_buffer_the_texture_is_read_from_memory_as_before() {
         let d = sampling_centre(buffer_texture());
-        let scene = prepare_scene_with(&[d], &memory(), &|_| None, &|s, _, _| rasterise_scene(s));
+        let scene = prepare_scene_with(&[d], &memory(), u64::MAX, &|_, _| None, &|s, _, _| {
+            rasterise_scene(s)
+        });
         // The buffer's memory is not mapped: the draw does not sample and keeps its white vertex colour.
         assert_eq!(
             rasterise_scene(&scene).pixel(480, 272),
@@ -716,6 +724,8 @@ mod offscreen {
     #[test]
     fn a_scene_that_samples_its_own_buffer_does_not_recurse_forever() {
         let own = TargetScene {
+            data: BUFFER,
+            seq: 1,
             width: 960,
             height: 544,
             stride: 1024,
@@ -723,9 +733,13 @@ mod offscreen {
         };
         let targets = HashMap::from([(BUFFER, own)]);
         let d = sampling_centre(buffer_texture());
-        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s, _, _| {
-            rasterise_scene(s)
-        });
+        let scene = prepare_scene_with(
+            &[d],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, _, _| rasterise_scene(s),
+        );
         assert_eq!(scene.draws.len(), 1);
     }
 
@@ -770,6 +784,8 @@ mod offscreen {
         );
         filler.state.viewport = Some([512.0, 512.0, 512.0, -512.0, 0.0, 1.0]);
         let big = TargetScene {
+            data: BUFFER,
+            seq: 1,
             width: 1024,
             height: 1024,
             stride: 1024,
@@ -777,9 +793,13 @@ mod offscreen {
         };
         let targets = HashMap::from([(BUFFER, big)]);
         let d = sampling(buffer_texture(), 1000.0, 900.0);
-        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s, w, h| {
-            rasterise_offscreen_sized(s, w, h)
-        });
+        let scene = prepare_scene_with(
+            &[d],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, w, h| rasterise_offscreen_sized(s, w, h),
+        );
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
     }
 
@@ -788,6 +808,8 @@ mod offscreen {
         // The target is 960 wide with a stride of 960 pixels, bound as a 1024-wide linear texture: texel (50, 1) is
         // the 1074th pixel in memory, which is pixel (114, 1) of the target.
         let target = TargetScene {
+            data: BUFFER,
+            seq: 1,
             width: 960,
             height: 544,
             stride: 960,
@@ -799,9 +821,13 @@ mod offscreen {
         };
         let targets = HashMap::from([(BUFFER, target)]);
         let d = sampling(buffer_texture(), 50.0, 1.0);
-        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s, w, h| {
-            rasterise_offscreen_sized(s, w, h)
-        });
+        let scene = prepare_scene_with(
+            &[d],
+            &memory(),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
+            &|s, w, h| rasterise_offscreen_sized(s, w, h),
+        );
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [255, 0, 0, 255]);
     }
 
@@ -822,6 +848,8 @@ mod offscreen {
         };
         // Row 0 only is checked below: red in column 2, green elsewhere.
         TargetScene {
+            data: BUFFER,
+            seq: 1,
             width: 4,
             height: 4,
             stride: 4,
@@ -857,7 +885,8 @@ mod offscreen {
         let scene = prepare_scene_with(
             &[sampling_tiny(words, 1.0, 0.0)],
             &memory(),
-            &|at| targets.get(&at),
+            u64::MAX,
+            &|at, before| targets.get(&at).filter(|t| t.seq < before),
             &|s, w, h| rasterise_offscreen_sized(s, w, h),
         );
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [255, 0, 0, 255]);
@@ -868,6 +897,8 @@ mod offscreen {
         // Mode 4 (1BGR) makes alpha a constant one: an empty, transparent buffer reads as opaque black and replaces
         // what is under it.
         let empty = TargetScene {
+            data: BUFFER,
+            seq: 1,
             width: 4,
             height: 4,
             stride: 4,
@@ -893,7 +924,8 @@ mod offscreen {
             let scene = prepare_scene_with(
                 &[red, sampling_tiny(words, 0.0, 0.0)],
                 &memory(),
-                &|at| targets.get(&at),
+                u64::MAX,
+                &|at, before| targets.get(&at).filter(|t| t.seq < before),
                 &|s, w, h| rasterise_offscreen_sized(s, w, h),
             );
             rasterise_scene(&scene).pixel(480, 272)
@@ -904,5 +936,31 @@ mod offscreen {
             [255, 0, 0, 255],
             "ABGR: the transparent buffer leaves the red"
         );
+    }
+
+    #[test]
+    fn a_scene_sampling_the_buffer_it_draws_into_sees_what_an_earlier_scene_left() {
+        // Two scenes drew into one buffer: the first filled it green, the second only copied the buffer onto itself.
+        // The screen samples the buffer after both and must see green, not the empty memory.
+        let fill = |seq| TargetScene {
+            seq,
+            ..green_screen()
+        };
+        let copy = TargetScene {
+            seq: 2,
+            draws: vec![sampling_centre(buffer_texture())],
+            ..green_screen()
+        };
+        let scenes = [fill(1), copy];
+        let lookup =
+            |at: u32, before: u64| scenes.iter().rev().find(|t| t.data == at && t.seq < before);
+        let scene = prepare_scene_with(
+            &[sampling_centre(buffer_texture())],
+            &memory(),
+            3,
+            &lookup,
+            &|s, _, _| rasterise_scene(s),
+        );
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
     }
 }

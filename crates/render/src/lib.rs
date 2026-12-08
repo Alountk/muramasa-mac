@@ -417,32 +417,42 @@ pub struct PreparedScene {
 /// Prepares `draws`: vertices shaded, textures decoded, blends looked up. Textures are read from `memory` now, so
 /// this should be called while the game's memory still holds what the scene drew with.
 pub fn prepare_scene(draws: &[DrawCall], memory: &Memory) -> PreparedScene {
-    prepare_scene_with(draws, memory, &|_| None, &rasterise_offscreen_sized)
+    prepare_scene_with(
+        draws,
+        memory,
+        u64::MAX,
+        &|_, _| None,
+        &rasterise_offscreen_sized,
+    )
 }
 
 /// The scenes that feed a colour buffer a draw samples as a texture, deepest first: how many levels are followed.
 const MAX_OFFSCREEN_DEPTH: usize = 4;
 
 /// Like [`prepare_scene`], for a scene whose draws may sample a colour buffer that another scene drew into (the game
-/// composes its menus, titles and logos that way): `targets` finds the latest scene that drew into the buffer at an
-/// address and `paint` draws a prepared scene into a transparent target of the given width and height. The texture a draw names at such an
-/// address is that picture, in place of whatever the memory holds. A scene is never fed by itself, and the chain
-/// is cut after [`MAX_OFFSCREEN_DEPTH`] levels.
+/// composes its menus, titles and logos that way). `before` is the order the scene being prepared ended in;
+/// `targets(address, before)` finds the latest scene that drew into the buffer at `address` and ended before
+/// `before`, and `paint` draws a prepared scene into a transparent target of the given width and height. The texture
+/// a draw names at such an address is that picture, in place of whatever the memory holds. A scene sampling the
+/// buffer it draws into sees what an earlier scene left there, and the chain is cut after [`MAX_OFFSCREEN_DEPTH`]
+/// levels.
 pub fn prepare_scene_with<'t>(
     draws: &[DrawCall],
     memory: &Memory,
-    targets: &dyn Fn(u32) -> Option<&'t TargetScene>,
+    before: u64,
+    targets: &dyn Fn(u32, u64) -> Option<&'t TargetScene>,
     paint: &dyn Fn(&PreparedScene, usize, usize) -> Picture,
 ) -> PreparedScene {
-    prepare_in(draws, memory, targets, paint, &mut Vec::new())
+    prepare_in(draws, memory, before, targets, paint, 0)
 }
 
 fn prepare_in<'t>(
     draws: &[DrawCall],
     memory: &Memory,
-    targets: &dyn Fn(u32) -> Option<&'t TargetScene>,
+    before: u64,
+    targets: &dyn Fn(u32, u64) -> Option<&'t TargetScene>,
     paint: &dyn Fn(&PreparedScene, usize, usize) -> Picture,
-    feeding: &mut Vec<u32>,
+    depth: usize,
 ) -> PreparedScene {
     let mut scene = PreparedScene::default();
     let mut decoded: HashMap<[u32; 4], Option<usize>> = HashMap::new();
@@ -471,7 +481,7 @@ fn prepare_in<'t>(
         };
         let texture = match words {
             Some(w) if samples => *decoded.entry(w).or_insert_with(|| {
-                let fed = offscreen_texture(w, memory, targets, paint, feeding);
+                let fed = offscreen_texture(w, memory, before, targets, paint, depth);
                 fed.or_else(|| texture::decode(w, memory)).map(|t| {
                     scene.textures.push(t);
                     scene.textures.len() - 1
@@ -518,19 +528,20 @@ fn prepare_in<'t>(
 
 /// The texture a draw names when its data address is a colour buffer some scene drew into: that scene, prepared
 /// and painted, as the `width` x `height` texture the descriptor declares (what the scene did not cover is
-/// transparent). `None` when the address is no known buffer, the scene would feed itself, or the chain is too deep.
+/// transparent). `None` when the address is no known buffer, or the chain is too deep.
 fn offscreen_texture<'t>(
     words: [u32; 4],
     memory: &Memory,
-    targets: &dyn Fn(u32) -> Option<&'t TargetScene>,
+    before: u64,
+    targets: &dyn Fn(u32, u64) -> Option<&'t TargetScene>,
     paint: &dyn Fn(&PreparedScene, usize, usize) -> Picture,
-    feeding: &mut Vec<u32>,
+    depth: usize,
 ) -> Option<Texture> {
-    let at = words[2] & !3;
-    if feeding.contains(&at) || feeding.len() >= MAX_OFFSCREEN_DEPTH {
+    if depth >= MAX_OFFSCREEN_DEPTH {
         return None;
     }
-    let source = targets(at)?;
+    let at = words[2] & !3;
+    let source = targets(at, before)?;
     let (width, height) = texture::dimensions(words)?;
     if width.checked_mul(height)? > texture::MAX_TEXELS {
         return None;
@@ -539,9 +550,8 @@ fn offscreen_texture<'t>(
     if target_w == 0 || target_h == 0 || target_w.checked_mul(target_h)? > texture::MAX_TEXELS {
         return None;
     }
-    feeding.push(at);
-    let prepared = prepare_in(&source.draws, memory, targets, paint, feeding);
-    feeding.pop();
+    // The scene saw the buffers as they were when it ran: what ended before it.
+    let prepared = prepare_in(&source.draws, memory, source.seq, targets, paint, depth + 1);
     let picture = paint(&prepared, target_w, target_h);
     // The memory holds the buffer's pixels `stride` to a row; the descriptor numbers its texels row by row or in
     // Z-order and arranges the bytes of each by its component mode. Texel `i` of the descriptor is pixel `i` of the

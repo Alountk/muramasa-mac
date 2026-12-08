@@ -886,16 +886,19 @@ fn a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked() {
     assert_eq!((b.width, b.height, b.stride), (256, 128, 256));
     assert_eq!(b.draws.len(), 1);
     assert!(draws.target_scene(0xa200_0000).is_none());
-    // A later scene into the same buffer replaces the earlier one.
+    // A later scene into the same buffer is the latest one for it, and the earlier one is still there for the
+    // scenes that ended before the later one.
     init(&mut r, (960, 544, 1024), BUFFER_A);
     scene(&mut r, &[3, 3, 3]);
-    assert_eq!(
-        r.kernel
-            .draws()
-            .target_scene(BUFFER_A)
-            .map(|t| t.draws.len()),
-        Some(3)
-    );
+    let draws = r.kernel.draws();
+    let latest = draws.target_scene(BUFFER_A).expect("latest scene kept");
+    assert_eq!(latest.draws.len(), 3);
+    let earlier = draws
+        .target_scene_before(BUFFER_A, latest.seq)
+        .expect("earlier scene kept");
+    assert_eq!(earlier.draws.len(), 2);
+    assert!(earlier.seq < latest.seq);
+    assert!(draws.target_scene_before(BUFFER_A, earlier.seq).is_none());
 }
 
 #[test]

@@ -373,7 +373,10 @@ fn emulate(
         let prepared = render::prepare_scene_with(
             scene,
             &system.memory,
-            &|buffer| draws.target_scene(buffer),
+            draws
+                .scene_seq_for_sync(system.kernel.gxm().last_presented)
+                .unwrap_or(u64::MAX),
+            &|buffer, before| draws.target_scene_before(buffer, before),
             &render::rasterise_offscreen_sized,
         );
         prepare_us += preparing.elapsed().as_micros() as u64;
