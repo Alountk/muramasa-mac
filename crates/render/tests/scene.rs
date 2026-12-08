@@ -1233,6 +1233,55 @@ fn coordinates_in_another_stream_at_the_position_offset_are_not_taken_for_a_copy
     assert_eq!(v.uv, [0.25, 0.75]);
 }
 
+#[test]
+fn coordinates_beginning_at_the_origin_are_not_taken_for_a_position_copy() {
+    let attribute = |stream, offset, format, count, reg| VertexAttribute {
+        stream_index: stream,
+        offset,
+        format,
+        component_count: count,
+        reg_index: reg,
+    };
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800);
+    // The game's layout: the position again at register 8, the coordinates at register 16. The first vertex has
+    // position (0,0) and coordinates (0,0), so only the later vertices tell the copy from the coordinates.
+    let q = vertices(&[
+        ([0.0, 0.0], WHITE, [0.0, 0.0]),
+        ([100.0, 0.0], WHITE, [1.0, 0.0]),
+        ([0.0, 100.0], WHITE, [0.0, 1.0]),
+    ]);
+    let mut d = draw(
+        FAN,
+        &[0, 1, 2],
+        q.clone(),
+        uniforms([1.0, 1.0], [1.0; 4]),
+        Some(words),
+    );
+    d.stream_data = vec![q.clone(), q];
+    d.vertex_layout = VertexLayout {
+        attributes: vec![
+            attribute(0, 0, 9, 2, 0),
+            attribute(0, 8, 4, 4, 4),
+            attribute(1, 0, 9, 2, 8),
+            attribute(1, 12, 9, 2, 16),
+        ],
+        streams: vec![
+            VertexStream {
+                stride: 20,
+                index_source: 0,
+            },
+            VertexStream {
+                stride: 20,
+                index_source: 0,
+            },
+        ],
+    };
+    let scene = prepare_scene(&[d], &m);
+    let v = scene.draws[0].vertices[1].as_ref().expect("vertex 1");
+    assert_eq!(v.uv, [1.0, 0.0]);
+}
+
 mod stencil {
     use super::*;
     use kernel::Stencil;

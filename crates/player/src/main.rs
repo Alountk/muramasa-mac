@@ -372,6 +372,10 @@ fn emulate(
                 ended_seen = ended.seq;
                 let Some(target) = ended.target else { continue };
                 if target.width == 0 || target.height == 0 {
+                    // Nothing was drawn for this sync object: what an earlier scene left under it is not this.
+                    if let Some(sync) = ended.sync {
+                        shown.remove(&sync);
+                    }
                     continue;
                 }
                 let mut image = buffers

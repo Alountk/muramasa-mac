@@ -142,29 +142,32 @@ fn attribute_value(draw: &DrawCall, a: &kernel::VertexAttribute, index: u32) -> 
     Some([*value.first()?, *value.get(1)?])
 }
 
+/// Whether `a` holds the same values as `p` for every vertex the draw names (a copy of the position).
+fn copies(draw: &DrawCall, a: &kernel::VertexAttribute, p: &kernel::VertexAttribute) -> bool {
+    !draw.indices.is_empty()
+        && draw.indices.iter().all(|&i| {
+            let (x, y) = (attribute_value(draw, a, i), attribute_value(draw, p, i));
+            x.is_some() && x == y
+        })
+}
+
 /// The register of the texture coordinates. A program that carries copies of the position before them (the game's
 /// 9-attribute layout, whose second stream starts with the position again) has a copy at the usual register: the
-/// coordinates are then the last two-component attribute whose values are not the position's. Offsets cannot tell
-/// the copy apart (it may sit at the same offset in another stream, as coordinates may), so the first vertex's
-/// values decide.
+/// coordinates are then the last two-component attribute that is not a copy. Offsets cannot tell the copy apart (it
+/// may sit at the same offset in another stream, as coordinates may), so the values of every vertex decide (the
+/// first vertex alone would match coordinates that begin at the origin).
 fn uv_register(draw: &DrawCall) -> u16 {
     let attributes = &draw.vertex_layout.attributes;
     let at = |reg| attributes.iter().find(|a| a.reg_index == reg);
-    let first = draw.indices.first().copied().unwrap_or(0);
     let (Some(p), Some(u)) = (at(REG_POSITION), at(REG_UV)) else {
         return REG_UV;
     };
-    let position = attribute_value(draw, p, first);
-    if position.is_none() || attribute_value(draw, u, first) != position {
+    if !copies(draw, u, p) {
         return REG_UV;
     }
     attributes
         .iter()
-        .filter(|a| {
-            a.component_count == 2
-                && a.reg_index > REG_UV
-                && attribute_value(draw, a, first).is_some_and(|v| Some(v) != position)
-        })
+        .filter(|a| a.component_count == 2 && a.reg_index > REG_UV && !copies(draw, a, p))
         .map(|a| a.reg_index)
         .max()
         .unwrap_or(REG_UV)
