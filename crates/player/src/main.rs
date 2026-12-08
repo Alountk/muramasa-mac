@@ -567,6 +567,7 @@ fn emulate(
         let draws = system.kernel.draws();
         if draws.ended_total() > ended_seen {
             let preparing = Instant::now();
+            let mut queued = Duration::ZERO;
             for ended in draws.ended_scenes_after(ended_seen) {
                 ended_seen = ended.seq;
                 let Some(target) = ended.target else { continue };
@@ -615,14 +616,17 @@ fn emulate(
                     describe_scene(ended_n, &kept, prepared.scene());
                 }
                 shapes.insert(target.data, shape);
+                // A full queue makes this wait for the render thread: that is not preparation time.
+                let queueing = Instant::now();
                 send(Job::Scene {
                     target,
                     sync: ended.sync,
                     scene: prepared,
                     export: scene_info.contains(&ended_n).then_some(ended_n),
                 });
+                queued += queueing.elapsed();
             }
-            prepare_us += preparing.elapsed().as_micros() as u64;
+            prepare_us += preparing.elapsed().saturating_sub(queued).as_micros() as u64;
         }
         let now = u64::from(system.kernel.gxm().presented);
         if now == seen {
