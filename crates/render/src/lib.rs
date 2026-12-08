@@ -65,12 +65,13 @@ impl Picture {
         }
     }
 
-    /// A fully transparent black picture: what an offscreen target holds before anything is drawn into it.
-    pub fn transparent() -> Picture {
+    /// A fully transparent black picture of `width` x `height`: what an offscreen target holds before anything is
+    /// drawn into it.
+    pub fn transparent(width: usize, height: usize) -> Picture {
         Picture {
-            width: WIDTH,
-            height: HEIGHT,
-            rgba: vec![0u8; WIDTH * HEIGHT * 4],
+            width,
+            height,
+            rgba: vec![0u8; width * height * 4],
         }
     }
 
@@ -416,7 +417,7 @@ pub struct PreparedScene {
 /// Prepares `draws`: vertices shaded, textures decoded, blends looked up. Textures are read from `memory` now, so
 /// this should be called while the game's memory still holds what the scene drew with.
 pub fn prepare_scene(draws: &[DrawCall], memory: &Memory) -> PreparedScene {
-    prepare_scene_with(draws, memory, &|_| None, &rasterise_offscreen)
+    prepare_scene_with(draws, memory, &|_| None, &rasterise_offscreen_sized)
 }
 
 /// The scenes that feed a colour buffer a draw samples as a texture, deepest first: how many levels are followed.
@@ -424,14 +425,14 @@ const MAX_OFFSCREEN_DEPTH: usize = 4;
 
 /// Like [`prepare_scene`], for a scene whose draws may sample a colour buffer that another scene drew into (the game
 /// composes its menus, titles and logos that way): `targets` finds the latest scene that drew into the buffer at an
-/// address and `paint` draws a prepared scene into a transparent target. The texture a draw names at such an
+/// address and `paint` draws a prepared scene into a transparent target of the given width and height. The texture a draw names at such an
 /// address is that picture, in place of whatever the memory holds. A scene is never fed by itself, and the chain
 /// is cut after [`MAX_OFFSCREEN_DEPTH`] levels.
 pub fn prepare_scene_with<'t>(
     draws: &[DrawCall],
     memory: &Memory,
     targets: &dyn Fn(u32) -> Option<&'t TargetScene>,
-    paint: &dyn Fn(&PreparedScene) -> Picture,
+    paint: &dyn Fn(&PreparedScene, usize, usize) -> Picture,
 ) -> PreparedScene {
     prepare_in(draws, memory, targets, paint, &mut Vec::new())
 }
@@ -440,7 +441,7 @@ fn prepare_in<'t>(
     draws: &[DrawCall],
     memory: &Memory,
     targets: &dyn Fn(u32) -> Option<&'t TargetScene>,
-    paint: &dyn Fn(&PreparedScene) -> Picture,
+    paint: &dyn Fn(&PreparedScene, usize, usize) -> Picture,
     feeding: &mut Vec<u32>,
 ) -> PreparedScene {
     let mut scene = PreparedScene::default();
@@ -522,7 +523,7 @@ fn offscreen_texture<'t>(
     words: [u32; 4],
     memory: &Memory,
     targets: &dyn Fn(u32) -> Option<&'t TargetScene>,
-    paint: &dyn Fn(&PreparedScene) -> Picture,
+    paint: &dyn Fn(&PreparedScene, usize, usize) -> Picture,
     feeding: &mut Vec<u32>,
 ) -> Option<Texture> {
     let at = words[2] & !3;
@@ -534,18 +535,28 @@ fn offscreen_texture<'t>(
     if width.checked_mul(height)? > texture::MAX_TEXELS {
         return None;
     }
+    let (target_w, target_h) = (source.width as usize, source.height as usize);
+    if target_w == 0 || target_h == 0 || target_w.checked_mul(target_h)? > texture::MAX_TEXELS {
+        return None;
+    }
     feeding.push(at);
     let prepared = prepare_in(&source.draws, memory, targets, paint, feeding);
     feeding.pop();
-    let picture = paint(&prepared);
+    let picture = paint(&prepared, target_w, target_h);
+    // A linear texture reads its texels from memory with its own width as the row pitch; the colour buffer was
+    // written with its own stride. Texel `i` of the texture is pixel `i` of the memory, whichever shape each gives it.
+    let stride = (source.stride as usize).max(1);
     let mut rgba = vec![0u8; width * height * 4];
-    let (w, h) = (
-        width.min(picture.width).min(source.width as usize),
-        height.min(picture.height).min(source.height as usize),
-    );
-    for y in 0..h {
-        let (from, to) = (y * picture.width * 4, y * width * 4);
-        rgba[to..to + w * 4].copy_from_slice(&picture.rgba[from..from + w * 4]);
+    let (w, h) = (picture.width.min(target_w), picture.height.min(target_h));
+    for ty in 0..height {
+        for tx in 0..width {
+            let linear = ty * width + tx;
+            let (sx, sy) = (linear % stride, linear / stride);
+            if sx < w && sy < h {
+                let from = (sy * picture.width + sx) * 4;
+                rgba[(ty * width + tx) * 4..][..4].copy_from_slice(&picture.rgba[from..from + 4]);
+            }
+        }
     }
     Some(Texture {
         width,
@@ -565,9 +576,9 @@ pub fn rasterise_scene(scene: &PreparedScene) -> Picture {
     rasterise_onto(scene, Picture::black())
 }
 
-/// Draws a prepared scene into an offscreen target, which starts out transparent.
-pub fn rasterise_offscreen(scene: &PreparedScene) -> Picture {
-    rasterise_onto(scene, Picture::transparent())
+/// Draws a prepared scene into an offscreen target of `width` x `height`, which starts out transparent.
+pub fn rasterise_offscreen_sized(scene: &PreparedScene, width: usize, height: usize) -> Picture {
+    rasterise_onto(scene, Picture::transparent(width, height))
 }
 
 /// Draws a prepared scene over `picture` with the CPU rasteriser.

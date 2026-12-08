@@ -374,7 +374,7 @@ fn emulate(
             scene,
             &system.memory,
             &|buffer| draws.target_scene(buffer),
-            &render::rasterise_offscreen,
+            &render::rasterise_offscreen_sized,
         );
         prepare_us += preparing.elapsed().as_micros() as u64;
         // Hand the picture over at its own moment of game time, not in a burst with the frames around it.

@@ -696,7 +696,7 @@ mod offscreen {
     fn a_texture_that_is_a_colour_buffer_shows_the_scene_that_drew_into_it() {
         let targets = HashMap::from([(BUFFER, green_screen())]);
         let d = sampling_centre(buffer_texture());
-        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s| {
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s, _, _| {
             rasterise_scene(s)
         });
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
@@ -705,7 +705,7 @@ mod offscreen {
     #[test]
     fn without_a_scene_for_the_buffer_the_texture_is_read_from_memory_as_before() {
         let d = sampling_centre(buffer_texture());
-        let scene = prepare_scene_with(&[d], &memory(), &|_| None, &|s| rasterise_scene(s));
+        let scene = prepare_scene_with(&[d], &memory(), &|_| None, &|s, _, _| rasterise_scene(s));
         // The buffer's memory is not mapped: the draw does not sample and keeps its white vertex colour.
         assert_eq!(
             rasterise_scene(&scene).pixel(480, 272),
@@ -723,9 +723,85 @@ mod offscreen {
         };
         let targets = HashMap::from([(BUFFER, own)]);
         let d = sampling_centre(buffer_texture());
-        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s| {
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s, _, _| {
             rasterise_scene(s)
         });
         assert_eq!(scene.draws.len(), 1);
+    }
+
+    /// A draw filling the pixels `x0..x1` of a 960-wide target, all rows, with `colour`.
+    fn columns(x0: f32, x1: f32, colour: [u8; 4]) -> DrawCall {
+        let (a, b) = (x0 / 480.0 - 1.0, x1 / 480.0 - 1.0);
+        let q = vertices(&[
+            ([a, 1.0], colour, [0.0, 0.0]),
+            ([a, -1.0], colour, [0.0, 0.0]),
+            ([b, -1.0], colour, [0.0, 0.0]),
+            ([b, 1.0], colour, [0.0, 0.0]),
+        ]);
+        draw(FAN, &[0, 1, 2, 3], q, uniforms([0.0, 0.0], [1.0; 4]), None)
+    }
+
+    /// A draw whose every vertex samples texel (`x`, `y`) of a 1024 x 1024 texture.
+    fn sampling(words: [u32; 4], x: f32, y: f32) -> DrawCall {
+        let q = vertices(&[
+            ([-1.0, 1.0], WHITE, [x, y]),
+            ([-1.0, -1.0], WHITE, [x, y]),
+            ([1.0, -1.0], WHITE, [x, y]),
+            ([1.0, 1.0], WHITE, [x, y]),
+        ]);
+        draw(
+            FAN,
+            &[0, 1, 2, 3],
+            q,
+            uniforms([1.0 / 1024.0; 2], [1.0; 4]),
+            Some(words),
+        )
+    }
+
+    #[test]
+    fn a_buffer_larger_than_the_screen_is_painted_at_its_own_size() {
+        // A 1024 x 1024 target whose viewport spans all of it: the corner past the screen's 960 x 544 is drawn.
+        let mut filler = draw(
+            FAN,
+            &[0, 1, 2, 3],
+            full_quad([0, 255, 0, 255]),
+            uniforms([0.0, 0.0], [1.0; 4]),
+            None,
+        );
+        filler.state.viewport = Some([512.0, 512.0, 512.0, -512.0, 0.0, 1.0]);
+        let big = TargetScene {
+            width: 1024,
+            height: 1024,
+            stride: 1024,
+            draws: vec![filler],
+        };
+        let targets = HashMap::from([(BUFFER, big)]);
+        let d = sampling(buffer_texture(), 1000.0, 900.0);
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s, w, h| {
+            rasterise_offscreen_sized(s, w, h)
+        });
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn a_texture_wider_than_the_buffers_stride_reads_the_memory_as_rows_of_that_stride() {
+        // The target is 960 wide with a stride of 960 pixels, bound as a 1024-wide linear texture: texel (50, 1) is
+        // the 1074th pixel in memory, which is pixel (114, 1) of the target.
+        let target = TargetScene {
+            width: 960,
+            height: 544,
+            stride: 960,
+            draws: vec![
+                columns(0.0, 960.0, [0, 255, 0, 255]),
+                columns(100.0, 600.0, [255, 0, 0, 255]),
+                columns(600.0, 960.0, [0, 0, 255, 255]),
+            ],
+        };
+        let targets = HashMap::from([(BUFFER, target)]);
+        let d = sampling(buffer_texture(), 50.0, 1.0);
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at), &|s, w, h| {
+            rasterise_offscreen_sized(s, w, h)
+        });
+        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [255, 0, 0, 255]);
     }
 }
