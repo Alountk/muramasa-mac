@@ -597,3 +597,53 @@ fn a_prepared_scene_holds_the_shaded_triangles_and_decodes_each_texture_once() {
         render_scene(&[sampled(), flat.clone(), sampled()], &m).rgba
     );
 }
+
+/// The game's pixel-space projection (a 406 x 230 half-extent) with the coordinate scale and tint of its programs.
+fn pixel_projection(uv_scale: f32) -> Vec<u8> {
+    let mut f = [0.0f32; 22];
+    f[0] = 1.0 / 406.0;
+    f[5] = -1.0 / 230.0;
+    f[14] = 0.334;
+    f[15] = 1.0;
+    f[16] = uv_scale;
+    f[17] = uv_scale;
+    f[18..22].copy_from_slice(&[1.0; 4]);
+    f.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+#[test]
+fn a_program_that_takes_clip_space_positions_ignores_the_pixel_projection() {
+    // Measured against the reference runtime (the menu title strips, vertex program 81428600): the positions are
+    // already -1..1 and the coordinates already 0..1, so the pixel projection and its coordinate scale are not
+    // applied. Through the projection the quad would be about one pixel wide.
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800); // red
+    let d = draw(
+        FAN,
+        &[0, 1, 2, 3],
+        full_quad(WHITE),
+        pixel_projection(1.0 / 512.0),
+        Some(words),
+    );
+    let p = render_scene(&[d], &m);
+    assert_eq!(p.pixel(480, 272), [255, 0, 0, 255]);
+    assert_eq!(p.pixel(20, 20), [255, 0, 0, 255]);
+    assert_eq!(p.pixel(940, 520), [255, 0, 0, 255]);
+}
+
+#[test]
+fn positions_in_pixels_still_go_through_the_pixel_projection() {
+    // The same projection with positions in pixels (+-100): a 200 x 200 square at the centre, as before.
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800);
+    let q = vertices(&[
+        ([-100.0, 100.0], WHITE, [0.0, 0.0]),
+        ([-100.0, -100.0], WHITE, [0.0, 4.0]),
+        ([100.0, -100.0], WHITE, [4.0, 4.0]),
+        ([100.0, 100.0], WHITE, [4.0, 0.0]),
+    ]);
+    let d = draw(FAN, &[0, 1, 2, 3], q, pixel_projection(0.25), Some(words));
+    let p = render_scene(&[d], &m);
+    assert_eq!(p.pixel(480, 272), [255, 0, 0, 255]);
+    assert_eq!(p.pixel(20, 20), [0, 0, 0, 255]);
+}

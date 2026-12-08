@@ -115,13 +115,9 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// The vertex a draw's index `i` names, after the vertex stage.
-fn shade_vertex(
-    draw: &DrawCall,
-    uniforms: &[f32],
-    viewport: [f32; 6],
-    index: u32,
-) -> Option<Vertex> {
+/// The attributes of the vertex a draw's index names, as the program's input registers hold them: position,
+/// colour and texture coordinates.
+fn read_vertex(draw: &DrawCall, index: u32) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
     let mut position = None;
     let mut colour = [1.0f32; 4];
     let mut uv = [0.0f32; 2];
@@ -144,10 +140,63 @@ fn shade_vertex(
             _ => {}
         }
     }
-    let [px, py] = position?;
+    Some((position?, colour, uv))
+}
+
+/// The game's pixel-space projection scales by about 1/400 horizontally and 1/230 vertically (halves of its 812 x 460
+/// working area); a matrix whose scale is below this is that projection, not a normalised one.
+const PIXEL_PROJECTION_SCALE: f32 = 0.01;
+
+/// Whether the program takes its positions as they are, in clip space, instead of through the matrix its uniforms
+/// carry. Measured against the reference runtime on the menu's title strips (vertex program 81428600): positions
+/// -1..1 and texture coordinates already 0..1 next to the pixel projection, which the program leaves unused. Through
+/// that projection such a quad would be a pixel wide, so a draw is taken for one when it carries texture coordinates,
+/// has the pixel projection, and every position lies within -1.5..1.5 and the quad is not a point.
+fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
+    let projection = match (uniforms.first(), uniforms.get(5)) {
+        (Some(&x), Some(&y)) if uniforms.len() >= 16 => {
+            x != 0.0
+                && y != 0.0
+                && x.abs() < PIXEL_PROJECTION_SCALE
+                && y.abs() < PIXEL_PROJECTION_SCALE
+        }
+        _ => false,
+    };
+    if !projection
+        || !draw
+            .vertex_layout
+            .attributes
+            .iter()
+            .any(|a| a.reg_index == REG_UV)
+    {
+        return false;
+    }
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for &i in &draw.indices {
+        let Some(([x, y], _, _)) = read_vertex(draw, i) else {
+            return false;
+        };
+        if !(x.abs() <= 1.5 && y.abs() <= 1.5) {
+            return false;
+        }
+        lo = [lo[0].min(x), lo[1].min(y)];
+        hi = [hi[0].max(x), hi[1].max(y)];
+    }
+    !draw.indices.is_empty() && (hi[0] - lo[0] >= 0.2 || hi[1] - lo[1] >= 0.2)
+}
+
+/// The vertex a draw's index `i` names, after the vertex stage.
+fn shade_vertex(
+    draw: &DrawCall,
+    uniforms: &[f32],
+    viewport: [f32; 6],
+    index: u32,
+    clip_space: bool,
+) -> Option<Vertex> {
+    let ([px, py], colour, uv) = read_vertex(draw, index)?;
     // A column-major 4x4 matrix applied to (x, y, 0, 1), when the program has one.
     let m = |i: usize| uniforms.get(i).copied().unwrap_or(0.0);
-    let (cx, cy, cw) = if uniforms.len() >= 16 {
+    let (cx, cy, cw) = if uniforms.len() >= 16 && !clip_space {
         (
             m(0) * px + m(4) * py + m(12),
             m(1) * px + m(5) * py + m(13),
@@ -383,6 +432,7 @@ pub fn prepare_scene(draws: &[DrawCall], memory: &Memory) -> PreparedScene {
             _ => None,
         };
         let has_texture = texture.is_some();
+        let clip_space = takes_clip_space(draw, &uniforms);
         let tint = match uniforms.get(18..22) {
             Some(t) => [t[0], t[1], t[2], t[3]],
             None => [1.0; 4],
@@ -395,8 +445,9 @@ pub fn prepare_scene(draws: &[DrawCall], memory: &Memory) -> PreparedScene {
             .indices
             .iter()
             .map(|&i| {
-                shade_vertex(draw, &uniforms, viewport, i).map(|mut v| {
-                    if has_texture {
+                shade_vertex(draw, &uniforms, viewport, i, clip_space).map(|mut v| {
+                    // A clip-space program's coordinates are already 0..1: the scale belongs to the other programs.
+                    if has_texture && !clip_space {
                         v.uv = [v.uv[0] * scale[0], v.uv[1] * scale[1]];
                     }
                     v
