@@ -404,6 +404,36 @@ pub fn program_samples(memory: &Memory, header: u32) -> bool {
     declared.is_none_or(|all| all.iter().any(|p| p.category == gxp::Category::Sampler))
 }
 
+/// Whether a fragment program fills with a colour: it declares a uniform and no sampler, so what it outputs is the
+/// colour the game set in the fragment uniforms. Measured: the program the game starts every scene with declares
+/// `_Color` alone, and the reference runtime draws its full-screen triangle in the uniform's colour (opaque black)
+/// whatever the vertices carry. A program that cannot be read does not fill.
+pub fn program_fills(memory: &Memory, header: u32) -> bool {
+    let declared = (|| {
+        let head = memory.read(header, gxp::HEADER_WORDS * 4).ok()?;
+        let parsed = gxp::Header::parse(head).ok()?;
+        let bytes = memory.read(header, parsed.size as usize).ok()?;
+        gxp::parameters(bytes)
+    })();
+    declared.is_some_and(|all| {
+        all.iter().any(|p| p.category == gxp::Category::Uniform)
+            && all.iter().all(|p| p.category != gxp::Category::Sampler)
+    })
+}
+
+/// The parameters a program of the guest's memory declares, as `(name, category)` (a diagnostic aid).
+pub fn program_parameters(memory: &Memory, header: u32) -> Option<Vec<(String, gxp::Category)>> {
+    let head = memory.read(header, gxp::HEADER_WORDS * 4).ok()?;
+    let parsed = gxp::Header::parse(head).ok()?;
+    let bytes = memory.read(header, parsed.size as usize).ok()?;
+    Some(
+        gxp::parameters(bytes)?
+            .into_iter()
+            .map(|p| (p.name, p.category))
+            .collect(),
+    )
+}
+
 /// The blend a fragment program of the guest's memory selects, from its last instruction word.
 pub fn program_blend(memory: &Memory, header: u32) -> Blend {
     let last = (|| {
@@ -657,6 +687,7 @@ pub fn prepare_scene_with<'t>(
     let mut decoded: HashMap<[u32; 4], Option<usize>> = HashMap::new();
     // Whether each fragment program of the scene declares a sampler: a program is read once, however many draws use it.
     let mut samplers: HashMap<u32, bool> = HashMap::new();
+    let mut fills: HashMap<u32, bool> = HashMap::new();
     let mut blends: HashMap<u32, Blend> = HashMap::new();
     for draw in draws {
         let uniforms = floats(&draw.vertex_uniforms);
@@ -719,6 +750,20 @@ pub fn prepare_scene_with<'t>(
                 })
             })
             .collect();
+        // A fill program outputs the fragment uniforms' colour, not the vertices' (four floats, when the game set them).
+        let mut vertices = vertices;
+        if let Some(c) = draw.fragment_uniforms.get(..16) {
+            if *fills
+                .entry(draw.fragment_program_header)
+                .or_insert_with(|| program_fills(memory, draw.fragment_program_header))
+            {
+                let f = |i: usize| f32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap());
+                let colour = [f(0), f(1), f(2), f(3)];
+                for v in vertices.iter_mut().flatten() {
+                    v.colour = colour;
+                }
+            }
+        }
         let blend = *blends
             .entry(draw.fragment_program_header)
             .or_insert_with(|| program_blend(memory, draw.fragment_program_header));

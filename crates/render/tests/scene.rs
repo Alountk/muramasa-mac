@@ -780,6 +780,55 @@ fn a_fragment_program_with_a_sampler_reads_the_bound_texture() {
     assert_eq!(centre_with_program(Some(&textured)), [255, 0, 0, 255]);
 }
 
+/// The centre pixel of a white quad drawn with a fragment program declaring `entries` and the fragment uniforms
+/// `colour`.
+fn centre_filled(entries: &[(&str, u32)], colour: Option<[f32; 4]>) -> [u8; 4] {
+    let mut m = memory();
+    let header = DATA + 0x1000;
+    program_with_parameters(&mut m, header, entries);
+    let q = vertices(&[
+        ([-100.0, 100.0], WHITE, [0.0, 0.0]),
+        ([-100.0, -100.0], WHITE, [0.0, 4.0]),
+        ([100.0, -100.0], WHITE, [4.0, 4.0]),
+        ([100.0, 100.0], WHITE, [4.0, 0.0]),
+    ]);
+    let mut d = draw(FAN, &[0, 1, 2, 3], q, pixel_projection(0.25), None);
+    d.fragment_program_header = header;
+    if let Some(c) = colour {
+        d.fragment_uniforms = c.iter().flat_map(|f| f.to_le_bytes()).collect();
+    }
+    render_scene(&[d], &m).pixel(480, 272)
+}
+
+#[test]
+fn a_program_declaring_only_a_colour_uniform_fills_with_that_colour() {
+    // Measured: the program every scene starts with declares `_Color` alone and the reference runtime draws its
+    // full-screen triangle in the uniform's colour, opaque black, whatever the vertices carry.
+    let fill = [("_Color", 1)];
+    assert_eq!(
+        centre_filled(&fill, Some([0.0, 0.0, 0.0, 1.0])),
+        [0, 0, 0, 255]
+    );
+    assert_eq!(
+        centre_filled(&fill, Some([0.0, 1.0, 0.0, 1.0])),
+        [0, 255, 0, 255]
+    );
+}
+
+#[test]
+fn a_colour_uniform_program_without_fragment_uniforms_keeps_the_vertex_colour() {
+    assert_eq!(centre_filled(&[("_Color", 1)], None), [255, 255, 255, 255]);
+}
+
+#[test]
+fn a_program_with_a_sampler_does_not_fill_even_with_fragment_uniforms() {
+    let textured = [("_Color", 1), ("_Tex", 2)];
+    assert_eq!(
+        centre_filled(&textured, Some([0.0, 0.0, 0.0, 1.0])),
+        [255, 255, 255, 255]
+    );
+}
+
 #[test]
 fn a_fragment_program_that_cannot_be_read_still_samples() {
     assert_eq!(centre_with_program(None), [255, 0, 0, 255]);
