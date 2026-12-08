@@ -324,3 +324,276 @@ fn the_picture_is_fitted_into_a_window_keeping_its_proportions() {
     assert_eq!(gpu::fit(3840, 2160), [14.0, 0.0, 3811.0, 2160.0]);
     assert_eq!(gpu::fit(0, 100), [0.0; 4]);
 }
+
+// The colour buffers kept on the GPU, against the CPU rasteriser drawing onto a transparent picture.
+
+use gpu::GpuBuffer;
+use render::{rasterise_onto, Picture, StencilTest};
+
+fn buffer(gpu: &Gpu) -> GpuBuffer {
+    gpu.new_buffer(WIDTH as u32, HEIGHT as u32, 1).unwrap()
+}
+
+/// The scenes drawn one after another onto a buffer by each backend, compared with every channel.
+fn check_buffer(scenes: &[PreparedScene], what: &str) {
+    let Some(gpu) = gpu() else { return };
+    let target = buffer(&gpu);
+    let mut cpu = Picture::transparent(WIDTH, HEIGHT);
+    for scene in scenes {
+        gpu.draw_onto(&target, scene, &[]).unwrap();
+        cpu = rasterise_onto(scene, cpu);
+    }
+    let image = gpu.read_buffer(&target).unwrap();
+    assert_close(&cpu.rgba, &image.rgba, 2, what);
+}
+
+#[test]
+fn a_new_buffer_is_transparent_black() {
+    let Some(gpu) = gpu() else { return };
+    let image = gpu.read_buffer(&buffer(&gpu)).unwrap();
+    assert!(image.rgba.iter().all(|b| *b == 0));
+}
+
+#[test]
+fn a_buffer_keeps_the_coverage_of_what_is_drawn_into_it() {
+    let scene = PreparedScene {
+        draws: vec![
+            rect(
+                100.0,
+                100.0,
+                500.0,
+                400.0,
+                [0.9, 0.2, 0.1, 0.5],
+                Blend::Alpha,
+                None,
+            ),
+            rect(
+                300.0,
+                50.0,
+                700.0,
+                300.0,
+                [0.1, 0.8, 0.9, 0.5],
+                Blend::Alpha,
+                None,
+            ),
+            rect(
+                0.0,
+                0.0,
+                200.0,
+                200.0,
+                [0.5, 0.5, 0.5, 0.4],
+                Blend::Add,
+                None,
+            ),
+            rect(
+                150.0,
+                150.0,
+                350.0,
+                350.0,
+                [0.5, 0.5, 0.5, 0.4],
+                Blend::Subtract,
+                None,
+            ),
+        ],
+        textures: vec![],
+    };
+    check_buffer(&[scene], "coverage");
+}
+
+#[test]
+fn a_fill_replaces_what_the_buffer_held_and_the_next_scene_adds_to_the_rest() {
+    let first = PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0, 0.0, 0.0, 1.0],
+            Blend::Alpha,
+            None,
+        )],
+        textures: vec![],
+    };
+    let second = PreparedScene {
+        draws: vec![
+            rect(
+                200.0,
+                100.0,
+                600.0,
+                400.0,
+                [0.0, 0.0, 0.0, 0.0],
+                Blend::Replace,
+                None,
+            ),
+            rect(
+                300.0,
+                200.0,
+                400.0,
+                300.0,
+                [0.0, 1.0, 0.0, 0.5],
+                Blend::Alpha,
+                None,
+            ),
+        ],
+        textures: vec![],
+    };
+    check_buffer(&[first, second], "fill");
+}
+
+fn stencilled(draw: PreparedDraw, test: StencilTest) -> PreparedDraw {
+    PreparedDraw {
+        stencil: Some(test),
+        ..draw
+    }
+}
+
+#[test]
+fn the_stencil_test_and_its_operations_are_the_cpu_rasterisers() {
+    let test = |func, stencil_fail, depth_pass, reference| StencilTest {
+        func,
+        stencil_fail,
+        depth_pass,
+        compare_mask: 0xff,
+        write_mask: 0xff,
+        reference,
+    };
+    // A shape written to the stencil (REPLACE with reference 3), then draws under every comparison, which each
+    // see 3 inside the shape and 0 outside, and increment or invert what they pass or fail.
+    for func in 0..=7 {
+        let draws = vec![
+            stencilled(
+                rect(
+                    100.0,
+                    100.0,
+                    500.0,
+                    400.0,
+                    [0.0, 0.0, 0.0, 0.0],
+                    Blend::Alpha,
+                    None,
+                ),
+                test(7, 0, 2, 3),
+            ),
+            stencilled(
+                rect(
+                    0.0,
+                    0.0,
+                    960.0,
+                    544.0,
+                    [0.2, 0.9, 0.3, 1.0],
+                    Blend::Alpha,
+                    None,
+                ),
+                test(func, 3, 6, 2),
+            ),
+            stencilled(
+                rect(
+                    0.0,
+                    0.0,
+                    960.0,
+                    544.0,
+                    [0.9, 0.1, 0.1, 0.5],
+                    Blend::Alpha,
+                    None,
+                ),
+                test(func, 5, 3, 4),
+            ),
+        ];
+        check_buffer(
+            &[PreparedScene {
+                draws,
+                textures: vec![],
+            }],
+            &format!("stencil function {func}"),
+        );
+    }
+}
+
+#[test]
+fn the_stencil_starts_at_zero_in_every_scene() {
+    let toggle = |reference| {
+        stencilled(
+            rect(0.0, 0.0, 960.0, 544.0, [0.0; 4], Blend::Alpha, None),
+            StencilTest {
+                func: 7,
+                stencil_fail: 0,
+                depth_pass: 2,
+                compare_mask: 0xff,
+                write_mask: 0xff,
+                reference,
+            },
+        )
+    };
+    let equal_zero = |colour| {
+        stencilled(
+            rect(0.0, 0.0, 960.0, 544.0, colour, Blend::Alpha, None),
+            StencilTest {
+                func: 2,
+                stencil_fail: 0,
+                depth_pass: 0,
+                compare_mask: 0xff,
+                write_mask: 0xff,
+                reference: 0,
+            },
+        )
+    };
+    let first = PreparedScene {
+        draws: vec![toggle(1), equal_zero([1.0, 0.0, 0.0, 1.0])],
+        textures: vec![],
+    };
+    // Nothing is left of the first scene's stencil: the second draws where it would not have.
+    let second = PreparedScene {
+        draws: vec![equal_zero([0.0, 0.0, 1.0, 1.0])],
+        textures: vec![],
+    };
+    check_buffer(&[first, second], "stencil per scene");
+}
+
+#[test]
+fn a_buffer_read_as_a_texture_is_its_picture_with_transparent_black_where_it_is_smaller() {
+    let Some(gpu) = gpu() else { return };
+    let source = buffer(&gpu);
+    let painted = PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [0.8, 0.3, 0.1, 1.0],
+            Blend::Alpha,
+            None,
+        )],
+        textures: vec![],
+    };
+    gpu.draw_onto(&source, &painted, &[]).unwrap();
+    // A 1024 x 1024 texture of a 960 x 544 buffer, drawn over the whole of another buffer.
+    let texture = gpu.resolve(&source, 1024, 1024).unwrap();
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let reader = PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            1024.0,
+            1024.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures: vec![Texture {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+            linear: false,
+        }],
+    };
+    let target = buffer(&gpu);
+    gpu.draw_onto(&target, &reader, &[(0, &view)]).unwrap();
+    let image = gpu.read_buffer(&target).unwrap();
+    // The reader maps uv 0..1 of its 1024 square to 1024 pixels of the 960 x 544 target, and the texture's top
+    // left 960 x 544 is painted, so the buffer shows the painted colour all over.
+    let at = |x: usize, y: usize| &image.rgba[(y * WIDTH + x) * 4..][..4];
+    assert!(
+        at(10, 10)[0] > 200 && at(10, 10)[3] == 255,
+        "{:?}",
+        at(10, 10)
+    );
+}

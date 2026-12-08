@@ -4,7 +4,14 @@
 //!
 //! The blends are the ones the CPU rasteriser applies (`render::Blend`): alpha is `src * a + dst * (1 - a)`, add is
 //! `dst + src * a`, subtract is `dst - src * a`, and the target's alpha stays opaque.
-use render::{Blend, PreparedScene, HEIGHT, WIDTH};
+//!
+//! [`GpuBuffer`]s are the game's colour buffers kept on the GPU at a whole multiple of their size: [`Gpu::draw_onto`]
+//! adds a scene to one (with the stencil test of its draws and the alpha the CPU rasteriser accumulates, so a later
+//! draw can sample the buffer), [`Gpu::resolve`] makes the texture such a draw reads, and [`Gpu::snapshot`] and
+//! [`Gpu::show`] put a buffer's picture in a window.
+use render::{Blend, PreparedScene, StencilTest, HEIGHT, WIDTH};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// The texture format of the images [`Gpu::render_image`] returns and of the pipelines [`Gpu::headless`] builds.
 pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -37,6 +44,60 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     /// The nearest-texel sampler and the bilinear one: a texture says which it is read with.
     samplers: [wgpu::Sampler; 2],
+    pipeline_layout: wgpu::PipelineLayout,
+    module: wgpu::ShaderModule,
+    /// The pipelines that draw into [`GpuBuffer`]s, made when a draw first needs them: one per blend and stencil
+    /// state.
+    buffer_pipelines: Mutex<HashMap<(usize, Option<StencilKey>), Arc<wgpu::RenderPipeline>>>,
+}
+
+/// The format of the colour buffers: the game's four bytes a pixel, in the order the CPU rasteriser keeps them.
+const BUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// A colour buffer of the game kept on the GPU, at a whole multiple of its size.
+pub struct GpuBuffer {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    stencil: wgpu::TextureView,
+    scale: u32,
+    width: u32,
+    height: u32,
+}
+
+impl GpuBuffer {
+    /// The size of the buffer in game pixels.
+    pub fn game_size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The size of the buffer in pixels of the GPU.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width * self.scale, self.height * self.scale)
+    }
+}
+
+/// What [`Gpu::build`] makes of a scene: its draws as runs over one vertex buffer.
+struct Built {
+    groups: Vec<wgpu::BindGroup>,
+    vertices: Option<wgpu::Buffer>,
+    runs: Vec<Run>,
+}
+
+struct Run {
+    range: std::ops::Range<u32>,
+    group: usize,
+    blend: usize,
+    stencil: Option<StencilTest>,
+}
+
+/// The part of a stencil test a pipeline is built with; the reference is set per draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StencilKey {
+    func: u32,
+    stencil_fail: u32,
+    depth_pass: u32,
+    compare_mask: u8,
+    write_mask: u8,
 }
 
 /// A picture read back from the GPU: row-major RGBA8.
@@ -181,6 +242,9 @@ impl Gpu {
             pipelines,
             layout,
             samplers,
+            pipeline_layout,
+            module,
+            buffer_pipelines: Mutex::new(HashMap::new()),
         }
     }
 
@@ -247,20 +311,25 @@ impl Gpu {
             },
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        Ok(self.view_group(&view, linear))
+    }
+
+    /// The bind group that reads `view` with the nearest-texel sampler, or the bilinear one when `linear`.
+    fn view_group(&self, view: &wgpu::TextureView, linear: bool) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.samplers[usize::from(linear)]),
                 },
             ],
-        }))
+        })
     }
 
     /// Draws `scene` into `target` (cleared to opaque black first), whose format is the one this backend was made for;
@@ -287,19 +356,83 @@ impl Gpu {
         target: &wgpu::TextureView,
         viewport: Option<[f32; 4]>,
     ) -> Result<(), String> {
-        // One bind group per decoded texture, and a white one for draws that do not sample.
-        let white = self.texture_group(1, 1, &[255; 4], false)?;
-        let groups = scene
+        self.draw_with(scene, &[], target, viewport)
+    }
+
+    /// Draws `scene` into the screen `target`, reading the textures named in `sources` (a slot of
+    /// `scene.textures` and the view to read in its place) from the views instead of from the scene.
+    fn draw_with(
+        &self,
+        scene: &PreparedScene,
+        sources: &[(usize, &wgpu::TextureView)],
+        target: &wgpu::TextureView,
+        viewport: Option<[f32; 4]>,
+    ) -> Result<(), String> {
+        let built = self.build(scene, sources)?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some([x, y, w, h]) = viewport {
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+            }
+            if let Some(buffer) = &built.vertices {
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                let mut current: Option<usize> = None;
+                for run in &built.runs {
+                    if current != Some(run.blend) {
+                        pass.set_pipeline(&self.pipelines[run.blend]);
+                        current = Some(run.blend);
+                    }
+                    pass.set_bind_group(0, Some(&built.groups[run.group]), &[]);
+                    pass.draw(run.range.clone(), 0..1);
+                }
+            }
+        }
+        self.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
+    /// The bind groups, the vertex buffer and the runs of a scene's draws.
+    fn build(
+        &self,
+        scene: &PreparedScene,
+        sources: &[(usize, &wgpu::TextureView)],
+    ) -> Result<Built, String> {
+        // One bind group per texture, and a white one at the end for draws that do not sample.
+        let mut groups = scene
             .textures
             .iter()
-            .map(|t| {
-                let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-                self.texture_group(side(t.width), side(t.height), &t.rgba, t.linear)
+            .enumerate()
+            .map(|(slot, t)| match sources.iter().find(|(s, _)| *s == slot) {
+                Some((_, view)) => Ok(self.view_group(view, t.linear)),
+                None => {
+                    let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+                    self.texture_group(side(t.width), side(t.height), &t.rgba, t.linear)
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        // All triangles in one buffer, in draw order; `runs` says which draw owns which range.
+        let white = groups.len();
+        groups.push(self.texture_group(1, 1, &[255; 4], false)?);
+        // All triangles in one buffer, in draw order; a run says which draw owns which range.
         let mut bytes: Vec<u8> = Vec::new();
-        let mut runs: Vec<(std::ops::Range<u32>, &wgpu::BindGroup, usize)> = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
         let mut count = 0u32;
         for draw in &scene.draws {
             let first = count;
@@ -325,21 +458,25 @@ impl Gpu {
             }
             if count > first {
                 let group = match draw.texture {
-                    None => &white,
-                    Some(t) => groups
-                        .get(t)
-                        .ok_or_else(|| format!("a draw names texture {t} of {}", groups.len()))?,
+                    None => white,
+                    Some(t) if t < white => t,
+                    Some(t) => return Err(format!("a draw names texture {t} of {white}")),
                 };
-                let pipeline = match draw.blend {
+                let blend = match draw.blend {
                     Blend::Alpha => 0,
                     Blend::Add => 1,
                     Blend::Subtract => 2,
                     Blend::Replace => 3,
                 };
-                runs.push((first..count, group, pipeline));
+                runs.push(Run {
+                    range: first..count,
+                    group,
+                    blend,
+                    stencil: draw.stencil,
+                });
             }
         }
-        let buffer = (!bytes.is_empty()).then(|| {
+        let vertices = (!bytes.is_empty()).then(|| {
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("scene vertices"),
                 size: bytes.len() as u64,
@@ -349,44 +486,392 @@ impl Gpu {
             self.queue.write_buffer(&buffer, 0, &bytes);
             buffer
         });
+        Ok(Built {
+            groups,
+            vertices,
+            runs,
+        })
+    }
+
+    /// A colour buffer of `width` x `height` game pixels kept on the GPU at `scale` times that size, transparent black
+    /// and with a cleared stencil, to be drawn into with [`Gpu::draw_onto`]. A size over the GPU's limit is an error.
+    pub fn new_buffer(&self, width: u32, height: u32, scale: u32) -> Result<GpuBuffer, String> {
+        // The vertex shader maps the game's 960 x 544 onto the target, so that is the one size drawn into.
+        if (width, height) != (WIDTH as u32, HEIGHT as u32) {
+            return Err(format!(
+                "a {width}x{height} buffer is not drawn on the GPU: only {WIDTH}x{HEIGHT}"
+            ));
+        }
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let size = |n: u32| n.checked_mul(scale).filter(|s| (1..=limit).contains(s));
+        let (Some(w), Some(h)) = (size(width), size(height)) else {
+            return Err(format!(
+                "a {width}x{height} buffer at {scale} times is over this GPU's texture limit of {limit} pixels"
+            ));
+        };
+        let extent = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("colour buffer"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: BUFFER_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let stencil = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("stencil"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Stencil8,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear buffer"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        self.queue.submit(Some(encoder.finish()));
+        Ok(GpuBuffer {
+            texture,
+            view,
+            stencil: stencil.create_view(&wgpu::TextureViewDescriptor::default()),
+            scale,
+            width,
+            height,
+        })
+    }
+
+    /// The pipeline that draws with `blend` (an index into the blends) and `stencil` into a buffer.
+    fn buffer_pipeline(
+        &self,
+        blend: usize,
+        stencil: Option<StencilKey>,
+    ) -> Arc<wgpu::RenderPipeline> {
+        let mut cache = self.buffer_pipelines.lock().expect("pipeline cache");
+        if let Some(p) = cache.get(&(blend, stencil)) {
+            return p.clone();
+        }
+        let factor = |src, dst| wgpu::BlendComponent {
+            src_factor: src,
+            dst_factor: dst,
+            operation: wgpu::BlendOperation::Add,
+        };
+        use wgpu::BlendFactor as F;
+        // The colour as the CPU rasteriser blends it, and the alpha it keeps for a later draw that samples the buffer:
+        // coverage accumulates under alpha blending and add, stays under subtract, and is replaced by a fill.
+        let (colour, alpha) = match blend {
+            0 => (
+                factor(F::SrcAlpha, F::OneMinusSrcAlpha),
+                factor(F::One, F::OneMinusSrcAlpha),
+            ),
+            1 => (factor(F::SrcAlpha, F::One), factor(F::One, F::One)),
+            2 => (
+                wgpu::BlendComponent {
+                    operation: wgpu::BlendOperation::ReverseSubtract,
+                    ..factor(F::SrcAlpha, F::One)
+                },
+                factor(F::Zero, F::One),
+            ),
+            _ => (factor(F::One, F::Zero), factor(F::One, F::Zero)),
+        };
+        let op = |n: u32| match n {
+            1 => wgpu::StencilOperation::Zero,
+            2 => wgpu::StencilOperation::Replace,
+            3 => wgpu::StencilOperation::IncrementClamp,
+            4 => wgpu::StencilOperation::DecrementClamp,
+            5 => wgpu::StencilOperation::Invert,
+            6 => wgpu::StencilOperation::IncrementWrap,
+            7 => wgpu::StencilOperation::DecrementWrap,
+            _ => wgpu::StencilOperation::Keep,
+        };
+        let (face, read_mask, write_mask) = match stencil {
+            Some(k) => (
+                wgpu::StencilFaceState {
+                    compare: match k.func {
+                        0 => wgpu::CompareFunction::Never,
+                        1 => wgpu::CompareFunction::Less,
+                        2 => wgpu::CompareFunction::Equal,
+                        3 => wgpu::CompareFunction::LessEqual,
+                        4 => wgpu::CompareFunction::Greater,
+                        5 => wgpu::CompareFunction::NotEqual,
+                        6 => wgpu::CompareFunction::GreaterEqual,
+                        _ => wgpu::CompareFunction::Always,
+                    },
+                    fail_op: op(k.stencil_fail),
+                    depth_fail_op: wgpu::StencilOperation::Keep,
+                    pass_op: op(k.depth_pass),
+                },
+                u32::from(k.compare_mask),
+                u32::from(k.write_mask),
+            ),
+            // No stencil test: every fragment passes and the stencil is left as it is.
+            None => (wgpu::StencilFaceState::IGNORE, 0xff, 0),
+        };
+        let pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("buffer draws"),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: VERTEX_BYTES as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: BUFFER_FORMAT,
+                        blend: Some(wgpu::BlendState { color: colour, alpha }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Stencil8,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: wgpu::StencilState {
+                        front: face,
+                        back: face,
+                        read_mask,
+                        write_mask,
+                    },
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        let pipeline = Arc::new(pipeline);
+        cache.insert((blend, stencil), pipeline.clone());
+        pipeline
+    }
+
+    /// Draws `scene` onto what `buffer` holds, as the game's scenes add to the buffer they draw into: the stencil
+    /// starts at zero for every scene. `sources` names textures of the scene to read from views in place of the
+    /// scene's own (a texture that is another colour buffer).
+    pub fn draw_onto(
+        &self,
+        buffer: &GpuBuffer,
+        scene: &PreparedScene,
+        sources: &[(usize, &wgpu::TextureView)],
+    ) -> Result<(), String> {
+        let built = self.build(scene, sources)?;
+        let Some(vertices) = &built.vertices else {
+            return Ok(());
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene"),
+                label: Some("scene onto buffer"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: &buffer.view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &buffer.stencil,
+                    depth_ops: None,
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some([x, y, w, h]) = viewport {
-                pass.set_viewport(x, y, w, h, 0.0, 1.0);
-            }
-            if let Some(buffer) = &buffer {
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                let mut current: Option<usize> = None;
-                for (range, group, pipeline) in &runs {
-                    if current != Some(*pipeline) {
-                        pass.set_pipeline(&self.pipelines[*pipeline]);
-                        current = Some(*pipeline);
-                    }
-                    pass.set_bind_group(0, Some(*group), &[]);
-                    pass.draw(range.clone(), 0..1);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            for run in &built.runs {
+                let key = run.stencil.map(|s| StencilKey {
+                    func: s.func,
+                    stencil_fail: s.stencil_fail,
+                    depth_pass: s.depth_pass,
+                    compare_mask: s.compare_mask,
+                    write_mask: s.write_mask,
+                });
+                pass.set_pipeline(&self.buffer_pipeline(run.blend, key));
+                if let Some(s) = run.stencil {
+                    pass.set_stencil_reference(u32::from(s.reference));
                 }
+                pass.set_bind_group(0, Some(&built.groups[run.group]), &[]);
+                pass.draw(run.range.clone(), 0..1);
             }
         }
         self.queue.submit(Some(encoder.finish()));
         Ok(())
+    }
+
+    /// The top left `width` x `height` game pixels of `buffer` as a texture of that many pixels (times the buffer's
+    /// scale), transparent where the buffer is smaller: the texture a draw reads when it samples the buffer.
+    pub fn resolve(
+        &self,
+        buffer: &GpuBuffer,
+        width: u32,
+        height: u32,
+    ) -> Result<wgpu::Texture, String> {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let size = |n: u32| {
+            n.checked_mul(buffer.scale)
+                .filter(|s| (1..=limit).contains(s))
+        };
+        let (Some(w), Some(h)) = (size(width), size(height)) else {
+            return Err(format!(
+                "a {width}x{height} texture of a buffer is over this GPU's limit"
+            ));
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("buffer as texture"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: BUFFER_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let (bw, bh) = buffer.size();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_texture(
+            buffer.texture.as_image_copy(),
+            texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: w.min(bw),
+                height: h.min(bh),
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        Ok(texture)
+    }
+
+    /// A copy of what `buffer` holds now, which later draws into the buffer do not change: the picture to show.
+    pub fn snapshot(&self, buffer: &GpuBuffer) -> wgpu::Texture {
+        let (w, h) = buffer.size();
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: BUFFER_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_texture(
+            buffer.texture.as_image_copy(),
+            texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        texture
+    }
+
+    /// Shows a picture (a [`Gpu::snapshot`]) in a `width` x `height` target keeping its proportions, as the game's
+    /// screen: the colour as it is, opaque, over black.
+    pub fn show(
+        &self,
+        picture: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        let corner = |x: f32, y: f32| {
+            Some(render::Vertex {
+                x,
+                y,
+                colour: [1.0; 4],
+                uv: [x / WIDTH as f32, y / HEIGHT as f32],
+            })
+        };
+        let (w, h) = (WIDTH as f32, HEIGHT as f32);
+        let scene = PreparedScene {
+            draws: vec![render::PreparedDraw {
+                vertices: vec![
+                    corner(0.0, 0.0),
+                    corner(0.0, h),
+                    corner(w, h),
+                    corner(w, 0.0),
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                texture: Some(0),
+                tint: [1.0; 4],
+                blend: Blend::Replace,
+                stencil: None,
+            }],
+            textures: vec![render::Texture {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+                linear: true,
+            }],
+        };
+        self.draw_with(&scene, &[(0, picture)], target, Some(fit(width, height)))
+    }
+
+    /// What `buffer` holds, read back at its own size (the game's size times its scale).
+    pub fn read_buffer(&self, buffer: &GpuBuffer) -> Result<Image, String> {
+        let (w, h) = buffer.size();
+        self.read_image(&buffer.texture, w, h)
     }
 
     /// Reads the first `width` x `height` pixels of a 4-bytes-a-pixel `texture` (made with `COPY_SRC`) back to the
