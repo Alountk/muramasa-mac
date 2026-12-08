@@ -31,6 +31,8 @@ pub(crate) struct Routine {
     pub kind: Kind,
     /// Instructions of the loop body (the interpreter's cost of one element), for the virtual clock.
     pub per_element: u64,
+    /// Where the loop starts, in bytes from the entry (after `movs` and `cbz`, or `cbz`).
+    pub loop_head: u32,
 }
 
 pub(crate) const ROUTINES: &[Routine] = &[
@@ -40,6 +42,7 @@ pub(crate) const ROUTINES: &[Routine] = &[
         code: &[0x2200, 0xb119, 0x3901, 0xf800, 0x2b01, 0xd1fb, 0x4770],
         kind: Kind::ZeroBytes,
         per_element: 3,
+        loop_head: 4,
     },
     // cbz r2,end; L: ldrb.w r3,[r1],#1; subs r2,#1; strb.w r3,[r0],#1; bne L; end: bx lr
     Routine {
@@ -49,6 +52,7 @@ pub(crate) const ROUTINES: &[Routine] = &[
         ],
         kind: Kind::CopyBytes,
         per_element: 4,
+        loop_head: 2,
     },
     // cbz r2,end; L: subs r2,#1; str.w r1,[r0],#4; bne L; end: bx lr
     Routine {
@@ -56,6 +60,7 @@ pub(crate) const ROUTINES: &[Routine] = &[
         code: &[0xb11a, 0x3a01, 0xf840, 0x1b04, 0xd1fb, 0x4770],
         kind: Kind::FillWords,
         per_element: 3,
+        loop_head: 2,
     },
     // movs r2,#0; cbz r1,end; L: subs r1,#1; str.w r2,[r0],#4; bne L; end: bx lr
     Routine {
@@ -63,6 +68,7 @@ pub(crate) const ROUTINES: &[Routine] = &[
         code: &[0x2200, 0xb119, 0x3901, 0xf840, 0x2b04, 0xd1fb, 0x4770],
         kind: Kind::ZeroWords,
         per_element: 3,
+        loop_head: 4,
     },
     // cbz r2,end; L: ldr.w r3,[r1],#4; subs r2,#1; str.w r3,[r0],#4; bne L; end: bx lr
     Routine {
@@ -72,6 +78,7 @@ pub(crate) const ROUTINES: &[Routine] = &[
         ],
         kind: Kind::CopyWords,
         per_element: 4,
+        loop_head: 2,
     },
 ];
 
@@ -95,89 +102,120 @@ impl System {
                 let page = (r.entry >> 12) as usize;
                 self.hook_pages[page >> 6] |= 1 << (page & 63);
                 self.hooks.insert(r.entry, i);
+                // A loop cut short by the end of a time slice goes on from its first instruction.
+                self.hooks.insert(r.entry + r.loop_head, i);
             }
         }
     }
 
-    /// Runs the routine hooked at the pc natively. `None` when it cannot be replaced for this call (inside an IT
-    /// block, an odd return address, a range that is not mapped or overlaps): the interpreter then runs it.
-    pub(crate) fn run_hook(&mut self, cpu: &mut Cpu, which: usize) -> Option<u64> {
+    /// Runs the routine hooked at the pc natively, as far as `budget` instructions (what is left of the time slice)
+    /// allow. When the loop does not fit, the CPU is left inside the loop, where the interpreter would be after that
+    /// many instructions, and the thread switch comes at the instruction where the interpreted run would have had
+    /// it. `None` when it cannot be replaced for this call (Thumb state off, inside an IT block, an odd return
+    /// address, a range that is not mapped, overlaps itself or the routine): the interpreter then runs it.
+    pub(crate) fn run_hook(&mut self, cpu: &mut Cpu, which: usize, budget: u64) -> Option<u64> {
         let routine = &ROUTINES[which];
         // The code may have been written since the hook was installed: the interpreter runs what is there now.
         if !self.matches(routine) {
             return None;
         }
-        if cpu.it != 0 || cpu.r[14] & 1 == 0 {
+        if !cpu.thumb || cpu.it != 0 || cpu.r[14] & 1 == 0 {
             return None;
         }
+        let zeroing = matches!(routine.kind, Kind::ZeroBytes | Kind::ZeroWords);
+        // The instructions before the loop (`movs`, `cbz`) and the `bx lr` after it.
+        let fixed: u64 = if zeroing { 3 } else { 2 };
         let (dst, a1, a2) = (cpu.r[0], cpu.r[1], cpu.r[2]);
-        // The element count and the unit size of the loop.
         let (count, unit) = match routine.kind {
             Kind::ZeroBytes => (a1, 1u32),
             Kind::CopyBytes => (a2, 1),
             Kind::FillWords | Kind::CopyWords => (a2, 4),
             Kind::ZeroWords => (a1, 4),
         };
-        let bytes = count.checked_mul(unit)?;
-        let mut last = None;
-        if count != 0 {
-            let end = u64::from(dst) + u64::from(bytes);
-            // An unmapped destination is the interpreter's to fault on, before anything is allocated.
-            self.memory.read(dst, bytes as usize).ok()?;
-            match routine.kind {
-                Kind::ZeroBytes | Kind::ZeroWords => {
-                    self.memory.fill(dst, 0, bytes).ok()?;
-                }
-                Kind::FillWords => {
-                    let word = a1.to_le_bytes();
-                    let data: Vec<u8> = word.iter().copied().cycle().take(bytes as usize).collect();
-                    self.memory.write(dst, &data).ok()?;
-                }
-                Kind::CopyBytes | Kind::CopyWords => {
-                    let src_end = u64::from(a1) + u64::from(bytes);
-                    // Overlapping ranges make the loop smear: the interpreter does that.
-                    if u64::from(a1) < end && u64::from(dst) < src_end {
-                        return None;
-                    }
-                    let data = self.memory.read(a1, bytes as usize).ok()?.to_vec();
-                    self.memory.write(dst, &data).ok()?;
-                    last = data.chunks_exact(unit as usize).next_back().map(|c| {
-                        let mut w = [0u8; 4];
-                        w[..c.len()].copy_from_slice(c);
-                        u32::from_le_bytes(w)
-                    });
-                }
-            }
-            // The registers the loop leaves, and the flags of its last `subs #1` (a zero result, no borrow).
-            cpu.r[0] = dst.wrapping_add(bytes);
-            match routine.kind {
-                Kind::ZeroBytes | Kind::ZeroWords => {
-                    cpu.r[1] = 0;
-                    cpu.r[2] = 0;
-                }
-                Kind::CopyBytes | Kind::CopyWords => {
-                    cpu.r[1] = a1.wrapping_add(bytes);
-                    cpu.r[2] = 0;
-                    cpu.r[3] = last.unwrap_or(cpu.r[3]);
-                }
-                Kind::FillWords => cpu.r[2] = 0,
-            }
-            (cpu.n, cpu.z, cpu.c, cpu.v) = (false, true, true, false);
-        } else if matches!(routine.kind, Kind::ZeroBytes | Kind::ZeroWords) {
-            // `movs r2, #0` ran before the `cbz` that leaves.
-            cpu.r[2] = 0;
-            (cpu.n, cpu.z) = (false, true);
+        // `subs #1` then reads a positive value at every step.
+        if count >= 0x8000_0000 {
+            return None;
         }
-        // `bx lr`.
-        cpu.thumb = true;
-        cpu.r[15] = cpu.r[14] & !1;
-        // The fixed part: `movs`, `cbz` and `bx` for the zeroing routines, `cbz` and `bx` for the others.
-        let fixed = if matches!(routine.kind, Kind::ZeroBytes | Kind::ZeroWords) {
-            3
+        // Resumed inside the loop (after a slice ended there): no prefix to run, and it must look as the prefix left it.
+        let at_head = cpu.r[15] != routine.entry;
+        if at_head && (count == 0 || (zeroing && cpu.r[2] != 0)) {
+            return None;
+        }
+        if count == 0 {
+            if zeroing {
+                // `movs r2, #0` ran before the `cbz` that leaves.
+                cpu.r[2] = 0;
+                (cpu.n, cpu.z) = (false, true);
+            }
+            cpu.r[15] = cpu.r[14] & !1;
+            return Some(fixed);
+        }
+        // Elements that fit: the prefix and the loop, but not the `bx lr` unless the whole loop fits.
+        let prefix = if at_head { 0 } else { fixed - 1 };
+        let fit = budget.checked_sub(prefix)? / routine.per_element;
+        let done = u64::from(count).min(fit);
+        if done == 0 {
+            return None;
+        }
+        let whole = done == u64::from(count);
+        let done32 = done as u32;
+        let bytes = done32 * unit;
+        let end = u64::from(dst) + u64::from(bytes);
+        // An unmapped destination is the interpreter's to fault on, before anything is allocated.
+        self.memory.read(dst, bytes as usize).ok()?;
+        // A store into the routine's own code changes what the loop does while it runs.
+        let code_end = u64::from(routine.entry) + 2 * routine.code.len() as u64;
+        if u64::from(dst) < code_end && u64::from(routine.entry) < end {
+            return None;
+        }
+        let mut last = None;
+        match routine.kind {
+            Kind::ZeroBytes | Kind::ZeroWords => self.memory.fill(dst, 0, bytes).ok()?,
+            Kind::FillWords => {
+                let word = a1.to_le_bytes();
+                let data: Vec<u8> = word.iter().copied().cycle().take(bytes as usize).collect();
+                self.memory.write(dst, &data).ok()?;
+            }
+            Kind::CopyBytes | Kind::CopyWords => {
+                let src_end = u64::from(a1) + u64::from(bytes);
+                // Overlapping ranges make the loop smear: the interpreter does that.
+                if u64::from(a1) < end && u64::from(dst) < src_end {
+                    return None;
+                }
+                let data = self.memory.read(a1, bytes as usize).ok()?.to_vec();
+                self.memory.write(dst, &data).ok()?;
+                last = data.chunks_exact(unit as usize).next_back().map(|c| {
+                    let mut w = [0u8; 4];
+                    w[..c.len()].copy_from_slice(c);
+                    u32::from_le_bytes(w)
+                });
+            }
+        }
+        // The registers after `done` iterations, and the flags of the last `subs #1`.
+        let left = count - done32;
+        cpu.r[0] = dst.wrapping_add(bytes);
+        match routine.kind {
+            Kind::ZeroBytes | Kind::ZeroWords => {
+                cpu.r[1] = left;
+                cpu.r[2] = 0;
+            }
+            Kind::CopyBytes | Kind::CopyWords => {
+                cpu.r[1] = a1.wrapping_add(bytes);
+                cpu.r[2] = left;
+                cpu.r[3] = last.unwrap_or(cpu.r[3]);
+            }
+            Kind::FillWords => cpu.r[2] = left,
+        }
+        (cpu.n, cpu.z, cpu.c, cpu.v) = (false, left == 0, true, false);
+        if whole {
+            // `bx lr`.
+            cpu.r[15] = cpu.r[14] & !1;
+            Some(prefix + done * routine.per_element + 1)
         } else {
-            2
-        };
-        Some(u64::from(count) * routine.per_element + fixed)
+            // Inside the loop, at its first instruction.
+            cpu.r[15] = routine.entry + routine.loop_head;
+            Some(prefix + done * routine.per_element)
+        }
     }
 }
 
@@ -201,7 +239,7 @@ mod tests {
         s.memory.write(DATA, &pattern).unwrap();
         if hooked {
             s.install_accelerators();
-            assert_eq!(s.hooks.len(), ROUTINES.len());
+            assert_eq!(s.hooks.len(), 2 * ROUTINES.len());
         }
         s
     }
@@ -253,6 +291,46 @@ mod tests {
     }
 
     #[test]
+    fn a_routine_run_in_slices_ends_as_the_interpreted_loop_does() {
+        let (dst, src) = (DATA + 0x100, DATA + 0x2000);
+        for r in ROUTINES {
+            let args = match r.kind {
+                Kind::ZeroBytes | Kind::ZeroWords => [dst, 300, 0],
+                Kind::FillWords => [dst, 0x1234_5678, 300],
+                Kind::CopyBytes | Kind::CopyWords => [dst, src, 300],
+            };
+            let mut s = system(true);
+            let mut cpu = Cpu::new(r.entry);
+            cpu.thumb = true;
+            cpu.r[0..3].copy_from_slice(&args);
+            cpu.r[3] = 0xdead_beef;
+            cpu.r[14] = RETURN_SENTINEL | 1;
+            // Each slice runs 100 instructions natively, then the interpreter runs the next 5 where the hook leaves.
+            let mut guard = 0;
+            while cpu.r[15] != RETURN_SENTINEL {
+                if let Some(&which) = s.hooks.get(&cpu.r[15]) {
+                    s.run_hook(&mut cpu, which, 100).unwrap();
+                }
+                for _ in 0..5 {
+                    if cpu.r[15] == RETURN_SENTINEL || s.hooks.contains_key(&cpu.r[15]) {
+                        break;
+                    }
+                    cpu.step(&mut s.memory).unwrap();
+                }
+                guard += 1;
+                assert!(guard < 10_000);
+            }
+            let sliced = (
+                cpu.r[0..4].to_vec(),
+                [cpu.n, cpu.z, cpu.c, cpu.v],
+                s.memory.read(DATA, 0x4000).unwrap().to_vec(),
+            );
+            let (regs, flags, _, memory) = run(false, r.entry, args);
+            assert_eq!(sliced, (regs, flags, memory), "{:?}", r.kind);
+        }
+    }
+
+    #[test]
     fn overlapping_copies_are_left_to_the_interpreter() {
         for r in ROUTINES
             .iter()
@@ -267,6 +345,32 @@ mod tests {
                 r.kind
             );
         }
+    }
+
+    #[test]
+    fn a_store_into_the_routine_itself_and_an_arm_state_call_are_interpreted() {
+        let mut s = system(true);
+        let mut cpu = Cpu::new(0x8124_a028);
+        cpu.thumb = true;
+        cpu.r[0] = 0x8124_a034;
+        cpu.r[1] = 1;
+        cpu.r[14] = RETURN_SENTINEL | 1;
+        assert!(s.run_hook(&mut cpu, 0, u64::MAX).is_none());
+        cpu.r[0] = DATA;
+        cpu.thumb = false;
+        assert!(s.run_hook(&mut cpu, 0, u64::MAX).is_none());
+    }
+
+    #[test]
+    fn a_loop_longer_than_the_time_slice_left_stops_inside_the_loop() {
+        let mut s = system(true);
+        let mut cpu = Cpu::new(0x8124_a028);
+        cpu.thumb = true;
+        cpu.r[0] = DATA;
+        cpu.r[1] = 100;
+        cpu.r[14] = RETURN_SENTINEL | 1;
+        assert!(s.run_hook(&mut cpu, 0, 2).is_none());
+        assert!(s.run_hook(&mut cpu, 0, 400).is_some());
     }
 
     #[test]
@@ -295,7 +399,7 @@ mod tests {
         cpu.r[0] = 0x1000_0000;
         cpu.r[2] = 0x3fff_ffff;
         cpu.r[14] = RETURN_SENTINEL | 1;
-        assert!(s.run_hook(&mut cpu, 2).is_none());
+        assert!(s.run_hook(&mut cpu, 2, u64::MAX).is_none());
     }
 
     #[test]
