@@ -629,9 +629,7 @@ fn enlarged(picture: &Picture, scale: usize) -> Vec<u8> {
         let row: Vec<u8> = (0..picture.width)
             .flat_map(|x| {
                 let at = (y * picture.width + x) * 4;
-                std::iter::repeat(picture.rgba[at..at + 4].to_vec())
-                    .take(scale)
-                    .flatten()
+                std::iter::repeat_n(picture.rgba[at..at + 4].to_vec(), scale).flatten()
             })
             .collect();
         for _ in 0..scale {
