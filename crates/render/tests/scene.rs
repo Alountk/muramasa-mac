@@ -631,6 +631,68 @@ fn a_program_that_takes_clip_space_positions_ignores_the_pixel_projection() {
     assert_eq!(p.pixel(940, 520), [255, 0, 0, 255]);
 }
 
+/// A draw of position-only vertices (the game's stencil passes: no colour, no coordinates).
+fn positions_only(points: &[[f32; 2]], indices: &[u32], uniforms: Vec<u8>) -> DrawCall {
+    let data: Vec<u8> = points
+        .iter()
+        .flat_map(|p| p.iter().flat_map(|f| f.to_le_bytes()))
+        .collect();
+    let mut d = draw(FAN, indices, data, uniforms, None);
+    d.vertex_layout = VertexLayout {
+        attributes: vec![VertexAttribute {
+            stream_index: 0,
+            offset: 0,
+            format: 9,
+            component_count: 2,
+            reg_index: 0,
+        }],
+        streams: vec![VertexStream {
+            stride: 8,
+            index_source: 0,
+        }],
+    };
+    d
+}
+
+#[test]
+fn a_position_only_triangle_covering_clip_space_fills_the_screen() {
+    // Measured against the reference runtime (vertex program 8142580c, the stencil passes): -1..1 quads and the
+    // triangle (-1,-1) (3,-1) (-1,3), with the pixel projection unused.
+    let tri = positions_only(
+        &[[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]],
+        &[0, 1, 2],
+        pixel_projection(1.0),
+    );
+    let quad = positions_only(
+        &[[-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [1.0, 1.0]],
+        &[0, 1, 2, 3],
+        pixel_projection(1.0),
+    );
+    for d in [tri, quad] {
+        let p = render_scene(&[d], &memory());
+        assert_eq!(p.pixel(480, 272), [255, 255, 255, 255]);
+        assert_eq!(p.pixel(20, 20), [255, 255, 255, 255]);
+        assert_eq!(p.pixel(940, 520), [255, 255, 255, 255]);
+    }
+}
+
+#[test]
+fn a_position_only_square_in_pixels_still_goes_through_the_pixel_projection() {
+    let d = positions_only(
+        &[
+            [-100.0, 100.0],
+            [-100.0, -100.0],
+            [100.0, -100.0],
+            [100.0, 100.0],
+        ],
+        &[0, 1, 2, 3],
+        pixel_projection(1.0),
+    );
+    let p = render_scene(&[d], &memory());
+    assert_eq!(p.pixel(480, 272), [255, 255, 255, 255]);
+    assert_eq!(p.pixel(20, 20), [0, 0, 0, 255]);
+}
+
 #[test]
 fn positions_in_pixels_still_go_through_the_pixel_projection() {
     // The same projection with positions in pixels (+-100): a 200 x 200 square at the centre, as before.
@@ -650,10 +712,34 @@ fn positions_in_pixels_still_go_through_the_pixel_projection() {
 
 mod offscreen {
     use super::*;
-    use kernel::TargetScene;
+    use kernel::SceneTarget;
+    use render::BufferImage;
     use std::collections::HashMap;
 
     const BUFFER: u32 = 0xa000_0000;
+
+    /// What the scenes drawn into a colour buffer drew, and the buffer's shape.
+    struct TargetScene {
+        format: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+        draws: Vec<DrawCall>,
+    }
+
+    /// The buffer after those draws were drawn onto an empty one.
+    fn image(t: TargetScene) -> BufferImage {
+        let shape = SceneTarget {
+            data: BUFFER,
+            format: t.format,
+            width: t.width,
+            height: t.height,
+            stride: t.stride,
+        };
+        let mut buffer = BufferImage::new(&shape);
+        buffer.draw(&prepare_scene(&t.draws, &memory()));
+        buffer
+    }
 
     /// The descriptor of a 1024 x 1024 linear four-byte texture at `BUFFER`, as the game binds a colour buffer.
     fn buffer_texture() -> [u32; 4] {
@@ -679,8 +765,6 @@ mod offscreen {
 
     fn green_screen() -> TargetScene {
         TargetScene {
-            data: BUFFER,
-            seq: 1,
             format: 0,
             width: 960,
             height: 544,
@@ -697,24 +781,16 @@ mod offscreen {
 
     #[test]
     fn a_texture_that_is_a_colour_buffer_shows_the_scene_that_drew_into_it() {
-        let targets = HashMap::from([(BUFFER, green_screen())]);
+        let targets = HashMap::from([(BUFFER, image(green_screen()))]);
         let d = sampling_centre(buffer_texture());
-        let scene = prepare_scene_with(
-            &[d],
-            &memory(),
-            u64::MAX,
-            &|at, before| targets.get(&at).filter(|t| t.seq < before),
-            &|s, _, _| rasterise_scene(s),
-        );
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at));
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
     }
 
     #[test]
     fn without_a_scene_for_the_buffer_the_texture_is_read_from_memory_as_before() {
         let d = sampling_centre(buffer_texture());
-        let scene = prepare_scene_with(&[d], &memory(), u64::MAX, &|_, _| None, &|s, _, _| {
-            rasterise_scene(s)
-        });
+        let scene = prepare_scene_with(&[d], &memory(), &|_| None);
         // The buffer's memory is not mapped: the draw does not sample and keeps its white vertex colour.
         assert_eq!(
             rasterise_scene(&scene).pixel(480, 272),
@@ -725,23 +801,15 @@ mod offscreen {
     #[test]
     fn a_scene_that_samples_its_own_buffer_does_not_recurse_forever() {
         let own = TargetScene {
-            data: BUFFER,
-            seq: 1,
             format: 0,
             width: 960,
             height: 544,
             stride: 1024,
             draws: vec![sampling_centre(buffer_texture())],
         };
-        let targets = HashMap::from([(BUFFER, own)]);
+        let targets = HashMap::from([(BUFFER, image(own))]);
         let d = sampling_centre(buffer_texture());
-        let scene = prepare_scene_with(
-            &[d],
-            &memory(),
-            u64::MAX,
-            &|at, before| targets.get(&at).filter(|t| t.seq < before),
-            &|s, _, _| rasterise_scene(s),
-        );
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at));
         assert_eq!(scene.draws.len(), 1);
     }
 
@@ -786,23 +854,15 @@ mod offscreen {
         );
         filler.state.viewport = Some([512.0, 512.0, 512.0, -512.0, 0.0, 1.0]);
         let big = TargetScene {
-            data: BUFFER,
-            seq: 1,
             format: 0,
             width: 1024,
             height: 1024,
             stride: 1024,
             draws: vec![filler],
         };
-        let targets = HashMap::from([(BUFFER, big)]);
+        let targets = HashMap::from([(BUFFER, image(big))]);
         let d = sampling(buffer_texture(), 1000.0, 900.0);
-        let scene = prepare_scene_with(
-            &[d],
-            &memory(),
-            u64::MAX,
-            &|at, before| targets.get(&at).filter(|t| t.seq < before),
-            &|s, w, h| rasterise_offscreen_sized(s, w, h),
-        );
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at));
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
     }
 
@@ -811,8 +871,6 @@ mod offscreen {
         // The target is 960 wide with a stride of 960 pixels, bound as a 1024-wide linear texture: texel (50, 1) is
         // the 1074th pixel in memory, which is pixel (114, 1) of the target.
         let target = TargetScene {
-            data: BUFFER,
-            seq: 1,
             format: 0,
             width: 960,
             height: 544,
@@ -823,15 +881,9 @@ mod offscreen {
                 columns(600.0, 960.0, [0, 0, 255, 255]),
             ],
         };
-        let targets = HashMap::from([(BUFFER, target)]);
+        let targets = HashMap::from([(BUFFER, image(target))]);
         let d = sampling(buffer_texture(), 50.0, 1.0);
-        let scene = prepare_scene_with(
-            &[d],
-            &memory(),
-            u64::MAX,
-            &|at, before| targets.get(&at).filter(|t| t.seq < before),
-            &|s, w, h| rasterise_offscreen_sized(s, w, h),
-        );
+        let scene = prepare_scene_with(&[d], &memory(), &|at| targets.get(&at));
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [255, 0, 0, 255]);
     }
 
@@ -852,8 +904,6 @@ mod offscreen {
         };
         // Row 0 only is checked below: red in column 2, green elsewhere.
         TargetScene {
-            data: BUFFER,
-            seq: 1,
             format: 0,
             width: 4,
             height: 4,
@@ -886,14 +936,10 @@ mod offscreen {
     fn a_swizzled_descriptor_reads_the_buffer_in_z_order() {
         // Texel (1, 0) of a swizzled 4 x 4 texture is the third pixel of the memory: pixel (2, 0) of the buffer.
         let words = [0, (0x0c << 24) | (2 << 16) | 2, BUFFER, 0];
-        let targets = HashMap::from([(BUFFER, tiny_target())]);
-        let scene = prepare_scene_with(
-            &[sampling_tiny(words, 1.0, 0.0)],
-            &memory(),
-            u64::MAX,
-            &|at, before| targets.get(&at).filter(|t| t.seq < before),
-            &|s, w, h| rasterise_offscreen_sized(s, w, h),
-        );
+        let targets = HashMap::from([(BUFFER, image(tiny_target()))]);
+        let scene = prepare_scene_with(&[sampling_tiny(words, 1.0, 0.0)], &memory(), &|at| {
+            targets.get(&at)
+        });
         assert_eq!(rasterise_scene(&scene).pixel(480, 272), [255, 0, 0, 255]);
     }
 
@@ -902,8 +948,6 @@ mod offscreen {
         // Mode 4 (1BGR) makes alpha a constant one: an empty, transparent buffer reads as opaque black and replaces
         // what is under it.
         let empty = TargetScene {
-            data: BUFFER,
-            seq: 1,
             format: 0,
             width: 4,
             height: 4,
@@ -918,7 +962,7 @@ mod offscreen {
                 mode << 28,
             ]
         };
-        let targets = HashMap::from([(BUFFER, empty)]);
+        let targets = HashMap::from([(BUFFER, image(empty))]);
         let over_red = |words: [u32; 4]| {
             let red = draw(
                 FAN,
@@ -927,13 +971,10 @@ mod offscreen {
                 uniforms([0.0, 0.0], [1.0; 4]),
                 None,
             );
-            let scene = prepare_scene_with(
-                &[red, sampling_tiny(words, 0.0, 0.0)],
-                &memory(),
-                u64::MAX,
-                &|at, before| targets.get(&at).filter(|t| t.seq < before),
-                &|s, w, h| rasterise_offscreen_sized(s, w, h),
-            );
+            let scene =
+                prepare_scene_with(&[red, sampling_tiny(words, 0.0, 0.0)], &memory(), &|at| {
+                    targets.get(&at)
+                });
             rasterise_scene(&scene).pixel(480, 272)
         };
         assert_eq!(over_red(linear(4)), [0, 0, 0, 255], "1BGR: alpha is one");
@@ -945,29 +986,45 @@ mod offscreen {
     }
 
     #[test]
-    fn a_scene_sampling_the_buffer_it_draws_into_sees_what_an_earlier_scene_left() {
-        // Two scenes drew into one buffer: the first filled it green, the second only copied the buffer onto itself.
-        // The screen samples the buffer after both and must see green, not the empty memory.
-        let fill = |seq| TargetScene {
-            seq,
-            ..green_screen()
+    fn a_buffer_keeps_what_earlier_scenes_drew_onto_it() {
+        // The game's scenes add to the buffer: the second draws the right half and the left half is still there.
+        let shape = SceneTarget {
+            data: BUFFER,
+            format: 0,
+            width: 960,
+            height: 544,
+            stride: 1024,
         };
-        let copy = TargetScene {
-            seq: 2,
-            draws: vec![sampling_centre(buffer_texture())],
-            ..green_screen()
-        };
-        let scenes = [fill(1), copy];
-        let lookup =
-            |at: u32, before: u64| scenes.iter().rev().find(|t| t.data == at && t.seq < before);
-        let scene = prepare_scene_with(
-            &[sampling_centre(buffer_texture())],
+        let mut buffer = BufferImage::new(&shape);
+        buffer.draw(&prepare_scene(
+            &[columns(0.0, 480.0, [0, 255, 0, 255])],
             &memory(),
-            3,
-            &lookup,
-            &|s, _, _| rasterise_scene(s),
-        );
-        assert_eq!(rasterise_scene(&scene).pixel(480, 272), [0, 255, 0, 255]);
+        ));
+        buffer.draw(&prepare_scene(
+            &[columns(480.0, 960.0, [255, 0, 0, 255])],
+            &memory(),
+        ));
+        assert_eq!(buffer.picture.pixel(100, 100), [0, 255, 0, 255]);
+        assert_eq!(buffer.picture.pixel(800, 100), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn showing_a_buffer_draws_its_picture_over_the_black_screen() {
+        let shape = SceneTarget {
+            data: BUFFER,
+            format: 0,
+            width: 960,
+            height: 544,
+            stride: 1024,
+        };
+        let mut buffer = BufferImage::new(&shape);
+        buffer.draw(&prepare_scene(
+            &[columns(0.0, 480.0, [0, 255, 0, 255])],
+            &memory(),
+        ));
+        let shown = rasterise_scene(&render::display_of(&buffer));
+        assert_eq!(shown.pixel(100, 100), [0, 255, 0, 255]);
+        assert_eq!(shown.pixel(800, 100), [0, 0, 0, 255], "never drawn: black");
     }
 
     fn red_screen(format: u32) -> TargetScene {
@@ -985,14 +1042,9 @@ mod offscreen {
     }
 
     fn centre_of(target: TargetScene, words: [u32; 4]) -> [u8; 4] {
-        let targets = HashMap::from([(BUFFER, target)]);
-        let scene = prepare_scene_with(
-            &[sampling_centre(words)],
-            &memory(),
-            u64::MAX,
-            &|at, before| targets.get(&at).filter(|t| t.seq < before),
-            &|s, w, h| rasterise_offscreen_sized(s, w, h),
-        );
+        let targets = HashMap::from([(BUFFER, image(target))]);
+        let scene =
+            prepare_scene_with(&[sampling_centre(words)], &memory(), &|at| targets.get(&at));
         rasterise_scene(&scene).pixel(480, 272)
     }
 
@@ -1029,5 +1081,198 @@ mod offscreen {
                 "format {format:#x} falls back to the memory"
             );
         }
+    }
+}
+
+/// A program whose coordinates come after copies of the position (the game's 9-attribute layout: position, colour,
+/// position, colour, coordinates, ...): the coordinates are the attribute that is not a copy.
+#[test]
+fn coordinates_are_the_attribute_that_is_not_a_copy_of_the_position() {
+    let attribute = |stream, offset, format, count, reg| VertexAttribute {
+        stream_index: stream,
+        offset,
+        format,
+        component_count: count,
+        reg_index: reg,
+    };
+    let mut m = memory();
+    let words = solid_texture(&mut m, 0xf800);
+    let q = vertices(&[
+        ([-0.5, 0.5], WHITE, [0.25, 0.75]),
+        ([-0.5, -0.5], WHITE, [0.25, 0.75]),
+        ([0.5, -0.5], WHITE, [0.25, 0.75]),
+    ]);
+    let mut d = draw(
+        FAN,
+        &[0, 1, 2],
+        q.clone(),
+        uniforms([1.0, 1.0], [1.0; 4]),
+        Some(words),
+    );
+    d.stream_data = vec![q.clone(), q];
+    d.vertex_layout = VertexLayout {
+        attributes: vec![
+            attribute(0, 0, 9, 2, 0),
+            attribute(0, 8, 4, 4, 4),
+            attribute(1, 0, 9, 2, 8),
+            attribute(1, 8, 4, 4, 12),
+            attribute(1, 12, 9, 2, 16),
+        ],
+        streams: vec![
+            VertexStream {
+                stride: 20,
+                index_source: 0,
+            },
+            VertexStream {
+                stride: 20,
+                index_source: 0,
+            },
+        ],
+    };
+    let scene = prepare_scene(&[d], &m);
+    let v = scene.draws[0].vertices[0].as_ref().expect("vertex 0");
+    assert_eq!(v.uv, [0.25, 0.75]);
+}
+
+mod stencil {
+    use super::*;
+    use kernel::Stencil;
+
+    // `SceGxmStencilFunc` as the game passes it: the function number in bits 25 and up (measured: the reference
+    // runtime reads 0x04000000 as EQUAL).
+    const NEVER: u32 = 0;
+    const EQUAL: u32 = 2 << 25;
+    const NOT_EQUAL: u32 = 5 << 25;
+    const ALWAYS: u32 = 7 << 25;
+    const KEEP: u32 = 0;
+    const REPLACE: u32 = 2;
+    const INCR: u32 = 3;
+
+    /// A draw of columns `x0..x1` of the 960-wide screen in `colour`, under `stencil`.
+    fn columns(x0: f32, x1: f32, colour: [u8; 4], stencil: Option<Stencil>) -> DrawCall {
+        let (a, b) = (x0 / 480.0 - 1.0, x1 / 480.0 - 1.0);
+        let q = vertices(&[
+            ([a, 1.0], colour, [0.0, 0.0]),
+            ([a, -1.0], colour, [0.0, 0.0]),
+            ([b, -1.0], colour, [0.0, 0.0]),
+            ([b, 1.0], colour, [0.0, 0.0]),
+        ]);
+        let mut d = draw(FAN, &[0, 1, 2, 3], q, uniforms([0.0, 0.0], [1.0; 4]), None);
+        if let Some(s) = stencil {
+            d.state.front_stencil = s;
+            d.state.front_stencil_set = true;
+        }
+        d
+    }
+
+    fn test(func: u32, fail: u32, pass: u32, reference: u32) -> Stencil {
+        Stencil {
+            func,
+            stencil_fail: fail,
+            depth_fail: KEEP,
+            depth_pass: pass,
+            compare_mask: 0xff,
+            write_mask: 0xff,
+            reference,
+        }
+    }
+
+    fn render(draws: &[DrawCall]) -> Picture {
+        render_scene(draws, &memory())
+    }
+
+    #[test]
+    fn a_mask_written_by_failing_draws_limits_the_draws_that_test_against_it() {
+        // `NEVER` with REPLACE on failure paints no colour and writes the reference: a mask over the left half.
+        let mask = columns(
+            0.0,
+            480.0,
+            [255, 0, 0, 255],
+            Some(test(NEVER, REPLACE, KEEP, 1)),
+        );
+        let fill = columns(
+            0.0,
+            960.0,
+            [0, 255, 0, 255],
+            Some(test(EQUAL, KEEP, KEEP, 1)),
+        );
+        let p = render(&[mask, fill]);
+        assert_eq!(p.pixel(100, 100), [0, 255, 0, 255], "inside the mask");
+        assert_eq!(p.pixel(800, 100), [0, 0, 0, 255], "outside the mask");
+    }
+
+    #[test]
+    fn not_equal_draws_outside_the_mask_and_the_failing_draw_itself_shows_nothing() {
+        let mask = columns(
+            0.0,
+            480.0,
+            [255, 0, 0, 255],
+            Some(test(NEVER, REPLACE, KEEP, 1)),
+        );
+        let fill = columns(
+            0.0,
+            960.0,
+            [0, 255, 0, 255],
+            Some(test(NOT_EQUAL, KEEP, KEEP, 1)),
+        );
+        let p = render(&[mask, fill]);
+        assert_eq!(
+            p.pixel(100, 100),
+            [0, 0, 0, 255],
+            "the mask draw shows no colour"
+        );
+        assert_eq!(p.pixel(800, 100), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn the_pass_operation_changes_the_value_the_next_draw_sees() {
+        // A passing draw increments the value (0 -> 1) on the left half; the next draw passes where it is 1.
+        let first = columns(
+            0.0,
+            480.0,
+            [255, 0, 0, 255],
+            Some(test(ALWAYS, KEEP, INCR, 0)),
+        );
+        let second = columns(
+            0.0,
+            960.0,
+            [0, 0, 255, 255],
+            Some(test(EQUAL, KEEP, KEEP, 1)),
+        );
+        let p = render(&[first, second]);
+        assert_eq!(p.pixel(100, 100), [0, 0, 255, 255]);
+        assert_eq!(p.pixel(800, 100), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn the_masks_apply_to_the_comparison_and_the_write() {
+        // The value 1 is written under write mask 0x01; a later EQUAL against reference 3 with compare mask 0x01
+        // compares 1 with 1 and passes.
+        let mut writer = test(NEVER, REPLACE, KEEP, 3);
+        writer.write_mask = 0x01;
+        let mut reader = test(EQUAL, KEEP, KEEP, 3);
+        reader.compare_mask = 0x01;
+        let a = columns(0.0, 480.0, [255, 0, 0, 255], Some(writer));
+        let b = columns(0.0, 960.0, [0, 255, 0, 255], Some(reader));
+        let p = render(&[a, b]);
+        assert_eq!(p.pixel(100, 100), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn draws_that_never_set_the_stencil_are_not_tested() {
+        // The default stencil function is zero (`NEVER`); a draw that never set one must still draw.
+        let p = render(&[columns(0.0, 960.0, [0, 255, 0, 255], None)]);
+        assert_eq!(p.pixel(100, 100), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn the_stencil_starts_at_zero_in_every_scene() {
+        let fill = columns(
+            0.0,
+            960.0,
+            [0, 255, 0, 255],
+            Some(test(EQUAL, KEEP, KEEP, 0)),
+        );
+        assert_eq!(render(&[fill]).pixel(10, 10), [0, 255, 0, 255]);
     }
 }
