@@ -13,7 +13,7 @@ Objective: menus, title and logos compose their picture from offscreen scenes; d
 - T1 (S3): kernel records, per ended scene, its colour surface with its draws, latest per data address. `sceGxmColorSurfaceInit` writes the format at word 1 and width, height, stride and data at words 3..6 (the format is not kept yet). Route: inline. Done in PR #84 (`Draws::target_scene`), test `a_scene_is_kept_under_the_colour_buffer_it_drew_into_when_asked`.
 - T2 (S3): render prepares the scenes that feed a texture first and uses their picture as the texture (recursion with a depth limit, never the scene itself). Route: inline. Done in PR #84 (`prepare_scene_with`); the player paints them with the CPU for now (3.4-4.1 ms to prepare a scene in the scripted session).
 - T3 (S4): clears of the target. Measured with the reference replay of frame_1435 (draws 325-327 of the last scene): 325 writes red only, 327 (a triangle) leaves the target black, so they are clears; for a display scene that starts black and for an offscreen target that starts transparent they change nothing yet. Not needed for now.
-- T4 (S5): add-on content calls and the selector.
+- T4 (S5): add-on content and the selector. Done: the game opens `addcont0:OBOROMURAMASAPK<N>/NinPriPack<N>.cpk` itself (no `sceAppUtil` call needed); mounting the decrypted add-ons (`MURAMASA_ADDCONT`) makes the selector appear after the logos, as in the reference.
 - T5: compare each reference capture with our scene (title "Please press X", title menu Begin/Back, Vanillaware emblem, Select Play Style, character page).
 
 ## Log
