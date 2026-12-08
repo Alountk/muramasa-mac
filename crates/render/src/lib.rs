@@ -204,6 +204,17 @@ fn read_morphed(
     index: u32,
     uniforms: &[f32],
 ) -> Option<([f32; 2], [f32; 4], [f32; 2])> {
+    // The roles are bound by list position, so the layout must be the measured one: registers 0, 4, 8, ... in
+    // order (any other layout is read by register as every other program is).
+    let regs_in_order = draw
+        .vertex_layout
+        .attributes
+        .iter()
+        .enumerate()
+        .all(|(i, a)| a.reg_index as usize == 4 * i);
+    if !regs_in_order {
+        return None;
+    }
     // (position attribute, colour attribute) of each set, and the texture coordinates' attribute.
     let (sets, uv, weights): (&[(usize, usize)], usize, Vec<f32>) = match draw.vertex_program_header
     {

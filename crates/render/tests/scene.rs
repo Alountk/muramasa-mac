@@ -1677,6 +1677,10 @@ mod filtering {
 /// A full-screen quad whose vertices carry two sets (position, colour) and one texture coordinate, drawn with the
 /// two-set vertex program `81428b94` at `rate`: the first set is `first`, the second `second`.
 fn morphed_pixel(first: [u8; 4], second: [u8; 4], rate: f32) -> [u8; 4] {
+    morphed_pixel_with_regs(first, second, rate, [0, 4, 8, 12, 16])
+}
+
+fn morphed_pixel_with_regs(first: [u8; 4], second: [u8; 4], rate: f32, regs: [u16; 5]) -> [u8; 4] {
     let attribute = |offset, format, count, reg| VertexAttribute {
         stream_index: 0,
         offset,
@@ -1701,11 +1705,11 @@ fn morphed_pixel(first: [u8; 4], second: [u8; 4], rate: f32) -> [u8; 4] {
     d.vertex_program_header = 0x8142_8b94;
     d.vertex_layout = VertexLayout {
         attributes: vec![
-            attribute(0, 9, 2, 0),
-            attribute(8, 4, 4, 4),
-            attribute(12, 9, 2, 8),
-            attribute(20, 9, 2, 12),
-            attribute(28, 4, 4, 16),
+            attribute(0, 9, 2, regs[0]),
+            attribute(8, 4, 4, regs[1]),
+            attribute(12, 9, 2, regs[2]),
+            attribute(20, 9, 2, regs[3]),
+            attribute(28, 4, 4, regs[4]),
         ],
         streams: vec![VertexStream {
             stride: 32,
@@ -1725,4 +1729,15 @@ fn the_two_set_vertex_program_blends_its_colours_by_the_rate() {
     assert_eq!(morphed_pixel(red, green, 0.0), [255, 0, 0, 255]);
     assert_eq!(morphed_pixel(red, green, 1.0), [0, 255, 0, 255]);
     assert_eq!(morphed_pixel(red, green, 0.5), [128, 128, 0, 255]);
+}
+
+#[test]
+fn a_morph_program_with_another_register_order_is_read_by_register() {
+    // The measured layout lists registers 0, 4, 8, 12, 16; any other is not blended, it is read as every program is
+    // (the first position and colour set), so the second set's colour never shows.
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    assert_eq!(
+        morphed_pixel_with_regs(red, green, 1.0, [0, 4, 8, 16, 12]),
+        [255, 0, 0, 255]
+    );
 }
