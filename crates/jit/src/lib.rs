@@ -614,7 +614,7 @@ mod tests {
             10 => 0x4400 | r & 0x02ff,                         // high registers (some are the pc)
             11 => 0x6000 | r & 0x1fff,                         // ldr/str, imm5
             12 => 0xb000 | r & 0x0fff, // misc: sp adjust, cbz, push/pop, it ...
-            13 => return vec![0xf240 | r & 0xf, 0x0000 | (r & 0x0fff)], // movw
+            13 => return vec![0xf240 | r & 0xf, r & 0x0fff], // movw
             14 => 0xd000 | (r & 0x00ff) | (rng.below(14) as u16) << 8, // b<cond>
             15 => 0xb100 | r & 0x0eff | (rng.below(2) as u16) << 11, // cbz/cbnz
             _ => 0xe000 | r & 0x07ff,  // b
