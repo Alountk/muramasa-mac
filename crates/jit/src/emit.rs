@@ -14,11 +14,11 @@ pub const MI: u32 = 4;
 pub const VS: u32 = 6;
 
 pub fn ldr(rt: u32, rn: u32, offset: u32) -> u32 {
-    debug_assert!(offset % 4 == 0 && offset / 4 < 4096);
+    debug_assert!(offset.is_multiple_of(4) && offset / 4 < 4096);
     0xb940_0000 | (offset / 4) << 10 | rn << 5 | rt
 }
 pub fn str(rt: u32, rn: u32, offset: u32) -> u32 {
-    debug_assert!(offset % 4 == 0 && offset / 4 < 4096);
+    debug_assert!(offset.is_multiple_of(4) && offset / 4 < 4096);
     0xb900_0000 | (offset / 4) << 10 | rn << 5 | rt
 }
 pub fn ldrb(rt: u32, rn: u32, offset: u32) -> u32 {
