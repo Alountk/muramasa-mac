@@ -127,6 +127,10 @@ impl PadRecorder {
             }
         }
         self.held = live;
+        // After a failed write the transitions are kept in memory and published at the retry deadline.
+        if self.dirty && !due {
+            return;
+        }
         self.written_us = at_us;
         let mut all = self.done.clone();
         for bit in 0..32 {

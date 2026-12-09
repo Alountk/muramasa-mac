@@ -331,16 +331,17 @@ fn a_recording_leaves_a_sibling_file_alone_and_writes_again_after_a_failure() {
     r.system.kernel.pad_record = Some(PadRecorder::new(file.clone()));
     // The destination's directory does not exist yet: the write fails.
     r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
+    assert!(!file.exists());
+    // It can be written from now on, and a file that shares the old fixed staging name, beside the destination, is
+    // not touched.
+    std::fs::create_dir_all(&missing).unwrap();
+    std::fs::write(missing.join("pad.tmp"), "keep").unwrap();
+    // The release comes at once, but the retry waits for its interval: a failing destination does not cost a write
+    // at every change.
     live.store(0, Ordering::Relaxed);
     r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
     assert!(!file.exists());
-    // Once it can be written, the next read publishes what was sampled, though nothing changed since.
-    std::fs::create_dir_all(&missing).unwrap();
-    // A file that happens to share the old fixed staging name, beside the destination, is not touched.
-    std::fs::write(missing.join("pad.tmp"), "keep").unwrap();
-    // The retry waits for its interval, so a failing destination does not cost a write at every read.
-    r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
-    assert!(!file.exists());
+    // Once the interval is over the next read publishes everything sampled meanwhile.
     for _ in 0..40 {
         r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
     }
