@@ -41,6 +41,10 @@ pub fn movz_x(rd: u32, imm: u64, shift16: u32) -> u32 {
 pub fn movk_x(rd: u32, imm: u64, shift16: u32) -> u32 {
     0xf280_0000 | shift16 << 21 | ((imm as u32) & 0xffff) << 5 | rd
 }
+/// `mov wd, wm`.
+pub fn mov_w(rd: u32, rm: u32) -> u32 {
+    0x2a00_03e0 | rm << 16 | rd
+}
 /// `mov xd, xm`.
 pub fn mov_x(rd: u32, rm: u32) -> u32 {
     0xaa00_03e0 | rm << 16 | rd
@@ -52,6 +56,10 @@ pub fn adds_imm(rd: u32, rn: u32, imm: u32) -> u32 {
 pub fn adds_imm_nf(rd: u32, rn: u32, imm: u32) -> u32 {
     0x1100_0000 | imm << 10 | rn << 5 | rd
 }
+/// `sub wd, wn, #imm` (no flags).
+pub fn sub_imm(rd: u32, rn: u32, imm: u32) -> u32 {
+    0x5100_0000 | imm << 10 | rn << 5 | rd
+}
 pub fn subs_imm(rd: u32, rn: u32, imm: u32) -> u32 {
     0x7100_0000 | imm << 10 | rn << 5 | rd
 }
@@ -61,6 +69,17 @@ pub fn add_reg(rd: u32, rn: u32, rm: u32) -> u32 {
 /// `add wd, wn, wm, lsr #n`.
 pub fn add_reg_lsr(rd: u32, rn: u32, rm: u32, n: u32) -> u32 {
     0x0b40_0000 | rm << 16 | n << 10 | rn << 5 | rd
+}
+/// `add wd, wn, wm, lsl #n`.
+pub fn add_reg_lsl(rd: u32, rn: u32, rm: u32, n: u32) -> u32 {
+    0x0b00_0000 | rm << 16 | n << 10 | rn << 5 | rd
+}
+pub fn sub_reg(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x4b00_0000 | rm << 16 | rn << 5 | rd
+}
+/// `orn wd, wn, wm`.
+pub fn orn_reg(rd: u32, rn: u32, rm: u32) -> u32 {
+    0x2a20_0000 | rm << 16 | rn << 5 | rd
 }
 pub fn adds_reg(rd: u32, rn: u32, rm: u32) -> u32 {
     0x2b00_0000 | rm << 16 | rn << 5 | rd
@@ -136,6 +155,8 @@ pub enum Kind {
     B,
     Cond(u32),
     Cbz,
+    /// `tbz` of a bit below 32.
+    Tbz(u32),
     Cbnz,
 }
 
@@ -196,6 +217,7 @@ impl Asm {
             self.code[at] = match kind {
                 Kind::B => 0x1400_0000 | (delta as u32 & 0x03ff_ffff),
                 Kind::Cond(c) => 0x5400_0000 | (delta as u32 & 0x7_ffff) << 5 | c,
+                Kind::Tbz(bit) => 0x3600_0000 | bit << 19 | (delta as u32 & 0x3fff) << 5 | reg,
                 Kind::Cbz => 0x3400_0000 | (delta as u32 & 0x7_ffff) << 5 | reg,
                 Kind::Cbnz => 0x3500_0000 | (delta as u32 & 0x7_ffff) << 5 | reg,
             };
