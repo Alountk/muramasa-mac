@@ -98,31 +98,62 @@ pub const MAX_BLOCK: usize = 32;
 /// What a block's code is called with: the CPU and the guest memory.
 type BlockFn = extern "C" fn(*mut Cpu, *mut Memory) -> u32;
 
+/// The guest halfwords a block was made from, to notice code that changed. It is boxed so that the address the
+/// block's code was given stays valid while the block is built and run.
+struct CodeCopy {
+    len: usize,
+    half: [u16; 2 * MAX_BLOCK],
+}
+
 struct Block {
     /// `None`: not worth translating, the interpreter runs it.
     entry: Option<BlockFn>,
-    /// The guest halfwords the block was made from, to notice code that changed.
-    code: Vec<u16>,
+    code: Box<CodeCopy>,
+}
+
+/// What the translated code's calls into Rust need besides the CPU and the memory.
+struct Shared {
+    /// The first error an interpreted instruction raised; `run` hands it to the caller.
+    error: Option<cpu::Error>,
 }
 
 /// The dynamic recompiler: translates guest basic blocks to AArch64 and runs them.
 pub struct Jit {
     area: CodeArea,
     blocks: HashMap<u32, Block>,
+    shared: Box<Shared>,
+    /// The caller's account of which addresses blocks must avoid; a change flushes every block.
+    epoch: u64,
 }
 
 /// Runs one instruction the translation has no native form for, through the interpreter. 1: carry on with the
-/// next instruction of the block; 2: executed, but the block must end (a branch, an IT block begun); 0: not executed
-/// (the interpreter will meet the same error again and report it).
-extern "C" fn step_one(cpu: *mut Cpu, mem: *mut Memory, pc: u32, next: u32) -> u32 {
-    // SAFETY: the block was called with these two live, exclusive pointers.
-    let (cpu, mem) = unsafe { (&mut *cpu, &mut *mem) };
+/// next instruction of the block; 2: executed, but the block must end (a branch, an IT block begun, the block's own
+/// code written); 0: it failed, and the error waits in `Shared` for `Jit::run` to report.
+extern "C" fn step_one(
+    cpu: *mut Cpu,
+    mem: *mut Memory,
+    pc: u32,
+    next: u32,
+    shared: *mut Shared,
+    copy: *const CodeCopy,
+    start: u32,
+) -> u32 {
+    // SAFETY: the block was called with a live, exclusive CPU and memory, and its own `Shared` and `CodeCopy`
+    // (owned by the `Jit` and the block) outlive the call.
+    let (cpu, mem, shared, copy) = unsafe { (&mut *cpu, &mut *mem, &mut *shared, &*copy) };
     cpu.r[15] = pc;
     match cpu.step(mem) {
-        Ok(()) if cpu.r[15] == next && cpu.it == 0 && cpu.thumb => 1,
+        Ok(()) if cpu.r[15] == next && cpu.it == 0 && cpu.thumb => {
+            // An instruction that wrote the block's own code ends the block: the rest is stale.
+            if same_code(mem, start, &copy.half[..copy.len]) {
+                1
+            } else {
+                2
+            }
+        }
         Ok(()) => 2,
-        Err(_) => {
-            cpu.r[15] = pc;
+        Err(e) => {
+            shared.error = Some(e);
             0
         }
     }
@@ -151,6 +182,9 @@ struct Compiler<'a> {
     exit: usize,
     stubs: Vec<(usize, u32)>,
     mem: &'a Memory,
+    shared: *mut Shared,
+    copy: *const CodeCopy,
+    start: u32,
 }
 
 const N: u32 = offset_of!(Cpu, n) as u32;
@@ -426,6 +460,9 @@ impl Compiler<'_> {
         self.asm.emit(mov_x(1, X20));
         self.asm.mov32(2, self.pc);
         self.asm.mov32(3, self.pc.wrapping_add(length));
+        self.asm.mov64(4, self.shared as usize as u64);
+        self.asm.mov64(5, self.copy as usize as u64);
+        self.asm.mov32(6, self.start);
         self.asm.mov64(X16, step_one as *const () as usize as u64);
         self.asm.emit(blr(X16));
         // 1 carries on; anything else leaves the block with the count of instructions executed.
@@ -442,12 +479,18 @@ impl Jit {
         Some(Jit {
             area: CodeArea::new(8 << 20)?,
             blocks: HashMap::new(),
+            shared: Box::new(Shared { error: None }),
+            epoch: 0,
         })
     }
 
     /// Translates the block at `pc`. `avoid(pc)` says an address the block must stop in front of (it holds a
     /// native routine or an import stub, which the caller handles).
     fn compile(&mut self, pc: u32, memory: &Memory, avoid: &dyn Fn(u32) -> bool) -> Option<Block> {
+        let mut copy = Box::new(CodeCopy {
+            len: 0,
+            half: [0; 2 * MAX_BLOCK],
+        });
         let mut c = Compiler {
             asm: Asm::new(),
             pc,
@@ -455,13 +498,15 @@ impl Jit {
             exit: 0,
             stubs: Vec::new(),
             mem: memory,
+            shared: &mut *self.shared,
+            copy: &*copy,
+            start: pc,
         };
         c.exit = c.asm.label();
         c.asm.emit(PROLOGUE_1);
         c.asm.emit(PROLOGUE_2);
         c.asm.emit(mov_x(X19, 0));
         c.asm.emit(mov_x(X20, 1));
-        let mut code = Vec::new();
         let mut ended = false;
         while (c.k as usize) < MAX_BLOCK && !ended {
             if c.k > 0 && avoid(c.pc) {
@@ -474,8 +519,13 @@ impl Jit {
             } else {
                 None
             };
-            code.push(op);
-            code.extend(second);
+            // `copy` is read by the translated code only after this block is complete.
+            copy.half[copy.len] = op;
+            copy.len += 1;
+            if let Some(second) = second {
+                copy.half[copy.len] = second;
+                copy.len += 1;
+            }
             let form = if length == 2 {
                 c.native(op)
             } else {
@@ -508,22 +558,35 @@ impl Jit {
             c.asm.branch(Kind::B, exit, 0);
         }
         let words = c.asm.finish();
-        let entry = if code.len() < 2 {
+        let entry = if copy.len < 2 {
             None
         } else {
             let at = self.area.append(&words)?;
             // SAFETY: `at` is the start of the code just generated for the `BlockFn` signature.
             Some(unsafe { std::mem::transmute::<*const u8, BlockFn>(at) })
         };
-        Some(Block { entry, code })
+        Some(Block { entry, code: copy })
     }
 
     /// Runs the block at the guest pc in `cpu` (Thumb state, outside an IT block, which the caller checked), and
-    /// returns the number of guest instructions it executed; 0 when the interpreter has to run this instruction.
-    pub fn run(&mut self, cpu: &mut Cpu, memory: &mut Memory, avoid: &dyn Fn(u32) -> bool) -> u32 {
+    /// returns the number of guest instructions it executed (0 when the interpreter has to run this instruction)
+    /// and the error that ended it, if an instruction failed. `epoch` names the caller's current idea of which
+    /// addresses `avoid` refuses; when it changes, every block is made again.
+    pub fn run(
+        &mut self,
+        cpu: &mut Cpu,
+        memory: &mut Memory,
+        epoch: u64,
+        avoid: &dyn Fn(u32) -> bool,
+    ) -> (u32, Option<cpu::Error>) {
+        if epoch != self.epoch {
+            self.epoch = epoch;
+            self.blocks.clear();
+            self.area.reset();
+        }
         let pc = cpu.r[15];
         let stale = match self.blocks.get(&pc) {
-            Some(b) => !same_code(memory, pc, &b.code),
+            Some(b) => !same_code(memory, pc, &b.code.half[..b.code.len]),
             None => true,
         };
         if stale {
@@ -532,13 +595,16 @@ impl Jit {
                 self.area.reset();
             }
             let Some(block) = self.compile(pc, memory, avoid) else {
-                return 0;
+                return (0, None);
             };
             self.blocks.insert(pc, block);
         }
         match self.blocks[&pc].entry {
-            Some(entry) => entry(cpu, memory),
-            None => 0,
+            Some(entry) => {
+                let n = entry(cpu, memory);
+                (n, self.shared.error.take())
+            }
+            None => (0, None),
         }
     }
 }
@@ -678,17 +744,24 @@ mod tests {
             let seed = rng.next();
             let mut a = machine(&mut Rng(u64::from(seed) | 1), &program);
             let mut b = machine(&mut Rng(u64::from(seed) | 1), &program);
-            let count = jit.run(&mut b.0, &mut b.1, &|_| false);
-            if count == 0 {
+            let (count, failure) = jit.run(&mut b.0, &mut b.1, 0, &|_| false);
+            if count == 0 && failure.is_none() {
                 continue;
             }
             ran += 1;
             instructions += count;
             for _ in 0..count {
-                // An instruction the interpreter cannot run ends its run as it ends the block's.
-                if a.0.step(&mut a.1).is_err() {
-                    break;
-                }
+                a.0.step(&mut a.1)
+                    .expect("the interpreter failed inside the block");
+            }
+            // The instruction that failed fails the same way for the interpreter.
+            if let Some(e) = failure {
+                let got = a.0.step(&mut a.1).expect_err("the interpreter went on");
+                assert_eq!(
+                    format!("{got:?}"),
+                    format!("{e:?}"),
+                    "program {program:04x?}"
+                );
             }
             if let Err(why) = same(&a, &b) {
                 panic!("round {round}, {count} instructions, program {program:04x?}: {why}");
@@ -707,11 +780,11 @@ mod tests {
         // movs r0, #1 ; movs r1, #2 ; movs r2, #3 ; b .
         let mut program = vec![0x2001, 0x2102, 0x2203, 0xe7fe];
         let mut m = machine(&mut rng, &program);
-        assert_eq!(jit.run(&mut m.0, &mut m.1, &|_| false), 4);
+        assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|_| false).0, 4);
         assert_eq!(m.0.r[2], 3);
         program[2] = 0x2263; // movs r2, #0x63
         let mut m = machine(&mut rng, &program);
-        jit.run(&mut m.0, &mut m.1, &|_| false);
+        jit.run(&mut m.0, &mut m.1, 0, &|_| false);
         assert_eq!(m.0.r[2], 0x63);
     }
 
@@ -721,8 +794,69 @@ mod tests {
         let mut rng = Rng(9);
         let program = vec![0x2001, 0x2102, 0x2203, 0x2304, 0xe7fe];
         let mut m = machine(&mut rng, &program);
-        let n = jit.run(&mut m.0, &mut m.1, &|pc| pc == CODE + 4);
+        let n = jit.run(&mut m.0, &mut m.1, 0, &|pc| pc == CODE + 4).0;
         assert_eq!((n, m.0.r[15]), (2, CODE + 4));
         assert_eq!(m.0.r[1], 2);
+    }
+
+    #[test]
+    fn a_store_into_the_blocks_own_code_ends_the_block() {
+        let mut jit = Jit::new().unwrap();
+        let mut rng = Rng(11);
+        // strh r1, [r0, r2] ; movs r3, #1 ; b .   with the store changing the second instruction to movs r3, #0x63
+        let program = [0x5281, 0x2301, 0xe7fe];
+        let mut m = machine(&mut rng, &program);
+        (m.0.r[0], m.0.r[1], m.0.r[2]) = (CODE + 2, 0x2363, 0);
+        let mut i = machine(&mut Rng(11), &program);
+        (i.0.r[0], i.0.r[1], i.0.r[2]) = (CODE + 2, 0x2363, 0);
+        let (n, e) = jit.run(&mut m.0, &mut m.1, 0, &|_| false);
+        assert!(e.is_none() && n >= 1);
+        for _ in 0..n {
+            i.0.step(&mut i.1).unwrap();
+        }
+        assert_eq!(i.0, m.0);
+        // Going on from where the block stopped gives the interpreter's result.
+        while m.0.r[15] != CODE + 4 {
+            m.0.step(&mut m.1).unwrap();
+            i.0.step(&mut i.1).unwrap();
+        }
+        assert_eq!((m.0.r[3], i.0.r[3]), (0x63, 0x63));
+    }
+
+    #[test]
+    fn a_failing_instruction_reports_its_error_even_if_it_changed_memory() {
+        let mut jit = Jit::new().unwrap();
+        // stmia r0!, {r1, r2} over its own two bytes, the second store falling off the mapped region.
+        let mut memory = Memory::new();
+        memory.map(CODE, 4).unwrap();
+        memory.write(CODE, &[0x06, 0xc0, 0xfe, 0xe7]).unwrap();
+        let mut cpu = Cpu::new(CODE);
+        cpu.thumb = true;
+        (cpu.r[0], cpu.r[1], cpu.r[2]) = (CODE, 0x2007_2007, 0x2007_2007);
+        let (n, e) = jit.run(&mut cpu, &mut memory, 0, &|_| false);
+        let mut reference_memory = Memory::new();
+        reference_memory.map(CODE, 4).unwrap();
+        reference_memory
+            .write(CODE, &[0x06, 0xc0, 0xfe, 0xe7])
+            .unwrap();
+        let mut reference = Cpu::new(CODE);
+        reference.thumb = true;
+        (reference.r[0], reference.r[1], reference.r[2]) = (CODE, 0x2007_2007, 0x2007_2007);
+        let want = reference.step(&mut reference_memory).unwrap_err();
+        assert_eq!((n, format!("{:?}", e.unwrap())), (0, format!("{want:?}")));
+    }
+
+    #[test]
+    fn a_new_epoch_makes_the_blocks_again() {
+        let mut jit = Jit::new().unwrap();
+        let program = [0x2001, 0x2102, 0x2203, 0xe7fe];
+        let mut m = machine(&mut Rng(5), &program);
+        assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|_| false).0, 4);
+        let mut m = machine(&mut Rng(5), &program);
+        // The same epoch keeps the cached block, which ignores the new boundary...
+        assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|pc| pc == CODE + 4).0, 4);
+        // ...a new one does not.
+        let mut m = machine(&mut Rng(5), &program);
+        assert_eq!(jit.run(&mut m.0, &mut m.1, 1, &|pc| pc == CODE + 4).0, 2);
     }
 }
