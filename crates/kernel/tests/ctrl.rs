@@ -310,9 +310,42 @@ fn a_recording_keeps_a_button_still_held_and_the_exact_microseconds() {
         (from, button::STICK_LEFT)
     );
     assert!(script[0].until_us > from);
-    assert!(!file.with_extension("tmp").exists());
+    // Nothing is left beside the file.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     // A time with an odd microsecond survives the text.
     let odd = parse_pad_script("cross@0.250005-0.250009").unwrap();
     assert_eq!((odd[0].from_us, odd[0].until_us), (250005, 250009));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_recording_leaves_a_sibling_file_alone_and_writes_again_after_a_failure() {
+    use std::sync::{atomic::AtomicU32, atomic::Ordering, Arc};
+    let dir = std::env::temp_dir().join(format!("pad-sibling-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A file that happens to share the old fixed staging name is not touched.
+    std::fs::write(dir.join("pad.tmp"), "keep").unwrap();
+    let missing = dir.join("later");
+    let file = missing.join("pad.txt");
+    let mut r = Rig::new();
+    let live = Arc::new(AtomicU32::new(button::CROSS));
+    r.system.kernel.live_buttons = Some(live.clone());
+    r.system.kernel.pad_record = Some(PadRecorder::new(file.clone()));
+    // The destination's directory does not exist yet: the write fails.
+    r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
+    live.store(0, Ordering::Relaxed);
+    r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
+    assert!(!file.exists());
+    // Once it can be written, the next read publishes what was sampled, though nothing changed since.
+    std::fs::create_dir_all(&missing).unwrap();
+    r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
+    let script = parse_pad_script(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(script.len(), 1);
+    assert_eq!(script[0].buttons, button::CROSS);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("pad.tmp")).unwrap(),
+        "keep"
+    );
+    assert_eq!(std::fs::read_dir(&missing).unwrap().count(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }

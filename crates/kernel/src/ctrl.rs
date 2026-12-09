@@ -87,6 +87,9 @@ pub struct PadRecorder {
     since: [u64; 32],
     done: Vec<String>,
     written_us: u64,
+    /// The last write failed: the file is behind what was sampled and is written again at the next read.
+    dirty: bool,
+    staged: u32,
 }
 
 impl PadRecorder {
@@ -97,6 +100,8 @@ impl PadRecorder {
             since: [0; 32],
             done: Vec::new(),
             written_us: 0,
+            dirty: false,
+            staged: 0,
         }
     }
 
@@ -105,7 +110,7 @@ impl PadRecorder {
     /// buttons in it, up to the last read.
     fn note(&mut self, at_us: u64, live: u32) {
         let changed = self.held ^ live;
-        if changed == 0 && (live == 0 || at_us < self.written_us + REWRITE_US) {
+        if changed == 0 && !self.dirty && (live == 0 || at_us < self.written_us + REWRITE_US) {
             return;
         }
         for bit in 0..32 {
@@ -130,13 +135,44 @@ impl PadRecorder {
                 }
             }
         }
-        // Written beside the file and renamed over it, so an exit during the write leaves the previous one.
-        let temp = self.path.with_extension("tmp");
-        let result =
-            std::fs::write(&temp, all.join(",")).and_then(|()| std::fs::rename(&temp, &self.path));
-        if let Err(e) = result {
-            eprintln!("pad record {}: {e}", self.path.display());
+        self.dirty = match self.publish(&all.join(",")) {
+            Ok(()) => false,
+            Err(e) => {
+                eprintln!("pad record {}: {e}", self.path.display());
+                true
+            }
+        };
+    }
+
+    /// Writes `text` to a file made for this write beside the destination (never one that exists) and renames it
+    /// over the destination, so that an exit during the write leaves the previous file.
+    fn publish(&mut self, text: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let name = self.path.file_name().unwrap_or_default().to_os_string();
+        for _ in 0..1000 {
+            self.staged += 1;
+            let mut staging = name.clone();
+            staging.push(format!(".{}.{}.part", std::process::id(), self.staged));
+            let staging = self.path.with_file_name(staging);
+            let mut file = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staging)
+            {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            };
+            let written = file
+                .write_all(text.as_bytes())
+                .and_then(|()| file.sync_all())
+                .and_then(|()| std::fs::rename(&staging, &self.path));
+            if written.is_err() {
+                let _ = std::fs::remove_file(&staging);
+            }
+            return written;
         }
+        Err(std::io::Error::other("no free staging name"))
     }
 }
 
