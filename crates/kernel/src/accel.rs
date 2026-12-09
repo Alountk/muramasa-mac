@@ -82,6 +82,9 @@ pub(crate) const ROUTINES: &[Routine] = &[
     },
 ];
 
+/// The hook index of the decompression routine (see `lz`): after the small loops of `ROUTINES`.
+pub(crate) const DECOMPRESSOR: usize = ROUTINES.len();
+
 impl System {
     /// Whether the guest's code at the routine's entry is exactly the code the replacement was written from.
     fn matches(&self, r: &Routine) -> bool {
@@ -97,6 +100,13 @@ impl System {
 
     /// Registers the replacement of every known routine whose code the guest holds unchanged.
     pub(crate) fn install_accelerators(&mut self) {
+        if self.decompressor_matches() {
+            let page = (crate::lz::ENTRY >> 12) as usize;
+            self.hook_pages[page >> 6] |= 1 << (page & 63);
+            self.hooks.insert(crate::lz::ENTRY, DECOMPRESSOR);
+            // A run cut short by the end of a time slice goes on from the decoding loop.
+            self.hooks.insert(crate::lz::RESUME, DECOMPRESSOR);
+        }
         for (i, r) in ROUTINES.iter().enumerate() {
             if self.matches(r) {
                 let page = (r.entry >> 12) as usize;
@@ -114,6 +124,9 @@ impl System {
     /// it. `None` when it cannot be replaced for this call (Thumb state off, inside an IT block, an odd return
     /// address, a range that is not mapped, overlaps itself or the routine): the interpreter then runs it.
     pub(crate) fn run_hook(&mut self, cpu: &mut Cpu, which: usize, budget: u64) -> Option<u64> {
+        if which == DECOMPRESSOR {
+            return self.run_decompressor(cpu, budget);
+        }
         let routine = &ROUTINES[which];
         // The code may have been written since the hook was installed: the interpreter runs what is there now.
         if !self.matches(routine) {

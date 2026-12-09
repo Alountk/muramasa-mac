@@ -15,6 +15,7 @@ mod ctrl;
 mod draw;
 mod gxm;
 mod io;
+mod lz;
 mod ngs;
 mod patcher;
 mod program;
