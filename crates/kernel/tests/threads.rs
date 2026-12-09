@@ -176,8 +176,9 @@ fn lock_signal_unlock_routine(h: &mut Harness, at: u32) {
     }
 }
 
-/// A routine that counts down from `argp`-independent 3000, then calls `nid(argp[0], argp[1])`: long enough to run
-/// for tens of virtual microseconds before it acts.
+/// A routine that counts down from `argp`-independent 6000, then calls `nid(argp[0], argp[1])`: 12000 instructions, long
+/// enough to run for more than 10 virtual microseconds (17 at the clock of `STEPS_PER_US`) before it acts, and still
+/// within one slice.
 fn slow_call_routine(h: &mut Harness, at: u32, nid: u32) {
     h.write_code(
         at,
@@ -185,7 +186,7 @@ fn slow_call_routine(h: &mut Harness, at: u32, nid: u32) {
             0xb500, 0x6808, 0x6849, 0x4a03, 0x3a01, 0xd1fd, 0x4b03, 0x4798, 0x2000, 0xbd00,
         ],
     );
-    h.system.memory.write_u32(at + 20, 3000).unwrap();
+    h.system.memory.write_u32(at + 20, 6000).unwrap();
     h.system.memory.write_u32(at + 28, stub(nid)).unwrap();
 }
 
@@ -415,7 +416,7 @@ fn a_deadline_that_passed_wins_over_a_notice_that_came_later() {
     let mut h = Harness::new();
     slow_call_routine(&mut h, CODE, SCE_KERNEL_SET_EVENT_FLAG);
     let flag = h.invoke(SCE_KERNEL_CREATE_EVENT_FLAG, [0, 0, 0, 0]);
-    // The thread (lower priority) sets the flag after ~45 us of virtual time, within one slice; main gave up at 10.
+    // The thread (lower priority) sets the flag after ~17 us of virtual time, within one slice; main gave up at 10.
     h.spawn(CODE, 0xb0, &[flag, 1]);
     h.system.memory.write_u32(DATA + 0x10, 10).unwrap();
     h.system.memory.write_u32(h.cpu.r[13], DATA + 0x10).unwrap();
