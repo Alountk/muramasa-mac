@@ -15,7 +15,7 @@ use cpu::Cpu;
 /// A thread whose entry function returns lands here, and the kernel ends the thread with `r0` as its status.
 pub const EXIT_SENTINEL: u32 = 0xffff_ffe0;
 /// Instructions per virtual microsecond: one Cortex-A9 core at the console's 444 MHz retiring about one instruction
-/// a cycle. The game's threads share this one clock, where the console runs them on separate cores, so it is a
+/// a cycle is about 444 a microsecond, rounded here to 450. The game's threads share this one clock, where the console runs them on separate cores, so it is a
 /// floor of what the console does, not a measure of it. (It was 200, a placeholder; at that speed the game's
 /// loading showed as hitches of up to 300 ms in the game's own time.)
 pub const STEPS_PER_US: u64 = 450;
