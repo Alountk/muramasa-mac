@@ -8,3 +8,5 @@ authors.workspace = true
 
 [dependencies]
 libc = "0.2"
+cpu = { path = "../cpu" }
+loader = { path = "../loader" }

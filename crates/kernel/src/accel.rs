@@ -100,6 +100,7 @@ impl System {
 
     /// Registers the replacement of every known routine whose code the guest holds unchanged.
     pub(crate) fn install_accelerators(&mut self) {
+        self.jit_epoch += 1;
         if self.decompressor_matches() {
             let page = (crate::lz::ENTRY >> 12) as usize;
             self.hook_pages[page >> 6] |= 1 << (page & 63);

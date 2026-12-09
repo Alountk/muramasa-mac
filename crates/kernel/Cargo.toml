@@ -9,6 +9,7 @@ authors.workspace = true
 [dependencies]
 cpu = { path = "../cpu" }
 loader = { path = "../loader" }
+jit = { path = "../jit" }
 sce = { path = "../sce" }
 gxp = { path = "../gxp" }
 

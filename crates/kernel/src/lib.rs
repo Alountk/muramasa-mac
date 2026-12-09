@@ -671,6 +671,15 @@ pub struct System {
     /// one bit per 4 KiB page that holds an entry, so the common pcs never reach the table.
     hooks: HashMap<u32, usize, BuildHasherDefault<AddressHasher>>,
     hook_pages: Vec<u64>,
+    /// The dynamic recompiler, when it is switched on ([`System::enable_jit`]).
+    jit: Option<jit::Jit>,
+    /// Changes whenever the addresses translated blocks must stop in front of (stubs, native routines) change.
+    jit_epoch: u64,
+    /// How many instructions the driving loop (`call`, `run_thread`) can still afford this step; a block longer
+    /// than that is not used, so a step budget counts instructions as it did with the interpreter.
+    step_room: u64,
+    /// How many instructions the last `step` executed (a translated block runs several).
+    last_steps: u64,
     /// Imported variables whose exporting module is not loaded yet.
     pending_variables: Vec<loader::VariableImport>,
     next_module_base: u32,
@@ -704,6 +713,10 @@ impl System {
             stub_pages: vec![0; 1 << 14],
             hooks: HashMap::default(),
             hook_pages: vec![0; 1 << 14],
+            jit: None,
+            jit_epoch: 0,
+            step_room: u64::MAX,
+            last_steps: 1,
             pending_variables: Vec::new(),
             next_module_base: MODULE_REGION,
             lenient: false,
@@ -825,6 +838,19 @@ impl System {
         let page = (address >> 12) as usize;
         self.stub_pages[page >> 6] |= 1 << (page & 63);
         self.stubs.insert(address, import);
+        self.jit_epoch += 1;
+    }
+
+    /// How many instructions the last [`System::step`] executed: 1, or more when it ran a translated block.
+    pub fn last_step_instructions(&self) -> u64 {
+        self.last_steps
+    }
+
+    /// Switches the dynamic recompiler on: guest code outside the native routines runs as translated blocks.
+    /// `false` when the system gives no executable memory (the interpreter goes on alone).
+    pub fn enable_jit(&mut self) -> bool {
+        self.jit = jit::Jit::new();
+        self.jit.is_some()
     }
 
     /// The import stub at `pc`, if the page it is on holds any.
@@ -840,6 +866,9 @@ impl System {
     /// Runs one instruction, or one import call when the CPU stands at an import stub, and switches threads when
     /// the call or the time slice asks for it. `cpu` always holds the running thread's registers.
     pub fn step(&mut self, cpu: &mut Cpu) -> Result<Event, SystemError> {
+        // Per dispatch, before any early return: what the driving loop may still spend, and what this step costs.
+        let room = std::mem::replace(&mut self.step_room, u64::MAX);
+        self.last_steps = 1;
         if cpu.r[15] == EXIT_SENTINEL {
             // A thread's entry function returned: `r0` is its exit status.
             self.kernel.exit_current(cpu.r[0] as i32, false);
@@ -879,6 +908,37 @@ impl System {
                     self.check_watch(cpu, "a native routine", entry);
                     // The loop's instructions go on the virtual clock as if they had run.
                     if self.kernel.advance(cost) && cpu.r[15] != RETURN_SENTINEL {
+                        self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+                    }
+                    return Ok(Event::Executed);
+                }
+            }
+        }
+        // Translated blocks: only where the interpreter would run plain instructions for a whole block, and with
+        // the slice long enough that the scheduler sees the same boundaries as with the interpreter.
+        if self.watch.is_none()
+            && cpu.thumb
+            && cpu.it == 0
+            && self.kernel.slice_left().min(room) >= jit::MAX_BLOCK as u64
+        {
+            if let Some(jit) = self.jit.as_mut() {
+                let (stubs, stub_pages, hooks) = (&self.stubs, &self.stub_pages, &self.hooks);
+                let avoid = |pc: u32| {
+                    let page = (pc >> 12) as usize;
+                    stub_pages[page >> 6] >> (page & 63) & 1 != 0 && stubs.contains_key(&pc)
+                        || hooks.contains_key(&pc)
+                        || pc == EXIT_SENTINEL
+                        || pc == RETURN_SENTINEL
+                };
+                let (n, failure) = jit.run(cpu, &mut self.memory, self.jit_epoch, &avoid);
+                if n > 0 || failure.is_some() {
+                    self.last_steps = u64::from(n).max(1);
+                    let due = self.kernel.advance(u64::from(n));
+                    // An instruction that failed is the interpreter's failure, reported as it would have been.
+                    if let Some(e) = failure {
+                        return Err(SystemError::Cpu(e));
+                    }
+                    if due && cpu.r[15] != RETURN_SENTINEL {
                         self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
                     }
                     return Ok(Event::Executed);
@@ -934,10 +994,11 @@ impl System {
             if steps == max_steps {
                 return Err(SystemError::StepLimit);
             }
+            self.step_room = max_steps - steps;
             let event = self.step(cpu)?;
             on_event(cpu, &event);
             on_step(self);
-            steps += 1;
+            steps += self.last_steps;
         }
         let status = self.kernel.reap_thread(uid);
         self.kernel.release(&mut self.memory);
@@ -973,9 +1034,10 @@ impl System {
             if steps == max_steps {
                 return Err(SystemError::StepLimit);
             }
+            self.step_room = max_steps - steps;
             let event = self.step(cpu)?;
             on_event(cpu, &event);
-            steps += 1;
+            steps += self.last_steps;
         }
         let result = cpu.r[0];
         let (lr, pc, thumb, it, flags) = saved;

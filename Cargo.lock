@@ -600,7 +600,9 @@ dependencies = [
 name = "jit"
 version = "0.0.1"
 dependencies = [
+ "cpu",
  "libc",
+ "loader",
 ]
 
 [[package]]
@@ -689,6 +691,7 @@ dependencies = [
  "cpu",
  "gpu",
  "gxp",
+ "jit",
  "loader",
  "render",
  "sce",
