@@ -24,8 +24,10 @@ struct Region {
 }
 
 /// Guest memory: little-endian, byte-addressable, accesses must lie inside one region.
-#[derive(Default)]
 pub struct Memory {
+    /// Different for every `Memory` made in the process, so a cache of things derived from one image can tell that
+    /// it was handed another.
+    id: u64,
     regions: Vec<Region>,
     /// Index of the region the last access hit: most accesses land in the same region as the one before, so it is
     /// tried first (an index past the end, or a region that does not hold the range, falls back to the scan).
@@ -33,11 +35,91 @@ pub struct Memory {
     /// The same for instruction fetches, so code and data accesses (usually in different regions) do not keep
     /// evicting each other's region from the cache.
     last_code: std::cell::Cell<usize>,
+    /// One bit per 4 KiB guest page that holds code someone translated ([`Memory::watch_code`]); empty while nobody
+    /// does, so a store pays one test of an empty vector.
+    code_pages: Vec<u64>,
+    /// Pages of watched code written since [`Memory::take_code_writes`], and whether the mapping itself changed
+    /// (then every watched page counts as written).
+    code_written: Vec<u32>,
+    code_flush: bool,
+}
+
+impl Default for Memory {
+    fn default() -> Memory {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Memory {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            regions: Vec::new(),
+            last: Default::default(),
+            last_code: Default::default(),
+            code_pages: Vec::new(),
+            code_written: Vec::new(),
+            code_flush: false,
+        }
+    }
 }
 
 impl Memory {
+    /// A number that no other `Memory` of this process has.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn new() -> Memory {
         Memory::default()
+    }
+
+    /// Starts reporting writes to the 4 KiB page that holds `va` (until the memory is dropped): a translator that
+    /// keeps code derived from the guest's bytes asks to be told when they change.
+    pub fn watch_code(&mut self, va: u32) {
+        if self.code_pages.is_empty() {
+            self.code_pages = vec![0; 1 << 14];
+        }
+        let page = (va >> 12) as usize;
+        self.code_pages[page >> 6] |= 1 << (page & 63);
+    }
+
+    /// Whether any watched page was written, or the mapping changed, since the last [`Memory::take_code_writes`].
+    #[inline]
+    pub fn code_written(&self) -> bool {
+        self.code_flush || !self.code_written.is_empty()
+    }
+
+    /// The watched pages written since the last call, and whether the mapping changed (every watched page is then
+    /// suspect). Both are cleared.
+    pub fn take_code_writes(&mut self) -> (Vec<u32>, bool) {
+        (
+            std::mem::take(&mut self.code_written),
+            std::mem::take(&mut self.code_flush),
+        )
+    }
+
+    /// Notes a write of `len` bytes at `va` that hits a watched page.
+    #[inline]
+    fn noted(&mut self, va: u32, len: usize) {
+        if self.code_pages.is_empty() {
+            return;
+        }
+        let first = (va >> 12) as usize;
+        let last = (va.wrapping_add(len.saturating_sub(1) as u32) >> 12) as usize;
+        // A bulk write (a memset, a file read) can cover many pages: every one is checked, and a very large one
+        // simply counts as a change of everything.
+        if last.saturating_sub(first) > 256 {
+            self.code_flush = true;
+            return;
+        }
+        for page in first..=last.max(first) {
+            if self.code_pages[page >> 6] >> (page & 63) & 1 != 0
+                && self.code_written.last() != Some(&(page as u32))
+            {
+                self.code_written.push(page as u32);
+            }
+        }
+        // Nobody is listening (the translator has not run for a while): do not grow without bound.
+        if self.code_written.len() > 4096 {
+            self.code_written.clear();
+            self.code_flush = true;
+        }
     }
 
     /// Maps `size` zero bytes at `base`.
@@ -53,6 +135,7 @@ impl Memory {
         }
         // Regions never overlap, and they are kept in address order so an access finds its region by bisection.
         let at = self.regions.partition_point(|r| r.base < base);
+        self.code_flush |= !self.code_pages.is_empty();
         self.regions.insert(
             at,
             Region {
@@ -113,6 +196,7 @@ impl Memory {
     pub fn write(&mut self, va: u32, bytes: &[u8]) -> Result<(), Error> {
         let (i, at) = self.locate(va, bytes.len())?;
         self.regions[i].data[at..at + bytes.len()].copy_from_slice(bytes);
+        self.noted(va, bytes.len());
         Ok(())
     }
 
@@ -120,6 +204,7 @@ impl Memory {
     pub fn fill(&mut self, va: u32, byte: u8, len: u32) -> Result<(), Error> {
         let (i, at) = self.locate(va, len as usize)?;
         self.regions[i].data[at..at + len as usize].fill(byte);
+        self.noted(va, len as usize);
         Ok(())
     }
 
@@ -127,6 +212,7 @@ impl Memory {
     pub fn unmap(&mut self, base: u32) -> bool {
         let before = self.regions.len();
         self.regions.retain(|r| r.base != base);
+        self.code_flush |= !self.code_pages.is_empty();
         self.regions.len() != before
     }
 
@@ -144,6 +230,7 @@ impl Memory {
     fn store<const N: usize>(&mut self, va: u32, bytes: [u8; N]) -> Result<(), Error> {
         let (i, at) = self.locate(va, N)?;
         self.regions[i].data[at..at + N].copy_from_slice(&bytes);
+        self.noted(va, N);
         Ok(())
     }
 

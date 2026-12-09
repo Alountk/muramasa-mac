@@ -102,18 +102,31 @@ const MAX_BLOCKS: usize = 1 << 16;
 /// What a block's code is called with: the CPU and the guest memory.
 type BlockFn = extern "C" fn(*mut Cpu, *mut Memory) -> u32;
 
-/// The guest halfwords a block was made from, to notice code that changed. It is boxed so that the address the
-/// block's code was given stays valid while the block is built and run.
-struct CodeCopy {
-    len: usize,
-    half: [u16; 2 * MAX_BLOCK],
-}
-
 struct Block {
     /// `None`: not worth translating, the interpreter runs it.
     entry: Option<BlockFn>,
-    code: Box<CodeCopy>,
 }
+
+/// Hashes a guest address (or page number): a multiplication, where the standard hasher spends a SipHash.
+#[derive(Default)]
+struct AddressHasher(u64);
+
+impl std::hash::Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.0 = (u64::from(v) ^ self.0).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 ^= self.0 >> 29;
+    }
+}
+
+type Map<V> = HashMap<u32, V, std::hash::BuildHasherDefault<AddressHasher>>;
 
 /// What the translated code's calls into Rust need besides the CPU and the memory.
 struct Shared {
@@ -124,10 +137,14 @@ struct Shared {
 /// The dynamic recompiler: translates guest basic blocks to AArch64 and runs them.
 pub struct Jit {
     area: CodeArea,
-    blocks: HashMap<u32, Block>,
+    blocks: Map<Block>,
+    /// The blocks made from each watched 4 KiB page of guest code, to drop them when the page is written.
+    page_blocks: Map<Vec<u32>>,
     shared: Box<Shared>,
     /// The caller's account of which addresses blocks must avoid; a change flushes every block.
     epoch: u64,
+    /// The guest memory the blocks were made from.
+    memory_id: u64,
 }
 
 /// Runs one instruction the translation has no native form for, through the interpreter. 1: carry on with the
@@ -139,20 +156,18 @@ extern "C" fn step_one(
     pc: u32,
     next: u32,
     shared: *mut Shared,
-    copy: *const CodeCopy,
-    start: u32,
 ) -> u32 {
-    // SAFETY: the block was called with a live, exclusive CPU and memory, and its own `Shared` and `CodeCopy`
-    // (owned by the `Jit` and the block) outlive the call.
-    let (cpu, mem, shared, copy) = unsafe { (&mut *cpu, &mut *mem, &mut *shared, &*copy) };
+    // SAFETY: the block was called with a live, exclusive CPU and memory, and its own `Shared` (owned by the `Jit`)
+    // outlives the call.
+    let (cpu, mem, shared) = unsafe { (&mut *cpu, &mut *mem, &mut *shared) };
     cpu.r[15] = pc;
     match cpu.step(mem) {
         Ok(()) if cpu.r[15] == next && cpu.it == 0 && cpu.thumb => {
-            // An instruction that wrote the block's own code ends the block: the rest is stale.
-            if same_code(mem, start, &copy.half[..copy.len]) {
-                1
-            } else {
+            // An instruction that wrote guest code ends the block: the rest may be stale.
+            if mem.code_written() {
                 2
+            } else {
+                1
             }
         }
         Ok(()) => 2,
@@ -201,11 +216,9 @@ extern "C" fn store(
     kind: u32,
     shared: *mut Shared,
     pc: u32,
-    copy: *const CodeCopy,
-    start: u32,
 ) -> u64 {
-    // SAFETY: as for `load`; `copy` is the block's own code copy.
-    let (mem, shared, copy) = unsafe { (&mut *mem, &mut *shared, &*copy) };
+    // SAFETY: as for `load`.
+    let (mem, shared) = unsafe { (&mut *mem, &mut *shared) };
     let done = match kind {
         BYTE => mem.write_u8(address, value as u8),
         HALF => mem.write_u16(address, value as u16),
@@ -215,14 +228,8 @@ extern "C" fn store(
         shared.error = Some(cpu::Error::Access { pc, address });
         return 1 << 32;
     }
-    let size = match kind {
-        BYTE => 1,
-        HALF => 2,
-        _ => 4,
-    };
-    let (lo, hi) = (u64::from(address), u64::from(address) + size);
-    let (code_lo, code_hi) = (u64::from(start), u64::from(start) + 2 * copy.len as u64);
-    if lo < code_hi && code_lo < hi {
+    // A store into guest code ends the block: the rest may be stale.
+    if mem.code_written() {
         2 << 32
     } else {
         0
@@ -252,8 +259,6 @@ struct Compiler<'a> {
     stubs: Vec<(usize, u32)>,
     mem: &'a Memory,
     shared: *mut Shared,
-    copy: *const CodeCopy,
-    start: u32,
     /// Exit stubs of memory accesses: failure label, end-of-block label, the pc and index of the instruction.
     access_stubs: Vec<(usize, usize, u32, u32, bool)>,
 }
@@ -605,8 +610,6 @@ impl Compiler<'_> {
         self.asm.mov32(3, kind);
         self.asm.mov64(4, self.shared as usize as u64);
         self.asm.mov32(5, self.pc);
-        self.asm.mov64(6, self.copy as usize as u64);
-        self.asm.mov32(7, self.start);
         self.asm.mov64(X16, store as *const () as usize as u64);
         self.asm.emit(blr(X16));
         self.after_access(true);
@@ -651,8 +654,6 @@ impl Compiler<'_> {
         self.asm.mov32(2, self.pc);
         self.asm.mov32(3, self.pc.wrapping_add(length));
         self.asm.mov64(4, self.shared as usize as u64);
-        self.asm.mov64(5, self.copy as usize as u64);
-        self.asm.mov32(6, self.start);
         self.asm.mov64(X16, step_one as *const () as usize as u64);
         self.asm.emit(blr(X16));
         // 1 carries on; anything else leaves the block with the count of instructions executed.
@@ -668,19 +669,30 @@ impl Jit {
     pub fn new() -> Option<Jit> {
         Some(Jit {
             area: CodeArea::new(8 << 20)?,
-            blocks: HashMap::new(),
+            blocks: Map::default(),
+            page_blocks: Map::default(),
             shared: Box::new(Shared { error: None }),
             epoch: 0,
+            memory_id: 0,
         })
+    }
+
+    /// Drops every block and the code made for them.
+    fn flush(&mut self) {
+        self.blocks.clear();
+        self.page_blocks.clear();
+        self.area.reset();
     }
 
     /// Translates the block at `pc`. `avoid(pc)` says an address the block must stop in front of (it holds a
     /// native routine or an import stub, which the caller handles).
-    fn compile(&mut self, pc: u32, memory: &Memory, avoid: &dyn Fn(u32) -> bool) -> Option<Block> {
-        let mut copy = Box::new(CodeCopy {
-            len: 0,
-            half: [0; 2 * MAX_BLOCK],
-        });
+    fn compile(
+        &mut self,
+        pc: u32,
+        memory: &mut Memory,
+        avoid: &dyn Fn(u32) -> bool,
+    ) -> Option<Block> {
+        let mut halfwords = 0u32;
         let mut c = Compiler {
             asm: Asm::new(),
             pc,
@@ -689,8 +701,6 @@ impl Jit {
             stubs: Vec::new(),
             mem: memory,
             shared: &mut *self.shared,
-            copy: &*copy,
-            start: pc,
             access_stubs: Vec::new(),
         };
         c.exit = c.asm.label();
@@ -706,18 +716,10 @@ impl Jit {
             }
             let op = c.mem.fetch_u16(c.pc).ok()?;
             let length = if op >> 11 >= 0b11101 { 4 } else { 2 };
-            let second = if length == 4 {
-                Some(c.mem.fetch_u16(c.pc.wrapping_add(2)).ok()?)
-            } else {
-                None
-            };
-            // `copy` is read by the translated code only after this block is complete.
-            copy.half[copy.len] = op;
-            copy.len += 1;
-            if let Some(second) = second {
-                copy.half[copy.len] = second;
-                copy.len += 1;
+            if length == 4 {
+                c.mem.fetch_u16(c.pc.wrapping_add(2)).ok()?;
             }
+            halfwords += length / 2;
             let form = if length == 2 {
                 c.native(op)
             } else {
@@ -764,14 +766,24 @@ impl Jit {
             c.asm.branch(Kind::B, exit, 0);
         }
         let words = c.asm.finish();
-        let entry = if copy.len < 2 {
+        // The pages the block's guest code is on are watched: a write to one drops the block.
+        let last = pc.wrapping_add(2 * halfwords.max(1) - 1);
+        let entry = if halfwords < 2 {
             None
         } else {
             let at = self.area.append(&words)?;
             // SAFETY: `at` is the start of the code just generated for the `BlockFn` signature.
             Some(unsafe { std::mem::transmute::<*const u8, BlockFn>(at) })
         };
-        Some(Block { entry, code: copy })
+        let pages = [pc >> 12, last >> 12];
+        for (i, &page) in pages.iter().enumerate() {
+            if i == 1 && pages[0] == page {
+                break;
+            }
+            memory.watch_code(page << 12);
+            self.page_blocks.entry(page).or_default().push(pc);
+        }
+        Some(Block { entry })
     }
 
     /// Runs the block at the guest pc in `cpu` (Thumb state, outside an IT block, which the caller checked), and
@@ -785,20 +797,27 @@ impl Jit {
         epoch: u64,
         avoid: &dyn Fn(u32) -> bool,
     ) -> (u32, Option<cpu::Error>) {
-        if epoch != self.epoch {
+        // Blocks belong to the memory they were made from: another one starts again.
+        if epoch != self.epoch || memory.id() != self.memory_id {
             self.epoch = epoch;
-            self.blocks.clear();
-            self.area.reset();
+            self.memory_id = memory.id();
+            self.flush();
+        }
+        if memory.code_written() {
+            let (pages, everything) = memory.take_code_writes();
+            if everything {
+                self.flush();
+            }
+            for page in pages {
+                for pc in self.page_blocks.remove(&page).unwrap_or_default() {
+                    self.blocks.remove(&pc);
+                }
+            }
         }
         let pc = cpu.r[15];
-        let stale = match self.blocks.get(&pc) {
-            Some(b) => !same_code(memory, pc, &b.code.half[..b.code.len]),
-            None => true,
-        };
-        if stale {
+        if !self.blocks.contains_key(&pc) {
             if self.area.free() < 64 * 1024 || self.blocks.len() >= MAX_BLOCKS {
-                self.blocks.clear();
-                self.area.reset();
+                self.flush();
             }
             let Some(block) = self.compile(pc, memory, avoid) else {
                 return (0, None);
@@ -812,17 +831,6 @@ impl Jit {
             }
             None => (0, None),
         }
-    }
-}
-
-/// Whether the guest still holds `code` at `pc`.
-fn same_code(memory: &Memory, pc: u32, code: &[u16]) -> bool {
-    match memory.read(pc, code.len() * 2) {
-        Ok(bytes) => bytes
-            .chunks_exact(2)
-            .zip(code)
-            .all(|(b, &h)| u16::from_le_bytes([b[0], b[1]]) == h),
-        Err(_) => false,
     }
 }
 
@@ -990,12 +998,13 @@ mod tests {
         let mut jit = Jit::new().unwrap();
         let mut rng = Rng(7);
         // movs r0, #1 ; movs r1, #2 ; movs r2, #3 ; b .
-        let mut program = vec![0x2001, 0x2102, 0x2203, 0xe7fe];
+        let program = vec![0x2001, 0x2102, 0x2203, 0xe7fe];
         let mut m = machine(&mut rng, &program);
         assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|_| false).0, 4);
         assert_eq!(m.0.r[2], 3);
-        program[2] = 0x2263; // movs r2, #0x63
-        let mut m = machine(&mut rng, &program);
+        // The guest writes its code through the memory (a store, a file read): movs r2, #0x63
+        m.1.write(CODE + 4, &0x2263u16.to_le_bytes()).unwrap();
+        m.0.r[15] = CODE;
         jit.run(&mut m.0, &mut m.1, 0, &|_| false);
         assert_eq!(m.0.r[2], 0x63);
     }
@@ -1064,11 +1073,11 @@ mod tests {
         let program = [0x2001, 0x2102, 0x2203, 0xe7fe];
         let mut m = machine(&mut Rng(5), &program);
         assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|_| false).0, 4);
-        let mut m = machine(&mut Rng(5), &program);
         // The same epoch keeps the cached block, which ignores the new boundary...
+        m.0.r[15] = CODE;
         assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|pc| pc == CODE + 4).0, 4);
         // ...a new one does not.
-        let mut m = machine(&mut Rng(5), &program);
+        m.0.r[15] = CODE;
         assert_eq!(jit.run(&mut m.0, &mut m.1, 1, &|pc| pc == CODE + 4).0, 2);
     }
 
@@ -1122,5 +1131,16 @@ mod tests {
             b.step(&mut mb).unwrap();
         }
         assert_eq!((a.r[4], b.r[4]), (0x63, 0x63));
+    }
+
+    #[test]
+    fn blocks_do_not_outlive_the_memory_they_were_made_from() {
+        let mut jit = Jit::new().unwrap();
+        let mut a = machine(&mut Rng(3), &[0x2001, 0x2102, 0x2203, 0xe7fe]);
+        assert_eq!(jit.run(&mut a.0, &mut a.1, 0, &|_| false).0, 4);
+        // Another image with other code at the same address, the same epoch.
+        let mut b = machine(&mut Rng(3), &[0x2009, 0x2102, 0x2203, 0xe7fe]);
+        jit.run(&mut b.0, &mut b.1, 0, &|_| false);
+        assert_eq!(b.0.r[0], 9);
     }
 }
