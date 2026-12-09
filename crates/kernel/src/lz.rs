@@ -268,11 +268,19 @@ fn overlaps_code(frame: u32) -> bool {
 impl System {
     /// Applies a decoded symbol's effect on memory, `None` (and nothing written) when it cannot be done natively: a
     /// range that is not mapped, or one that reaches the routine's own code or its stack frame.
+    /// Whether `len` bytes from `lo` overlap the live frame, whose words the native run holds outside guest memory.
+    fn touches_frame(&self, lo: u32, len: u32, frame: u32) -> bool {
+        let (f, e) = (u64::from(frame), u64::from(frame) + u64::from(FRAME));
+        u64::from(lo) < e && f < u64::from(lo) + u64::from(len)
+    }
+
     fn apply_symbol(&mut self, symbol: Symbol, cur: u32, frame: u32) -> Option<()> {
         let hits = |lo: u32, len: u32| {
             let end = u64::from(lo) + u64::from(len);
-            let touches = |a: u32, b: u32| u64::from(lo) < u64::from(b) && u64::from(a) < end;
-            touches(ENTRY, END) || touches(frame, frame.wrapping_add(FRAME))
+            let touches = |a: u64, b: u64| u64::from(lo) < b && a < end;
+            // Full-width exclusive ends: a frame may end at the top of the address space.
+            touches(u64::from(ENTRY), u64::from(END))
+                || touches(u64::from(frame), u64::from(frame) + u64::from(FRAME))
         };
         match symbol {
             Symbol::Fail => Some(()),
@@ -288,7 +296,8 @@ impl System {
                 let (low_dst, low_src) = (cur.checked_sub(len)?, from.checked_sub(len)?);
                 self.memory.read(low_dst, len as usize).ok()?;
                 self.memory.read(low_src, len as usize).ok()?;
-                if hits(low_dst, len) {
+                // The source is read from guest memory the native decoder has not synchronised: not the frame.
+                if hits(low_dst, len) || self.touches_frame(low_src, len, frame) {
                     return None;
                 }
                 // One byte at a time, the last first, as the routine does: a copy that overlaps itself smears.
@@ -393,7 +402,11 @@ impl System {
             } else {
                 0
             };
+            // Compressed bytes consumed by the symbol: not the frame either.
+            let read = stream.src.wrapping_sub(decoded.after.src);
             if cost + decoded.cost + way_out > budget
+                || decoded.after.src > stream.src
+                || self.touches_frame(decoded.after.src, read, frame)
                 || self
                     .apply_symbol(decoded.symbol, stream.cur, frame)
                     .is_none()
@@ -925,5 +938,22 @@ mod tests {
         let whole = s.decode_symbol(start, 0, 0, true, u64::MAX).unwrap();
         assert!(whole.cost > 1200);
         assert!(s.decode_symbol(start, 0, 0, true, 300).is_none());
+    }
+
+    #[test]
+    fn a_stream_read_from_the_live_frame_is_left_to_the_interpreter() {
+        let Some(elf) = game() else { return };
+        let mut call = one_literal_call(DATA + 0x8000);
+        let sp = STACK + 0x800;
+        // The compressed bytes end inside the frame the call builds.
+        call.src = sp - FRAME - 1;
+        let (mut s, mut cpu) = ready(&elf, &call);
+        s.memory.write(call.src, &call.input).unwrap();
+        s.run_decompressor(&mut cpu, 10_000);
+        assert_eq!(
+            s.memory.read_u8(DATA + 0x8000).unwrap(),
+            0,
+            "decoded from the frame"
+        );
     }
 }

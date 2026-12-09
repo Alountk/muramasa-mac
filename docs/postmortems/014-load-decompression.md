@@ -24,7 +24,9 @@ state in the frame, as the interpreter would be; a symbol that would touch memor
 code or its frame is left, undone, to the interpreter; so is a call made while a memory watch is set (it reports each
 store), a frame that overlaps the routine, a frame that is not one mapped range, and a symbol whose chain of length
 fields costs more than what is left of the slice (it is not scanned to its end). Everything that can fail after the
-first byte is written is checked before it.
+first byte is written is checked before it. The compressed bytes a symbol reads and the bytes a copy reads from must not
+be the live frame either (the native run holds its cursor outside guest memory), and the range checks use full-width
+ends so a frame at the top of the address space is still protected.
 
 ## Test
 `the_replacement_leaves_what_the_interpreted_routine_leaves` runs 1500 random calls (random streams, output apart from
