@@ -700,7 +700,8 @@ impl Jit {
         c.asm.emit(mov_x(X20, 1));
         let mut ended = false;
         while (c.k as usize) < MAX_BLOCK && !ended {
-            if c.k > 0 && avoid(c.pc) {
+            // A block never wraps past the last guest address: its code is one linear interval.
+            if c.k > 0 && (avoid(c.pc) || c.pc < pc) {
                 break;
             }
             let op = c.mem.fetch_u16(c.pc).ok()?;
@@ -1088,5 +1089,38 @@ mod tests {
             jit.run(&mut cpu, &mut memory, 0, &|_| false);
             assert!(jit.blocks.len() <= MAX_BLOCKS);
         }
+    }
+
+    #[test]
+    fn a_block_does_not_wrap_past_the_last_guest_address() {
+        let build = || {
+            let mut memory = Memory::new();
+            memory.map(0xffff_fffc, 4).unwrap();
+            memory.map(0, 4).unwrap();
+            memory
+                .write(0xffff_fffc, &[0x81, 0x52, 0x01, 0x23])
+                .unwrap(); // strh r1, [r0, r2] ; movs r3, #1
+            memory.write(0, &[0x01, 0x24, 0xfe, 0xe7]).unwrap(); // movs r4, #1 ; b .
+            let mut cpu = Cpu::new(0xffff_fffc);
+            cpu.thumb = true;
+            // The store changes the instruction at 0 into `movs r4, #0x63`.
+            (cpu.r[0], cpu.r[1], cpu.r[2]) = (0, 0x2463, 0);
+            (cpu, memory)
+        };
+        let mut jit = Jit::new().unwrap();
+        let (mut a, mut ma) = build();
+        let (mut b, mut mb) = build();
+        let (n, e) = jit.run(&mut a, &mut ma, 0, &|_| false);
+        assert!(e.is_none());
+        for _ in 0..n {
+            b.step(&mut mb).unwrap();
+        }
+        assert_eq!(a, b);
+        // Going on one instruction at a time gives the interpreter's result for the wrapped instruction too.
+        for _ in 0..3 {
+            a.step(&mut ma).unwrap();
+            b.step(&mut mb).unwrap();
+        }
+        assert_eq!((a.r[4], b.r[4]), (0x63, 0x63));
     }
 }
