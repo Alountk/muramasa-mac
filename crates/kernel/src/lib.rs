@@ -841,6 +841,11 @@ impl System {
         self.jit_epoch += 1;
     }
 
+    /// How many instructions the last [`System::step`] executed: 1, or more when it ran a translated block.
+    pub fn last_step_instructions(&self) -> u64 {
+        self.last_steps
+    }
+
     /// Switches the dynamic recompiler on: guest code outside the native routines runs as translated blocks.
     /// `false` when the system gives no executable memory (the interpreter goes on alone).
     pub fn enable_jit(&mut self) -> bool {
@@ -861,6 +866,9 @@ impl System {
     /// Runs one instruction, or one import call when the CPU stands at an import stub, and switches threads when
     /// the call or the time slice asks for it. `cpu` always holds the running thread's registers.
     pub fn step(&mut self, cpu: &mut Cpu) -> Result<Event, SystemError> {
+        // Per dispatch, before any early return: what the driving loop may still spend, and what this step costs.
+        let room = std::mem::replace(&mut self.step_room, u64::MAX);
+        self.last_steps = 1;
         if cpu.r[15] == EXIT_SENTINEL {
             // A thread's entry function returned: `r0` is its exit status.
             self.kernel.exit_current(cpu.r[0] as i32, false);
@@ -908,8 +916,6 @@ impl System {
         }
         // Translated blocks: only where the interpreter would run plain instructions for a whole block, and with
         // the slice long enough that the scheduler sees the same boundaries as with the interpreter.
-        let room = std::mem::replace(&mut self.step_room, u64::MAX);
-        self.last_steps = 1;
         if self.watch.is_none()
             && cpu.thumb
             && cpu.it == 0

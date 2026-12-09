@@ -95,6 +95,10 @@ impl Drop for CodeArea {
 /// The most guest instructions in a block.
 pub const MAX_BLOCK: usize = 32;
 
+/// The most blocks kept (a block that is not worth translating is kept too, as a note not to try again); past it
+/// everything is dropped and made again as needed, so the cache cannot grow with the guest's code.
+const MAX_BLOCKS: usize = 1 << 16;
+
 /// What a block's code is called with: the CPU and the guest memory.
 type BlockFn = extern "C" fn(*mut Cpu, *mut Memory) -> u32;
 
@@ -590,7 +594,7 @@ impl Jit {
             None => true,
         };
         if stale {
-            if self.area.free() < 64 * 1024 {
+            if self.area.free() < 64 * 1024 || self.blocks.len() >= MAX_BLOCKS {
                 self.blocks.clear();
                 self.area.reset();
             }
@@ -858,5 +862,24 @@ mod tests {
         // ...a new one does not.
         let mut m = machine(&mut Rng(5), &program);
         assert_eq!(jit.run(&mut m.0, &mut m.1, 1, &|pc| pc == CODE + 4).0, 2);
+    }
+
+    #[test]
+    fn the_cache_does_not_grow_without_bound() {
+        let mut jit = Jit::new().unwrap();
+        let mut memory = Memory::new();
+        // A region of `b .` at every halfword: each pc is a block of one instruction, not worth translating.
+        let size = 2 * (MAX_BLOCKS as u32 + 1000);
+        memory.map(CODE, size).unwrap();
+        let bytes: Vec<u8> = (0..size / 2)
+            .flat_map(|_| 0xe7fe_u16.to_le_bytes())
+            .collect();
+        memory.write(CODE, &bytes).unwrap();
+        for i in 0..size / 2 {
+            let mut cpu = Cpu::new(CODE + 2 * i);
+            cpu.thumb = true;
+            jit.run(&mut cpu, &mut memory, 0, &|_| false);
+            assert!(jit.blocks.len() <= MAX_BLOCKS);
+        }
     }
 }

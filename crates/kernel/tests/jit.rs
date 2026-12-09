@@ -1,7 +1,7 @@
 //! Translated blocks behind `System::enable_jit` must not change what the driving loops promise.
 
 use cpu::Cpu;
-use kernel::{System, SystemError};
+use kernel::{System, SystemError, SCE_KERNEL_GET_PROCESS_TIME_WIDE};
 
 const CODE: u32 = 0x8100_0000;
 
@@ -58,4 +58,27 @@ fn a_block_that_fails_reports_the_interpreters_error() {
         matches!(e, SystemError::Cpu(cpu::Error::Access { address: 1, .. })),
         "{e:?}"
     );
+}
+
+#[test]
+fn an_import_after_a_block_counts_as_one_instruction() {
+    let mut s = System::new();
+    s.memory.map(CODE, 0x1000).unwrap();
+    s.memory.map(0x2000_0000, 0x1000).unwrap();
+    let stub = 0x9000_0000;
+    s.register_import(stub, "Test", SCE_KERNEL_GET_PROCESS_TIME_WIDE);
+    assert!(s.enable_jit());
+    // Thirty-one `movs r0, #7`, then `bx r3`: a block of 32 that ends at the import's stub.
+    let mut code: Vec<u8> = (0..31).flat_map(|_| [0x07, 0x20]).collect();
+    code.extend([0x18, 0x47]);
+    s.memory.write(CODE, &code).unwrap();
+    let mut cpu = Cpu::new(CODE);
+    cpu.thumb = true;
+    cpu.r[3] = stub | 1;
+    cpu.r[13] = 0x2000_0800;
+    cpu.r[14] = CODE | 1;
+    s.step(&mut cpu).unwrap();
+    assert_eq!(s.last_step_instructions(), 32);
+    s.step(&mut cpu).unwrap(); // the import
+    assert_eq!(s.last_step_instructions(), 1);
 }
