@@ -48,6 +48,10 @@ pub fn mov_x(rd: u32, rm: u32) -> u32 {
 pub fn adds_imm(rd: u32, rn: u32, imm: u32) -> u32 {
     0x3100_0000 | imm << 10 | rn << 5 | rd
 }
+/// `add wd, wn, #imm` (no flags).
+pub fn adds_imm_nf(rd: u32, rn: u32, imm: u32) -> u32 {
+    0x1100_0000 | imm << 10 | rn << 5 | rd
+}
 pub fn subs_imm(rd: u32, rn: u32, imm: u32) -> u32 {
     0x7100_0000 | imm << 10 | rn << 5 | rd
 }
@@ -106,6 +110,10 @@ pub fn bit(rd: u32, rn: u32, lsb: u32) -> u32 {
 pub fn cset(rd: u32, cond: u32) -> u32 {
     0x1a9f_07e0 | (cond ^ 1) << 12 | rd
 }
+/// `lsr xd, xn, #32`.
+pub fn lsr_x32(rd: u32, rn: u32) -> u32 {
+    0xd340_0000 | 32 << 16 | 63 << 10 | rn << 5 | rd
+}
 pub fn msr_nzcv(rt: u32) -> u32 {
     0xd51b_4200 | rt
 }
@@ -159,6 +167,10 @@ impl Asm {
     pub fn branch(&mut self, kind: Kind, label: usize, reg: u32) {
         self.fixups.push((self.code.len(), kind, label, reg));
         self.code.push(0);
+    }
+    /// `mov xd, xm`.
+    pub fn mov_x_from(&mut self, rd: u32, rm: u32) {
+        self.emit(mov_x(rd, rm));
     }
     /// Loads a 32-bit constant.
     pub fn mov32(&mut self, rd: u32, value: u32) {

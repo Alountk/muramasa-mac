@@ -164,6 +164,71 @@ extern "C" fn step_one(
 }
 
 /// Offset of guest register `r` in the `Cpu` (Rust is free to reorder fields).
+/// Memory access sizes and kinds the translated code asks the helpers for: 0 `u8`, 1 `u16`, 2 `u32`, 3 `i8`, 4 `i16`.
+const BYTE: u32 = 0;
+const HALF: u32 = 1;
+const WORD: u32 = 2;
+const SBYTE: u32 = 3;
+const SHALF: u32 = 4;
+
+/// Reads for translated code: the value in the low 32 bits, 0 in the high 32; or 1 in the high 32 when the access
+/// failed, with the interpreter's error left in `Shared`.
+extern "C" fn load(mem: *mut Memory, address: u32, kind: u32, shared: *mut Shared, pc: u32) -> u64 {
+    // SAFETY: the block was called with a live memory and owns its `Shared`.
+    let (mem, shared) = unsafe { (&*mem, &mut *shared) };
+    let value = match kind {
+        BYTE => mem.read_u8(address).map(u32::from),
+        HALF => mem.read_u16(address).map(u32::from),
+        WORD => mem.read_u32(address),
+        SBYTE => mem.read_u8(address).map(|v| v as i8 as i32 as u32),
+        _ => mem.read_u16(address).map(|v| v as i16 as i32 as u32),
+    };
+    match value {
+        Ok(v) => u64::from(v),
+        Err(_) => {
+            shared.error = Some(cpu::Error::Access { pc, address });
+            1 << 32
+        }
+    }
+}
+
+/// Writes for translated code. High 32 bits of the result: 0 done; 1 failed (error in `Shared`); 2 done, and the
+/// store reached the block's own code, so the block ends.
+extern "C" fn store(
+    mem: *mut Memory,
+    address: u32,
+    value: u32,
+    kind: u32,
+    shared: *mut Shared,
+    pc: u32,
+    copy: *const CodeCopy,
+    start: u32,
+) -> u64 {
+    // SAFETY: as for `load`; `copy` is the block's own code copy.
+    let (mem, shared, copy) = unsafe { (&mut *mem, &mut *shared, &*copy) };
+    let done = match kind {
+        BYTE => mem.write_u8(address, value as u8),
+        HALF => mem.write_u16(address, value as u16),
+        _ => mem.write_u32(address, value),
+    };
+    if done.is_err() {
+        shared.error = Some(cpu::Error::Access { pc, address });
+        return 1 << 32;
+    }
+    let size = match kind {
+        BYTE => 1,
+        HALF => 2,
+        _ => 4,
+    };
+    let (lo, hi) = (u64::from(address), u64::from(address) + size);
+    let (code_lo, code_hi) = (u64::from(start), u64::from(start) + 2 * copy.len as u64);
+    if lo < code_hi && code_lo < hi {
+        2 << 32
+    } else {
+        0
+    }
+}
+
 fn reg(r: u32) -> u32 {
     R + 4 * r
 }
@@ -189,6 +254,19 @@ struct Compiler<'a> {
     shared: *mut Shared,
     copy: *const CodeCopy,
     start: u32,
+    /// Exit stubs of memory accesses: failure label, end-of-block label, the pc and index of the instruction.
+    access_stubs: Vec<(usize, usize, u32, u32, bool)>,
+}
+
+/// Where a load or store reads or writes.
+#[derive(Clone, Copy)]
+enum Address {
+    /// A guest register plus a constant.
+    Offset(u32, u32),
+    /// Two guest registers.
+    Register(u32, u32),
+    /// A constant address.
+    Constant(u32),
 }
 
 const N: u32 = offset_of!(Cpu, n) as u32;
@@ -410,6 +488,54 @@ impl Compiler<'_> {
                 }
                 Form::Native
             }
+            // ldr rt, [pc, #imm8 * 4]
+            0b01001 => {
+                let address = (self.pc.wrapping_add(4) & !3).wrapping_add((op & 0xff) * 4);
+                self.load_op(WORD, op >> 8 & 7, Address::Constant(address));
+                Form::Native
+            }
+            // Load and store, register offset.
+            0b01010 | 0b01011 => {
+                let address = Address::Register(rm3, op >> 6 & 7);
+                match op >> 9 & 7 {
+                    0 => self.store_op(WORD, rd, address),
+                    1 => self.store_op(HALF, rd, address),
+                    2 => self.store_op(BYTE, rd, address),
+                    3 => self.load_op(SBYTE, rd, address),
+                    4 => self.load_op(WORD, rd, address),
+                    5 => self.load_op(HALF, rd, address),
+                    6 => self.load_op(BYTE, rd, address),
+                    _ => self.load_op(SHALF, rd, address),
+                }
+                Form::Native
+            }
+            // Load and store, immediate offset: word, byte, halfword.
+            0b01100..=0b10001 => {
+                let imm = op >> 6 & 0x1f;
+                let load = op >> 11 & 1 != 0;
+                let (kind, scale) = match op >> 12 {
+                    6 => (WORD, 4),
+                    7 => (BYTE, 1),
+                    _ => (HALF, 2),
+                };
+                let address = Address::Offset(rm3, imm * scale);
+                if load {
+                    self.load_op(kind, rd, address);
+                } else {
+                    self.store_op(kind, rd, address);
+                }
+                Form::Native
+            }
+            // str/ldr rt, [sp, #imm8 * 4]
+            0b10010 | 0b10011 => {
+                let address = Address::Offset(13, (op & 0xff) * 4);
+                if op >> 11 & 1 == 0 {
+                    self.store_op(WORD, op >> 8 & 7, address);
+                } else {
+                    self.load_op(WORD, op >> 8 & 7, address);
+                }
+                Form::Native
+            }
             // b label
             0b11100 => {
                 let offset = ((((op & 0x7ff) as i32) << 21) >> 20) as u32;
@@ -456,6 +582,66 @@ impl Compiler<'_> {
             }
             _ => Form::Interpret,
         }
+    }
+
+    /// A load of `kind` from `[base register + offset]` into `rt` (`base` is a guest register, or `None` for the
+    /// constant address `constant`).
+    fn load_op(&mut self, kind: u32, rt: u32, address: Address) {
+        self.address(address);
+        self.asm.mov_x_from(0, X20);
+        self.asm.mov32(2, kind);
+        self.asm.mov64(3, self.shared as usize as u64);
+        self.asm.mov32(4, self.pc);
+        self.asm.mov64(X16, load as *const () as usize as u64);
+        self.asm.emit(blr(X16));
+        self.after_access(false);
+        self.store(0, rt);
+    }
+
+    fn store_op(&mut self, kind: u32, rt: u32, address: Address) {
+        self.address(address);
+        self.load(2, rt);
+        self.asm.mov_x_from(0, X20);
+        self.asm.mov32(3, kind);
+        self.asm.mov64(4, self.shared as usize as u64);
+        self.asm.mov32(5, self.pc);
+        self.asm.mov64(6, self.copy as usize as u64);
+        self.asm.mov32(7, self.start);
+        self.asm.mov64(X16, store as *const () as usize as u64);
+        self.asm.emit(blr(X16));
+        self.after_access(true);
+    }
+
+    /// Puts the address in `w1`.
+    fn address(&mut self, address: Address) {
+        match address {
+            Address::Offset(base, imm) => {
+                self.load(1, base);
+                if imm != 0 {
+                    self.asm.emit(adds_imm_nf(1, 1, imm));
+                }
+            }
+            Address::Register(base, index) => {
+                self.load(1, base);
+                self.load(9, index);
+                self.asm.emit(add_reg(1, 1, 9));
+            }
+            Address::Constant(c) => self.asm.mov32(1, c),
+        }
+    }
+
+    /// After a helper: a failure leaves the block with the error; a store into the block's own code ends it.
+    fn after_access(&mut self, can_end: bool) {
+        self.asm.emit(lsr_x32(9, 0));
+        let carry_on = self.asm.label();
+        self.asm.branch(Kind::Cbz, carry_on, 9);
+        let (fail, ends) = (self.asm.label(), self.asm.label());
+        self.asm.emit(subs_imm(31, 9, 1));
+        self.asm.branch(Kind::Cond(EQ), fail, 0);
+        self.asm.branch(Kind::B, ends, 0);
+        self.access_stubs
+            .push((fail, ends, self.pc, self.k, can_end));
+        self.asm.bind(carry_on);
     }
 
     /// Emits a call to the interpreter for the instruction at `self.pc`, `length` bytes long.
@@ -505,6 +691,7 @@ impl Jit {
             shared: &mut *self.shared,
             copy: &*copy,
             start: pc,
+            access_stubs: Vec::new(),
         };
         c.exit = c.asm.label();
         c.asm.emit(PROLOGUE_1);
@@ -554,6 +741,20 @@ impl Jit {
         c.asm.emit(EPILOGUE_1);
         c.asm.emit(EPILOGUE_2);
         c.asm.emit(RET);
+        // The memory accesses' stubs: leaving with the error (the instruction did not complete), or after a store
+        // that reached the block's own code (it completed; the next pc is the next instruction's).
+        for (fail, ends, pc, k, _) in std::mem::take(&mut c.access_stubs) {
+            c.asm.bind(fail);
+            c.asm.mov32(8, pc);
+            c.asm.emit(str(8, X19, PC));
+            c.asm.mov32(0, k);
+            c.asm.branch(Kind::B, exit, 0);
+            c.asm.bind(ends);
+            c.asm.mov32(8, pc.wrapping_add(2));
+            c.asm.emit(str(8, X19, PC));
+            c.asm.mov32(0, k + 1);
+            c.asm.branch(Kind::B, exit, 0);
+        }
         // The interpreter stubs: `w0` is 0 (not executed) or 2 (executed, and the block ends).
         for (label, k) in std::mem::take(&mut c.stubs) {
             c.asm.bind(label);
@@ -676,7 +877,7 @@ mod tests {
     /// A random 16-bit instruction, mostly of the forms the translation runs itself.
     fn instruction(rng: &mut Rng) -> Vec<u16> {
         let r = rng.next() as u16;
-        let op = match rng.below(17) {
+        let op = match rng.below(20) {
             0..=2 => r & 0x07ff | (rng.below(3) as u16) << 11, // shifts by immediate
             3 | 4 => 0x1800 | r & 0x07ff,                      // adds/subs
             5..=7 => 0x2000 | r & 0x1fff,                      // mov/cmp/add/sub imm8
@@ -686,6 +887,9 @@ mod tests {
             12 => 0xb000 | r & 0x0fff, // misc: sp adjust, cbz, push/pop, it ...
             13 => return vec![0xf240 | r & 0xf, r & 0x0fff], // movw
             14 => 0xd000 | (r & 0x00ff) | (rng.below(14) as u16) << 8, // b<cond>
+            16 => 0x5000 | r & 0x0fff, // load/store, register offset
+            17 => 0x8000 | r & 0x1fff, // halfword and sp-relative
+            18 => 0x4800 | r & 0x07ff, // ldr literal
             15 => 0xb100 | r & 0x0eff | (rng.below(2) as u16) << 11, // cbz/cbnz
             _ => 0xe000 | r & 0x07ff,  // b
         };
@@ -698,6 +902,9 @@ mod tests {
         memory.map(DATA, 0x1000).unwrap();
         let bytes: Vec<u8> = program.iter().flat_map(|h| h.to_le_bytes()).collect();
         memory.write(CODE, &bytes).unwrap();
+        // Data with high bits set, so the sign-extending loads show.
+        let data: Vec<u8> = (0..0x1000).map(|_| rng.next() as u8).collect();
+        memory.write(DATA, &data).unwrap();
         let mut cpu = Cpu::new(CODE);
         cpu.thumb = true;
         for r in 0..13 {
