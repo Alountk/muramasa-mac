@@ -870,7 +870,7 @@ fn emulate(
             |cpu, _| {
                 if sampling.get() {
                     ticks.set(ticks.get().wrapping_add(1));
-                    if ticks.get() % 61 == 0 {
+                    if ticks.get().is_multiple_of(61) {
                         *histogram.borrow_mut().entry(cpu.r[15] & !63).or_default() += 1;
                     }
                 }
