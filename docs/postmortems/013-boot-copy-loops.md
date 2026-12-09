@@ -26,7 +26,7 @@ Result on the start-up (unpaced, same machine): first picture 2.3 s -> 0.5 s, 30
 
 ## Remaining
 About three quarters of the interpreted time after this is one function near `0x81269c10` (a decompression loop);
-replacing it needs its format understood and is not done here.
+replacing it needs its format understood and is not done here (done in 014).
 
 ## Prevention
 Profile before optimising the interpreter itself: the time was in a handful of loops, not spread over the instruction set.
