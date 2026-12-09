@@ -98,8 +98,17 @@ impl System {
             .is_ok_and(|code| fnv1a(code) == CODE_HASH)
     }
 
-    /// Decodes the symbol at `s` from reads alone. `None` when a read cannot be done (the interpreter takes over).
-    fn decode_symbol(&self, s: Stream, a_flag: u32, zero: u32, first: bool) -> Option<Decoded> {
+    /// Decodes the symbol at `s` from reads alone. `None` when a read cannot be done, or when the symbol already costs
+    /// more than `limit` instructions (a long chain of all-ones fields is not scanned to its end): the interpreter
+    /// takes over.
+    fn decode_symbol(
+        &self,
+        s: Stream,
+        a_flag: u32,
+        zero: u32,
+        first: bool,
+        limit: u64,
+    ) -> Option<Decoded> {
         let mut cost: u64 = if first { 5 } else { 4 };
         let (mut src, mut bits, mut acc) = (s.src, s.bits, s.acc);
         if bits <= 0x18 {
@@ -193,6 +202,9 @@ impl System {
                             }
                             base = base.wrapping_add(0xff);
                             cost += 12;
+                            if cost > limit {
+                                return None;
+                            }
                             shifted = word << 8;
                             at = at.wrapping_sub(1);
                         }
@@ -248,6 +260,11 @@ impl System {
     }
 }
 
+/// Whether a frame at `frame` would overlap the routine's code.
+fn overlaps_code(frame: u32) -> bool {
+    u64::from(frame) < u64::from(END) && u64::from(ENTRY) < u64::from(frame) + u64::from(FRAME)
+}
+
 impl System {
     /// Applies a decoded symbol's effect on memory, `None` (and nothing written) when it cannot be done natively: a
     /// range that is not mapped, or one that reaches the routine's own code or its stack frame.
@@ -289,7 +306,8 @@ impl System {
     /// interpreter has to run this call (not Thumb, inside an IT block, an odd return address, an unmapped frame,
     /// or no symbol to decode natively).
     pub(crate) fn run_decompressor(&mut self, cpu: &mut Cpu, budget: u64) -> Option<u64> {
-        if !cpu.thumb || cpu.it != 0 || !self.decompressor_matches() {
+        // A memory watch reports each store that changes the watched bytes: left to the interpreter.
+        if self.watch.is_some() || !cpu.thumb || cpu.it != 0 || !self.decompressor_matches() {
             return None;
         }
         let entering = cpu.r[15] == ENTRY;
@@ -311,6 +329,9 @@ impl System {
                 return None;
             }
             frame = sp.wrapping_sub(FRAME);
+            if overlaps_code(frame) {
+                return None;
+            }
             let mut bytes = [0u8; FRAME as usize];
             let words = [0, dst, stop, stop, 0, a, 0];
             for (i, w) in words.iter().enumerate() {
@@ -338,6 +359,11 @@ impl System {
             }
         } else {
             frame = cpu.r[13];
+            // Everything after the first symbol is written must succeed: the whole frame is one mapped range that
+            // does not reach the routine's code.
+            if overlaps_code(frame) || self.memory.read(frame, FRAME as usize).is_err() {
+                return None;
+            }
             x = self.memory.read_u32(frame.wrapping_add(4)).ok()?;
             end = self.memory.read_u32(frame.wrapping_add(8)).ok()?;
             a_flag = self.memory.read_u32(frame.wrapping_add(0x14)).ok()?;
@@ -352,7 +378,9 @@ impl System {
         }
         let mut symbols = 0u32;
         loop {
-            let Some(decoded) = self.decode_symbol(stream, a_flag, zero, first) else {
+            let Some(decoded) =
+                self.decode_symbol(stream, a_flag, zero, first, budget.saturating_sub(cost))
+            else {
                 break;
             };
             let leaving = match decoded.symbol {
@@ -432,7 +460,8 @@ mod tests {
     /// The game's executable, for the routine's own code and its table: `MURAMASA_GAME_ELF=path`. Without it the
     /// tests that need the code return at once (the repository does not hold the game).
     fn game() -> Option<Vec<u8>> {
-        std::env::var_os("MURAMASA_GAME_ELF").and_then(|p| std::fs::read(p).ok())
+        let path = std::env::var_os("MURAMASA_GAME_ELF")?;
+        Some(std::fs::read(&path).unwrap_or_else(|e| panic!("MURAMASA_GAME_ELF {path:?}: {e}")))
     }
 
     /// Bytes of the executable's loaded segments at guest address `va`.
@@ -806,5 +835,95 @@ mod tests {
         s.install_accelerators();
         assert!(!s.hooks.contains_key(&ENTRY));
         assert!(!s.hooks.contains_key(&RESUME));
+    }
+
+    /// One literal and nothing else as a call: its input, with room to read ahead.
+    fn one_literal_call(dst: u32) -> Call {
+        let mut bits = Bits(Vec::new());
+        bits.literal(0x5a);
+        let input = bits.bytes();
+        Call {
+            src: DATA + 0x2000,
+            src_len: input.len() as u32,
+            dst,
+            produced: 1,
+            input,
+            fill: vec![0; DATA_SIZE as usize],
+        }
+    }
+
+    /// A hooked system with a call ready at the routine's entry, not yet run.
+    fn ready(elf: &[u8], call: &Call) -> (System, Cpu) {
+        let mut s = system(elf, true);
+        s.memory.write(call.src, &call.input).unwrap();
+        let sp = STACK + 0x800;
+        s.memory.write_u32(sp, call.produced).unwrap();
+        let mut cpu = Cpu::new(ENTRY);
+        cpu.thumb = true;
+        (cpu.r[1], cpu.r[2], cpu.r[3]) = (call.src, call.src_len, call.dst);
+        cpu.r[13] = sp;
+        cpu.r[14] = RETURN_SENTINEL | 1;
+        (s, cpu)
+    }
+
+    #[test]
+    fn the_hooks_run_the_routine_natively() {
+        // The equivalence tests pass whatever the hooks do, if they decline every call: this one does not.
+        let Some(elf) = game() else { return };
+        let call = one_literal_call(DATA + 0x8000);
+        let (mut s, mut cpu) = ready(&elf, &call);
+        let before = s.kernel.steps;
+        s.step(&mut cpu).unwrap();
+        assert!(s.kernel.steps - before > 20, "the call was interpreted");
+        assert_eq!(s.memory.read_u8(DATA + 0x8000).unwrap(), 0x5a);
+        assert_eq!(cpu.r[15], RETURN_SENTINEL);
+        // Cut short: the first slice leaves the CPU in the loop, the second goes on from there.
+        let (mut s, mut cpu) = ready(&elf, &call);
+        let first = s.run_decompressor(&mut cpu, 30).unwrap();
+        assert!(first <= 30 && cpu.r[15] == HEAD, "{first} {:#x}", cpu.r[15]);
+        let more = s.run_decompressor(&mut cpu, 200).unwrap();
+        assert!(more > 0 && cpu.r[15] == RETURN_SENTINEL);
+        assert_eq!(s.memory.read_u8(DATA + 0x8000).unwrap(), 0x5a);
+    }
+
+    #[test]
+    fn a_memory_watch_or_a_frame_over_the_code_keeps_the_call_interpreted() {
+        let Some(elf) = game() else { return };
+        let call = one_literal_call(DATA + 0x8000);
+        let (mut s, mut cpu) = ready(&elf, &call);
+        s.set_watch(Some(DATA + 0x8000));
+        assert!(s.run_decompressor(&mut cpu, 10_000).is_none());
+        s.set_watch(None);
+        // A frame that would overwrite the routine's last instruction.
+        cpu.r[13] = END - 8 + FRAME;
+        assert!(s.run_decompressor(&mut cpu, 10_000).is_none());
+        cpu.r[13] = STACK + 0x800;
+        assert!(s.run_decompressor(&mut cpu, 10_000).is_some());
+    }
+
+    #[test]
+    fn a_long_chain_of_length_fields_is_not_scanned_past_the_budget() {
+        // Needs only the table, which is known: entry `n` is `1 << (n - 1)`.
+        let mut s = System::new();
+        s.memory.map(MASKS & !0xfff, 0x1000).unwrap();
+        let table: Vec<u8> = (0..40u32)
+            .flat_map(|n| (if n == 0 { 0 } else { 1u32 << (n - 1).min(31) }).to_le_bytes())
+            .collect();
+        s.memory.write(MASKS, &table).unwrap();
+        s.memory.map(DATA, DATA_SIZE).unwrap();
+        // A copy whose length asks for a hundred all-ones fields.
+        let mut bits = Bits(Vec::new());
+        bits.copy(5, 41 + 255 * 100 + 3);
+        let input = bits.bytes();
+        s.memory.write(DATA + 0x2000, &input).unwrap();
+        let start = Stream {
+            cur: DATA + 0x20000,
+            src: DATA + 0x2000 + input.len() as u32,
+            bits: 0,
+            acc: 0,
+        };
+        let whole = s.decode_symbol(start, 0, 0, true, u64::MAX).unwrap();
+        assert!(whole.cost > 1200);
+        assert!(s.decode_symbol(start, 0, 0, true, 300).is_none());
     }
 }

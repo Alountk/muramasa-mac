@@ -6,7 +6,7 @@ milliseconds at a time, at game seconds 36, 51-53, 66, 77-80 and 100 of the reco
 well.
 
 ## Cause
-A program-counter histogram (`MURAMASA_PLAYER_PCHIST=from-to`, game seconds) over those windows put 60 to 77 % of the
+A program-counter histogram (`MURAMASA_PLAYER_PCHIST=from-to`, game seconds; taken on the revision before this one, with the recorded combat session and these windows: from this revision on, a native run is a single observed step, so the flag no longer samples inside it) over those windows put 60 to 77 % of the
 interpreted instructions in one routine, `0x81269bf0`-`0x81269e3f`: the decompression loop that postmortem 013 left
 for later. It decodes in place and backwards: a bit stream read from the end of its input, symbols of a flag bit
 followed by a byte or by a copy (13-bit distance, a length coded in 2, 3 and 5 bits and then a chain of 8-bit fields),
@@ -21,7 +21,10 @@ virtual clock are what the interpreted run gives. It is used only when the routi
 was written from. A call is replaced from its first instruction (the stack frame is built here), runs symbol by
 symbol as far as the time slice allows, and leaves the CPU at the second instruction of the decoding loop with the
 state in the frame, as the interpreter would be; a symbol that would touch memory that is not mapped, the routine's own
-code or its frame is left, undone, to the interpreter.
+code or its frame is left, undone, to the interpreter; so is a call made while a memory watch is set (it reports each
+store), a frame that overlaps the routine, a frame that is not one mapped range, and a symbol whose chain of length
+fields costs more than what is left of the slice (it is not scanned to its end). Everything that can fail after the
+first byte is written is checked before it.
 
 ## Test
 `the_replacement_leaves_what_the_interpreted_routine_leaves` runs 1500 random calls (random streams, output apart from
@@ -30,7 +33,10 @@ caller can rely on, the flags, the return, the whole memory area and the instruc
 with calls longer than a time slice; a third with streams built to use every length code, including chains of all-ones
 fields. Changing any one of the translator's constants (a copy's cost, the base of a length code, the chain's step)
 fails them. They need the game's executable (`MURAMASA_GAME_ELF=path`), which the repository does not hold: without it
-they return at once, so CI does not run them.
+they return at once, so CI does not run them (a path that cannot be read fails them). Two more tests pin that the hooks
+run the routine natively (an instruction count above the interpreter-free minimum, and a run cut short that goes on)
+and that a watch or an overlapping frame keeps the call interpreted; the chain-length test needs only the table and
+runs everywhere.
 
 Result on the recorded combat session (same machine, window at 2x): the game lags the wall clock by 1.4 s at 120 s
 instead of 6.3 s, the longest stall after the start drops from 644 to 293 ms and the stalls over 50 ms add up to 4.6 s
