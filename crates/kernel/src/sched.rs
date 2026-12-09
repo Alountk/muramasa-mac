@@ -274,7 +274,10 @@ impl Kernel {
                 .filter_map(|t| t.deadline)
                 .min();
             match earliest {
-                Some(deadline) => self.steps = self.steps.max(steps_at(deadline)),
+                Some(deadline) => match steps_at(deadline) {
+                    Some(steps) => self.steps = self.steps.max(steps),
+                    None => return Err(Error::Deadlock),
+                },
                 None => return Err(Error::Deadlock),
             }
         }
@@ -576,10 +579,10 @@ fn user_priority(value: u32) -> i32 {
     }
 }
 
-/// The step count at which the virtual clock reads `microseconds`; saturates instead of wrapping, so that a huge
-/// guest timeout is a far-off deadline and not an idle jump that goes backwards or panics.
-pub(crate) fn steps_at(microseconds: u64) -> u64 {
-    microseconds.saturating_mul(STEPS_PER_US)
+/// The step count at which the virtual clock reads `microseconds`, or `None` when the clock cannot count that far: no
+/// thread could ever wake at such a deadline, and an idle jump to a saturated count would repeat without progress.
+pub(crate) fn steps_at(microseconds: u64) -> Option<u64> {
+    microseconds.checked_mul(STEPS_PER_US)
 }
 
 #[cfg(test)]
@@ -587,10 +590,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_huge_deadline_saturates_instead_of_wrapping() {
-        assert_eq!(steps_at(10), 10 * STEPS_PER_US);
-        assert_eq!(steps_at(u64::MAX / 2), u64::MAX);
-        assert_eq!(steps_at(u64::MAX), u64::MAX);
+    fn a_deadline_beyond_the_clocks_range_has_no_step_count() {
+        assert_eq!(steps_at(10), Some(10 * STEPS_PER_US));
+        assert_eq!(
+            steps_at(u64::MAX / STEPS_PER_US),
+            Some(u64::MAX / STEPS_PER_US * STEPS_PER_US)
+        );
+        assert_eq!(steps_at(u64::MAX / STEPS_PER_US + 1), None);
     }
 
     /// The clock is a measured compromise (postmortem 016): a change of it changes how long the game's loading and heavy
