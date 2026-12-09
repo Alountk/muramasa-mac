@@ -748,6 +748,9 @@ fn emulate(
                     render_stats.max_gap_us.load(Ordering::Relaxed) as f64 / 1000.0,
                     render_stats.long_gaps.load(Ordering::Relaxed)
                 );
+                if let Some(jit) = system.jit_stats() {
+                    eprintln!("-- {jit}");
+                }
             }
             if paced {
                 pace(

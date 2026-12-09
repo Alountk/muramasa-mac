@@ -841,6 +841,11 @@ impl System {
         self.jit_epoch += 1;
     }
 
+    /// The translator's counters, when `MURAMASA_JIT_STATS` is set.
+    pub fn jit_stats(&self) -> Option<String> {
+        self.jit.as_ref().and_then(|j| j.stats())
+    }
+
     /// How many instructions the last [`System::step`] executed: 1, or more when it ran a translated block.
     pub fn last_step_instructions(&self) -> u64 {
         self.last_steps

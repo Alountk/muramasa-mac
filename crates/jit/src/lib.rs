@@ -132,6 +132,14 @@ type Map<V> = HashMap<u32, V, std::hash::BuildHasherDefault<AddressHasher>>;
 struct Shared {
     /// The first error an interpreted instruction raised; `run` hands it to the caller.
     error: Option<cpu::Error>,
+    /// Counters for `MURAMASA_JIT_STATS` (kept only when `profile` is set): blocks entered, guest instructions run in
+    /// them, instructions interpreted inside blocks, loads and stores done by helpers.
+    profile: bool,
+    blocks: u64,
+    instructions: u64,
+    interpreted: u64,
+    /// The interpreted instructions by class (first halfword, low bits masked).
+    classes: HashMap<u16, u64>,
 }
 
 /// The dynamic recompiler: translates guest basic blocks to AArch64 and runs them.
@@ -161,6 +169,16 @@ extern "C" fn step_one(
     // outlives the call.
     let (cpu, mem, shared) = unsafe { (&mut *cpu, &mut *mem, &mut *shared) };
     cpu.r[15] = pc;
+    if shared.profile {
+        shared.interpreted += 1;
+        let op = mem.fetch_u16(pc).unwrap_or(0);
+        let class = if op >> 11 >= 0b11101 {
+            op & 0xffc0
+        } else {
+            op & 0xff00
+        };
+        *shared.classes.entry(class).or_default() += 1;
+    }
     match cpu.step(mem) {
         Ok(()) if cpu.r[15] == next && cpu.it == 0 && cpu.thumb => {
             // An instruction that wrote guest code ends the block: the rest may be stale.
@@ -236,6 +254,23 @@ extern "C" fn store(
     }
 }
 
+/// A modified immediate (the manual's `ThumbExpandImm`): the value and the carry it makes (`None`: the flag stays).
+fn expand_immediate(imm12: u32) -> (u32, Option<bool>) {
+    let byte = imm12 & 0xff;
+    if imm12 >> 10 == 0 {
+        let value = match imm12 >> 8 & 3 {
+            0 => byte,
+            1 => byte << 16 | byte,
+            2 => byte << 24 | byte << 8,
+            _ => byte * 0x0101_0101,
+        };
+        (value, None)
+    } else {
+        let value = (0x80 | (imm12 & 0x7f)).rotate_right(imm12 >> 7);
+        (value, Some(value >> 31 != 0))
+    }
+}
+
 fn reg(r: u32) -> u32 {
     R + 4 * r
 }
@@ -253,6 +288,8 @@ enum Form {
 struct Compiler<'a> {
     asm: Asm,
     pc: u32,
+    /// The length in bytes of the instruction being translated.
+    len: u32,
     /// Instructions emitted so far in this block (the index of the one being translated).
     k: u32,
     exit: usize,
@@ -260,7 +297,7 @@ struct Compiler<'a> {
     mem: &'a Memory,
     shared: *mut Shared,
     /// Exit stubs of memory accesses: failure label, end-of-block label, the pc and index of the instruction.
-    access_stubs: Vec<(usize, usize, u32, u32, bool)>,
+    access_stubs: Vec<(usize, usize, u32, u32, u32)>,
 }
 
 /// Where a load or store reads or writes.
@@ -268,8 +305,8 @@ struct Compiler<'a> {
 enum Address {
     /// A guest register plus a constant.
     Offset(u32, u32),
-    /// Two guest registers.
-    Register(u32, u32),
+    /// A guest register plus another shifted left by a constant.
+    Register(u32, u32, u32),
     /// A constant address.
     Constant(u32),
 }
@@ -501,7 +538,7 @@ impl Compiler<'_> {
             }
             // Load and store, register offset.
             0b01010 | 0b01011 => {
-                let address = Address::Register(rm3, op >> 6 & 7);
+                let address = Address::Register(rm3, op >> 6 & 7, 0);
                 match op >> 9 & 7 {
                     0 => self.store_op(WORD, rd, address),
                     1 => self.store_op(HALF, rd, address),
@@ -540,6 +577,53 @@ impl Compiler<'_> {
                     self.load_op(WORD, op >> 8 & 7, address);
                 }
                 Form::Native
+            }
+            // adr rd, label | add rd, sp, #imm8 * 4
+            0b10100 => {
+                let value = (self.pc.wrapping_add(4) & !3).wrapping_add((op & 0xff) * 4);
+                self.asm.mov32(8, value);
+                self.store(8, op >> 8 & 7);
+                Form::Native
+            }
+            0b10101 => {
+                self.load(8, 13);
+                self.asm.emit(adds_imm_nf(8, 8, (op & 0xff) * 4));
+                self.store(8, op >> 8 & 7);
+                Form::Native
+            }
+            // add sp, sp, #imm7 * 4 | sub sp, sp, #imm7 * 4
+            0b10110 if op >> 8 & 0xf == 0 => {
+                self.load(8, 13);
+                let imm = (op & 0x7f) * 4;
+                self.asm.emit(if op >> 7 & 1 == 0 {
+                    adds_imm_nf(8, 8, imm)
+                } else {
+                    sub_imm(8, 8, imm)
+                });
+                self.store(8, 13);
+                Form::Native
+            }
+            // bx rm | blx rm, to a Thumb address (anything else is the interpreter's)
+            0b01000
+                if op >> 10 & 1 == 1 && op >> 8 & 3 == 3 && op & 7 == 0 && op >> 3 & 0xf != 15 =>
+            {
+                let rm = op >> 3 & 0xf;
+                self.load(8, rm);
+                let arm = self.asm.label();
+                self.asm.branch(Kind::Tbz(0), arm, 8);
+                if op >> 7 & 1 != 0 {
+                    self.asm.mov32(9, self.pc.wrapping_add(2) | 1);
+                    self.store(9, 14);
+                }
+                self.asm.mov32(9, !1);
+                self.asm.emit(and_reg(8, 8, 9));
+                self.asm.emit(str(8, X19, PC));
+                self.asm.mov32(0, self.k + 1);
+                self.asm.branch(Kind::B, self.exit, 0);
+                // Not a Thumb target: nothing has been done; the interpreter takes this instruction.
+                self.asm.bind(arm);
+                self.leave(self.pc, self.k);
+                Form::Last
             }
             // b label
             0b11100 => {
@@ -599,7 +683,7 @@ impl Compiler<'_> {
         self.asm.mov32(4, self.pc);
         self.asm.mov64(X16, load as *const () as usize as u64);
         self.asm.emit(blr(X16));
-        self.after_access(false);
+        self.after_access();
         self.store(0, rt);
     }
 
@@ -612,7 +696,7 @@ impl Compiler<'_> {
         self.asm.mov32(5, self.pc);
         self.asm.mov64(X16, store as *const () as usize as u64);
         self.asm.emit(blr(X16));
-        self.after_access(true);
+        self.after_access();
     }
 
     /// Puts the address in `w1`.
@@ -624,17 +708,17 @@ impl Compiler<'_> {
                     self.asm.emit(adds_imm_nf(1, 1, imm));
                 }
             }
-            Address::Register(base, index) => {
+            Address::Register(base, index, shift) => {
                 self.load(1, base);
                 self.load(9, index);
-                self.asm.emit(add_reg(1, 1, 9));
+                self.asm.emit(add_reg_lsl(1, 1, 9, shift));
             }
             Address::Constant(c) => self.asm.mov32(1, c),
         }
     }
 
     /// After a helper: a failure leaves the block with the error; a store into the block's own code ends it.
-    fn after_access(&mut self, can_end: bool) {
+    fn after_access(&mut self) {
         self.asm.emit(lsr_x32(9, 0));
         let carry_on = self.asm.label();
         self.asm.branch(Kind::Cbz, carry_on, 9);
@@ -643,8 +727,205 @@ impl Compiler<'_> {
         self.asm.branch(Kind::Cond(EQ), fail, 0);
         self.asm.branch(Kind::B, ends, 0);
         self.access_stubs
-            .push((fail, ends, self.pc, self.k, can_end));
+            .push((fail, ends, self.pc, self.k, self.len));
         self.asm.bind(carry_on);
+    }
+
+    /// Translates the 32-bit instruction at `self.pc` (halfwords `h`, `l`), or says it cannot.
+    fn native32(&mut self, h: u16, l: u16) -> Form {
+        let (h32, l32) = (u32::from(h), u32::from(l));
+        let (rn, rd) = (h32 & 0xf, l32 >> 8 & 0xf);
+        // Load and store with a 12-bit offset or a register offset (the other forms, with write-back, are the
+        // interpreter's).
+        if h & 0xfe00 == 0xf800 {
+            let (signed, imm12_form, size, load) = (
+                h >> 8 & 1 != 0,
+                h >> 7 & 1 != 0,
+                h >> 5 & 3,
+                h >> 4 & 1 != 0,
+            );
+            let rt = l32 >> 12;
+            if size == 3 || (signed && (!load || size == 2)) || rt == 15 {
+                return Form::Interpret;
+            }
+            let address = if rn == 15 {
+                // Only the literal loads; the interpreter refuses a store relative to the pc.
+                if !load {
+                    return Form::Interpret;
+                }
+                let base = self.pc.wrapping_add(4) & !3;
+                let imm12 = l32 & 0xfff;
+                Address::Constant(if imm12_form {
+                    base.wrapping_add(imm12)
+                } else {
+                    base.wrapping_sub(imm12)
+                })
+            } else if imm12_form {
+                Address::Offset(rn, l32 & 0xfff)
+            } else if l >> 6 & 0x3f == 0 && !matches!(l & 0xf, 13 | 15) {
+                Address::Register(rn, l32 & 0xf, l32 >> 4 & 3)
+            } else {
+                return Form::Interpret;
+            };
+            let kind = match (size, signed) {
+                (0, false) => BYTE,
+                (0, true) => SBYTE,
+                (1, false) => HALF,
+                (1, true) => SHALF,
+                _ => WORD,
+            };
+            if load {
+                self.load_op(kind, rt, address);
+            } else {
+                self.store_op(kind, rt, address);
+            }
+            return Form::Native;
+        }
+        // The barrier instructions are not branches.
+        if h == 0xf3bf {
+            return Form::Interpret;
+        }
+        let op1 = h >> 11 & 3;
+        if op1 == 2 && l >> 15 == 1 {
+            return self.branch32(h32, l32);
+        }
+        if op1 == 2 && l >> 15 == 0 {
+            let imm12 = (h32 >> 10 & 1) << 11 | (l32 >> 12 & 7) << 8 | (l32 & 0xff);
+            if h >> 9 & 1 == 0 {
+                return self.modified_immediate(h32, l32, imm12);
+            }
+            // Plain binary immediate: addw, subw, movw, movt.
+            return match h >> 4 & 0x1f {
+                kind @ (0 | 10) if rn != 15 && rd != 15 => {
+                    self.load(8, rn);
+                    self.asm.emit(if kind == 0 {
+                        adds_imm_nf(8, 8, imm12)
+                    } else {
+                        sub_imm(8, 8, imm12)
+                    });
+                    self.store(8, rd);
+                    Form::Native
+                }
+                4 if rd != 15 && rd != 13 => {
+                    self.asm.mov32(8, (h32 & 0xf) << 12 | imm12);
+                    self.store(8, rd);
+                    Form::Native
+                }
+                12 if rd != 15 && rd != 13 => {
+                    // movt: the high half from the instruction, the low half kept.
+                    let imm16 = (h32 & 0xf) << 12 | imm12;
+                    self.load(8, rd);
+                    self.asm.emit(movk(8, imm16, 1));
+                    self.store(8, rd);
+                    Form::Native
+                }
+                _ => Form::Interpret,
+            };
+        }
+        Form::Interpret
+    }
+
+    /// `b.w`, `b<cond>.w` and `bl` (not `blx`, which changes state).
+    fn branch32(&mut self, h: u32, l: u32) -> Form {
+        let (s, j1, j2) = (h >> 10 & 1, l >> 13 & 1, l >> 11 & 1);
+        let sign = |value: u32, bits: u32| ((value << (32 - bits)) as i32 >> (32 - bits)) as u32;
+        let base = self.pc.wrapping_add(4);
+        match (l >> 14 & 1, l >> 12 & 1) {
+            (0, 0) => {
+                let cond = h >> 6 & 0xf;
+                if cond >= 0xe {
+                    return Form::Interpret;
+                }
+                let offset = sign(
+                    s << 20 | j2 << 19 | j1 << 18 | (h & 0x3f) << 12 | (l & 0x7ff) << 1,
+                    21,
+                );
+                self.flags_to_host();
+                let taken = self.asm.label();
+                self.asm.branch(Kind::Cond(cond), taken, 0);
+                self.leave(base, self.k + 1);
+                self.asm.bind(taken);
+                self.leave(base.wrapping_add(offset), self.k + 1);
+                Form::Last
+            }
+            (link, 1) => {
+                let (i1, i2) = (1 ^ (j1 ^ s), 1 ^ (j2 ^ s));
+                let offset = sign(
+                    s << 24 | i1 << 23 | i2 << 22 | (h & 0x3ff) << 12 | (l & 0x7ff) << 1,
+                    25,
+                );
+                if link == 1 {
+                    self.asm.mov32(9, base | 1);
+                    self.store(9, 14);
+                }
+                self.leave(base.wrapping_add(offset), self.k + 1);
+                Form::Last
+            }
+            _ => Form::Interpret,
+        }
+    }
+
+    /// Data processing with a modified immediate: the operations with the host's own forms.
+    fn modified_immediate(&mut self, h: u32, l: u32, imm12: u32) -> Form {
+        let (rn, rd) = (h & 0xf, l >> 8 & 0xf);
+        let set_flags = h >> 4 & 1 != 0;
+        let op = h >> 5 & 0xf;
+        let test = rd == 15 && set_flags;
+        // What the interpreter refuses, or does not do the plain way, is its.
+        if !matches!(op, 0 | 1 | 2 | 3 | 4 | 8 | 13 | 14)
+            || (test && !matches!(op, 0 | 4 | 8 | 13))
+            || (rd == 15 && !test)
+            || (rd == 13 && !matches!(op, 8 | 13))
+            || (rn == 15 && !matches!(op, 2 | 3))
+        {
+            return Form::Interpret;
+        }
+        let (imm, carry) = expand_immediate(imm12);
+        self.asm.mov32(9, imm);
+        if rn != 15 {
+            self.load(8, rn);
+        }
+        match op {
+            0 | 1 | 2 | 3 | 4 => {
+                let move_form = rn == 15;
+                match (op, move_form) {
+                    (2, true) => self.asm.emit(mov_w(8, 9)),
+                    (3, true) => self.asm.emit(mvn(8, 9)),
+                    (0, _) => self.asm.emit(and_reg(8, 8, 9)),
+                    (1, _) => self.asm.emit(bic_reg(8, 8, 9)),
+                    (2, _) => self.asm.emit(orr_reg(8, 8, 9)),
+                    (3, _) => self.asm.emit(orn_reg(8, 8, 9)),
+                    _ => self.asm.emit(eor_reg(8, 8, 9)),
+                }
+                if set_flags {
+                    self.asm.emit(tst(8, 8));
+                    self.store_nz();
+                    if let Some(c) = carry {
+                        self.asm.emit(movz(9, u32::from(c), 0));
+                        self.asm.emit(strb(9, X19, C));
+                    }
+                }
+            }
+            _ => {
+                // add, sub, rsb (`cmn` and `cmp` are the flag-only forms of add and sub).
+                let rev = op == 14;
+                let (a, b) = if rev { (9, 8) } else { (8, 9) };
+                let word = match (op, set_flags) {
+                    (8, false) => add_reg(8, a, b),
+                    (8, true) => adds_reg(if test { 31 } else { 8 }, a, b),
+                    (_, false) => sub_reg(8, a, b),
+                    (_, true) => subs_reg(if test { 31 } else { 8 }, a, b),
+                };
+                self.asm.emit(word);
+                if set_flags {
+                    self.store_nzcv();
+                }
+            }
+        }
+        if !test {
+            self.store(8, rd);
+        }
+        Form::Native
     }
 
     /// Emits a call to the interpreter for the instruction at `self.pc`, `length` bytes long.
@@ -671,10 +952,42 @@ impl Jit {
             area: CodeArea::new(8 << 20)?,
             blocks: Map::default(),
             page_blocks: Map::default(),
-            shared: Box::new(Shared { error: None }),
+            shared: Box::new(Shared {
+                error: None,
+                profile: std::env::var_os("MURAMASA_JIT_STATS").is_some(),
+                blocks: 0,
+                instructions: 0,
+                interpreted: 0,
+                classes: HashMap::new(),
+            }),
             epoch: 0,
             memory_id: 0,
         })
+    }
+
+    /// What the translated code has done so far, when `MURAMASA_JIT_STATS` is set: blocks entered, instructions run in
+    /// them, instructions interpreted inside them, and the most interpreted classes of instruction.
+    pub fn stats(&self) -> Option<String> {
+        let s = &*self.shared;
+        if !s.profile {
+            return None;
+        }
+        let mut classes: Vec<_> = s.classes.iter().collect();
+        classes.sort_by(|a, b| b.1.cmp(a.1));
+        let top: Vec<String> = classes
+            .iter()
+            .take(24)
+            .map(|(c, n)| format!("{c:04x}:{n}"))
+            .collect();
+        Some(format!(
+            "jit: {} blocks, {} instructions ({:.1} a block), {} interpreted ({:.0} %); top interpreted {}",
+            s.blocks,
+            s.instructions,
+            s.instructions as f64 / s.blocks.max(1) as f64,
+            s.interpreted,
+            100.0 * s.interpreted as f64 / s.instructions.max(1) as f64,
+            top.join(" ")
+        ))
     }
 
     /// Drops every block and the code made for them.
@@ -696,6 +1009,7 @@ impl Jit {
         let mut c = Compiler {
             asm: Asm::new(),
             pc,
+            len: 2,
             k: 0,
             exit: 0,
             stubs: Vec::new(),
@@ -716,14 +1030,17 @@ impl Jit {
             }
             let op = c.mem.fetch_u16(c.pc).ok()?;
             let length = if op >> 11 >= 0b11101 { 4 } else { 2 };
-            if length == 4 {
-                c.mem.fetch_u16(c.pc.wrapping_add(2)).ok()?;
-            }
+            let second = if length == 4 {
+                c.mem.fetch_u16(c.pc.wrapping_add(2)).ok()?
+            } else {
+                0
+            };
             halfwords += length / 2;
+            c.len = length;
             let form = if length == 2 {
                 c.native(op)
             } else {
-                Form::Interpret
+                c.native32(op, second)
             };
             match form {
                 Form::Native => {}
@@ -746,14 +1063,14 @@ impl Jit {
         c.asm.emit(RET);
         // The memory accesses' stubs: leaving with the error (the instruction did not complete), or after a store
         // that reached the block's own code (it completed; the next pc is the next instruction's).
-        for (fail, ends, pc, k, _) in std::mem::take(&mut c.access_stubs) {
+        for (fail, ends, pc, k, len) in std::mem::take(&mut c.access_stubs) {
             c.asm.bind(fail);
             c.asm.mov32(8, pc);
             c.asm.emit(str(8, X19, PC));
             c.asm.mov32(0, k);
             c.asm.branch(Kind::B, exit, 0);
             c.asm.bind(ends);
-            c.asm.mov32(8, pc.wrapping_add(2));
+            c.asm.mov32(8, pc.wrapping_add(len));
             c.asm.emit(str(8, X19, PC));
             c.asm.mov32(0, k + 1);
             c.asm.branch(Kind::B, exit, 0);
@@ -827,6 +1144,10 @@ impl Jit {
         match self.blocks[&pc].entry {
             Some(entry) => {
                 let n = entry(cpu, memory);
+                if self.shared.profile {
+                    self.shared.blocks += 1;
+                    self.shared.instructions += u64::from(n);
+                }
                 (n, self.shared.error.take())
             }
             None => (0, None),
@@ -886,7 +1207,63 @@ mod tests {
     /// A random 16-bit instruction, mostly of the forms the translation runs itself.
     fn instruction(rng: &mut Rng) -> Vec<u16> {
         let r = rng.next() as u16;
-        let op = match rng.below(20) {
+        // The 32-bit forms with a native translation, and the 16-bit ones added with them.
+        if rng.below(5) == 0 {
+            let (rn, i, imm3) = (
+                rng.below(16) as u16,
+                (rng.below(2) as u16) << 10,
+                (rng.below(8) as u16) << 12,
+            );
+            let (imm8, rd) = ((r & 0xff) as u16, (rng.below(16) as u16) << 8);
+            return match rng.below(8) {
+                0..=2 => {
+                    // data processing, modified immediate
+                    let (op, s_bit) = (
+                        [0u16, 1, 2, 3, 4, 8, 10, 11, 13, 14, 5][rng.below(11) as usize],
+                        (rng.below(2) as u16) << 4,
+                    );
+                    vec![0xf000 | i | op << 5 | s_bit | rn, imm3 | rd | imm8]
+                }
+                3 => {
+                    // addw, subw, movw, movt
+                    let kind = [0u16, 10, 4, 12, 20][rng.below(5) as usize];
+                    vec![0xf200 | i | kind << 4 | rn, imm3 | rd | imm8]
+                }
+                4 | 5 => {
+                    // ldr/str .w: imm12, register offset, literal
+                    let (signed, size, load) = (
+                        (rng.below(4) == 0) as u16,
+                        rng.below(3) as u16,
+                        rng.below(2) as u16,
+                    );
+                    let rt = (rng.below(16) as u16) << 12;
+                    if rng.below(3) == 0 {
+                        vec![
+                            0xf800 | signed << 8 | size << 5 | load << 4 | rn,
+                            rt | (rng.below(4) as u16) << 4 | rng.below(16) as u16,
+                        ]
+                    } else {
+                        vec![
+                            0xf800 | signed << 8 | 0x80 | size << 5 | load << 4 | rn,
+                            rt | (r & 0xfff),
+                        ]
+                    }
+                }
+                6 => {
+                    // bl, b.w, b<cond>.w
+                    match rng.below(3) {
+                        0 => vec![0xf000 | (r & 0x7ff), 0xd000 | (rng.next() as u16 & 0x2fff)],
+                        1 => vec![0xf000 | (r & 0x7ff), 0x9000 | (rng.next() as u16 & 0x2fff)],
+                        _ => vec![
+                            0xf000 | (rng.below(14) as u16) << 6 | (r & 0x43f),
+                            0x8000 | (rng.next() as u16 & 0x2fff),
+                        ],
+                    }
+                }
+                _ => vec![[0x4700u16, 0x4780][rng.below(2) as usize] | (rng.below(16) as u16) << 3],
+            };
+        }
+        let op = match rng.below(23) {
             0..=2 => r & 0x07ff | (rng.below(3) as u16) << 11, // shifts by immediate
             3 | 4 => 0x1800 | r & 0x07ff,                      // adds/subs
             5..=7 => 0x2000 | r & 0x1fff,                      // mov/cmp/add/sub imm8
@@ -899,6 +1276,8 @@ mod tests {
             16 => 0x5000 | r & 0x0fff, // load/store, register offset
             17 => 0x8000 | r & 0x1fff, // halfword and sp-relative
             18 => 0x4800 | r & 0x07ff, // ldr literal
+            19 => 0xb000 | r & 0x00ff, // add/sub sp
+            20 => 0xa000 | r & 0x0fff, // adr, add rd, sp
             15 => 0xb100 | r & 0x0eff | (rng.below(2) as u16) << 11, // cbz/cbnz
             _ => 0xe000 | r & 0x07ff,  // b
         };
@@ -923,6 +1302,12 @@ mod tests {
         for r in 0..4 {
             if rng.below(2) == 0 {
                 cpu.r[r] = DATA + 0x100 + 4 * rng.below(32);
+            }
+        }
+        // Small values, so `bx` sees every combination of the two low bits.
+        for r in 4..8 {
+            if rng.below(2) == 0 {
+                cpu.r[r] = rng.below(8);
             }
         }
         cpu.r[13] = DATA + 0x800;
