@@ -323,8 +323,6 @@ fn a_recording_leaves_a_sibling_file_alone_and_writes_again_after_a_failure() {
     use std::sync::{atomic::AtomicU32, atomic::Ordering, Arc};
     let dir = std::env::temp_dir().join(format!("pad-sibling-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // A file that happens to share the old fixed staging name is not touched.
-    std::fs::write(dir.join("pad.tmp"), "keep").unwrap();
     let missing = dir.join("later");
     let file = missing.join("pad.txt");
     let mut r = Rig::new();
@@ -338,14 +336,28 @@ fn a_recording_leaves_a_sibling_file_alone_and_writes_again_after_a_failure() {
     assert!(!file.exists());
     // Once it can be written, the next read publishes what was sampled, though nothing changed since.
     std::fs::create_dir_all(&missing).unwrap();
+    // A file that happens to share the old fixed staging name, beside the destination, is not touched.
+    std::fs::write(missing.join("pad.tmp"), "keep").unwrap();
+    // The retry waits for its interval, so a failing destination does not cost a write at every read.
     r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
+    assert!(!file.exists());
+    for _ in 0..40 {
+        r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
+    }
     let script = parse_pad_script(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(script.len(), 1);
     assert_eq!(script[0].buttons, button::CROSS);
     assert_eq!(
-        std::fs::read_to_string(dir.join("pad.tmp")).unwrap(),
+        std::fs::read_to_string(missing.join("pad.tmp")).unwrap(),
         "keep"
     );
-    assert_eq!(std::fs::read_dir(&missing).unwrap().count(), 1);
+    // Only the recording and the sibling: no staging file is left.
+    assert_eq!(std::fs::read_dir(&missing).unwrap().count(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "not readable by others");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -110,7 +110,9 @@ impl PadRecorder {
     /// buttons in it, up to the last read.
     fn note(&mut self, at_us: u64, live: u32) {
         let changed = self.held ^ live;
-        if changed == 0 && !self.dirty && (live == 0 || at_us < self.written_us + REWRITE_US) {
+        let due = at_us >= self.written_us + REWRITE_US;
+        // A held button is extended, and a write that failed is tried again, at most every half second.
+        if changed == 0 && !((live != 0 || self.dirty) && due) {
             return;
         }
         for bit in 0..32 {
@@ -154,11 +156,12 @@ impl PadRecorder {
             let mut staging = name.clone();
             staging.push(format!(".{}.{}.part", std::process::id(), self.staged));
             let staging = self.path.with_file_name(staging);
-            let mut file = match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staging)
-            {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            // The captured controls are the player's own: not readable by other users whatever the umask.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = match options.open(&staging) {
                 Ok(file) => file,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
