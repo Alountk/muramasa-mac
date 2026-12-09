@@ -671,6 +671,8 @@ pub struct System {
     /// one bit per 4 KiB page that holds an entry, so the common pcs never reach the table.
     hooks: HashMap<u32, usize, BuildHasherDefault<AddressHasher>>,
     hook_pages: Vec<u64>,
+    /// The dynamic recompiler, when it is switched on ([`System::enable_jit`]).
+    jit: Option<jit::Jit>,
     /// Imported variables whose exporting module is not loaded yet.
     pending_variables: Vec<loader::VariableImport>,
     next_module_base: u32,
@@ -704,6 +706,7 @@ impl System {
             stub_pages: vec![0; 1 << 14],
             hooks: HashMap::default(),
             hook_pages: vec![0; 1 << 14],
+            jit: None,
             pending_variables: Vec::new(),
             next_module_base: MODULE_REGION,
             lenient: false,
@@ -827,6 +830,13 @@ impl System {
         self.stubs.insert(address, import);
     }
 
+    /// Switches the dynamic recompiler on: guest code outside the native routines runs as translated blocks.
+    /// `false` when the system gives no executable memory (the interpreter goes on alone).
+    pub fn enable_jit(&mut self) -> bool {
+        self.jit = jit::Jit::new();
+        self.jit.is_some()
+    }
+
     /// The import stub at `pc`, if the page it is on holds any.
     #[inline(always)]
     fn stub_at(&self, pc: u32) -> Option<&Import> {
@@ -879,6 +889,31 @@ impl System {
                     self.check_watch(cpu, "a native routine", entry);
                     // The loop's instructions go on the virtual clock as if they had run.
                     if self.kernel.advance(cost) && cpu.r[15] != RETURN_SENTINEL {
+                        self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
+                    }
+                    return Ok(Event::Executed);
+                }
+            }
+        }
+        // Translated blocks: only where the interpreter would run plain instructions for a whole block, and with
+        // the slice long enough that the scheduler sees the same boundaries as with the interpreter.
+        if self.watch.is_none()
+            && cpu.thumb
+            && cpu.it == 0
+            && self.kernel.slice_left() >= jit::MAX_BLOCK as u64
+        {
+            if let Some(jit) = self.jit.as_mut() {
+                let (stubs, stub_pages, hooks) = (&self.stubs, &self.stub_pages, &self.hooks);
+                let avoid = |pc: u32| {
+                    let page = (pc >> 12) as usize;
+                    stub_pages[page >> 6] >> (page & 63) & 1 != 0 && stubs.contains_key(&pc)
+                        || hooks.contains_key(&pc)
+                        || pc == EXIT_SENTINEL
+                        || pc == RETURN_SENTINEL
+                };
+                let n = jit.run(cpu, &mut self.memory, &avoid);
+                if n > 0 {
+                    if self.kernel.advance(u64::from(n)) && cpu.r[15] != RETURN_SENTINEL {
                         self.kernel.reschedule(cpu).map_err(SystemError::Kernel)?;
                     }
                     return Ok(Event::Executed);

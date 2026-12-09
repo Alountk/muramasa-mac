@@ -3,6 +3,13 @@
 //! writable or executable for the calling thread, never both at once, and the instruction cache has to be told about
 //! new code.
 
+mod emit;
+
+use cpu::Cpu;
+use emit::*;
+use loader::Memory;
+use std::collections::HashMap;
+use std::mem::offset_of;
 use std::ptr::NonNull;
 
 extern "C" {
@@ -47,6 +54,11 @@ impl CodeArea {
         })
     }
 
+    /// Forgets all code; every address handed out before is invalid afterwards.
+    pub fn reset(&mut self) {
+        self.used = 0;
+    }
+
     /// Bytes still free.
     pub fn free(&self) -> usize {
         self.size - self.used
@@ -80,6 +92,468 @@ impl Drop for CodeArea {
     }
 }
 
+/// The most guest instructions in a block.
+pub const MAX_BLOCK: usize = 32;
+
+/// What a block's code is called with: the CPU and the guest memory.
+type BlockFn = extern "C" fn(*mut Cpu, *mut Memory) -> u32;
+
+struct Block {
+    /// `None`: not worth translating, the interpreter runs it.
+    entry: Option<BlockFn>,
+    /// The guest halfwords the block was made from, to notice code that changed.
+    code: Vec<u16>,
+}
+
+/// The dynamic recompiler: translates guest basic blocks to AArch64 and runs them.
+pub struct Jit {
+    area: CodeArea,
+    blocks: HashMap<u32, Block>,
+}
+
+/// Runs one instruction the translation has no native form for, through the interpreter. 1: carry on with the
+/// next instruction of the block; 2: executed, but the block must end (a branch, an IT block begun); 0: not executed
+/// (the interpreter will meet the same error again and report it).
+extern "C" fn step_one(cpu: *mut Cpu, mem: *mut Memory, pc: u32, next: u32) -> u32 {
+    // SAFETY: the block was called with these two live, exclusive pointers.
+    let (cpu, mem) = unsafe { (&mut *cpu, &mut *mem) };
+    cpu.r[15] = pc;
+    match cpu.step(mem) {
+        Ok(()) if cpu.r[15] == next && cpu.it == 0 && cpu.thumb => 1,
+        Ok(()) => 2,
+        Err(_) => {
+            cpu.r[15] = pc;
+            0
+        }
+    }
+}
+
+/// Offset of guest register `r` in the `Cpu` (Rust is free to reorder fields).
+fn reg(r: u32) -> u32 {
+    R + 4 * r
+}
+
+/// A guest instruction the translation does not run itself, or one that ends a block.
+enum Form {
+    /// Translated: the code was emitted.
+    Native,
+    /// Translated and the block ends here.
+    Last,
+    /// Not translated: ask the interpreter.
+    Interpret,
+}
+
+struct Compiler<'a> {
+    asm: Asm,
+    pc: u32,
+    /// Instructions emitted so far in this block (the index of the one being translated).
+    k: u32,
+    exit: usize,
+    stubs: Vec<(usize, u32)>,
+    mem: &'a Memory,
+}
+
+const N: u32 = offset_of!(Cpu, n) as u32;
+const Z: u32 = offset_of!(Cpu, z) as u32;
+const C: u32 = offset_of!(Cpu, c) as u32;
+const V: u32 = offset_of!(Cpu, v) as u32;
+const R: u32 = offset_of!(Cpu, r) as u32;
+const PC: u32 = R + 4 * 15;
+
+impl Compiler<'_> {
+    fn load(&mut self, w: u32, r: u32) {
+        self.asm.emit(ldr(w, X19, reg(r)));
+    }
+    fn store(&mut self, w: u32, r: u32) {
+        self.asm.emit(str(w, X19, reg(r)));
+    }
+    /// Stores the host's N, Z, C and V into the guest's flags.
+    fn store_nzcv(&mut self) {
+        for (cond, at) in [(MI, N), (EQ, Z), (CS, C), (VS, V)] {
+            self.asm.emit(cset(9, cond));
+            self.asm.emit(strb(9, X19, at));
+        }
+    }
+    /// Stores N and Z of the host's flags (a logical operation leaves C and V alone).
+    fn store_nz(&mut self) {
+        for (cond, at) in [(MI, N), (EQ, Z)] {
+            self.asm.emit(cset(9, cond));
+            self.asm.emit(strb(9, X19, at));
+        }
+    }
+    /// Ends the block with the guest pc `next` after `count` instructions.
+    fn leave(&mut self, next: u32, count: u32) {
+        self.asm.mov32(8, next);
+        self.asm.emit(str(8, X19, PC));
+        self.asm.mov32(0, count);
+        self.asm.branch(Kind::B, self.exit, 0);
+    }
+    /// The host's NZCV from the guest's flags.
+    fn flags_to_host(&mut self) {
+        self.asm.emit(ldrb(8, X19, N));
+        self.asm.emit(lsl_imm(8, 8, 31));
+        for (at, shift) in [(Z, 30), (C, 29), (V, 28)] {
+            self.asm.emit(ldrb(9, X19, at));
+            self.asm.emit(orr_lsl(8, 8, 9, shift));
+        }
+        self.asm.emit(msr_nzcv(8));
+    }
+
+    /// Translates the instruction at `self.pc` whose first halfword is `op`, or says it cannot.
+    fn native(&mut self, op: u16) -> Form {
+        let op = u32::from(op);
+        let (rd, rm3) = (op & 7, op >> 3 & 7);
+        match op >> 11 {
+            // lsls, lsrs, asrs rd, rm, #imm5
+            kind @ 0..=2 => {
+                let mut imm = op >> 6 & 0x1f;
+                if imm == 0 && kind != 0 {
+                    imm = 32;
+                }
+                self.load(8, rm3);
+                match (kind, imm) {
+                    (0, 0) => {}
+                    (0, n) => {
+                        self.asm.emit(bit(9, 8, 32 - n));
+                        self.asm.emit(strb(9, X19, C));
+                        self.asm.emit(lsl_imm(8, 8, n));
+                    }
+                    (1, 32) => {
+                        self.asm.emit(bit(9, 8, 31));
+                        self.asm.emit(strb(9, X19, C));
+                        self.asm.emit(movz(8, 0, 0));
+                    }
+                    (1, n) => {
+                        self.asm.emit(bit(9, 8, n - 1));
+                        self.asm.emit(strb(9, X19, C));
+                        self.asm.emit(lsr_imm(8, 8, n));
+                    }
+                    (_, 32) => {
+                        self.asm.emit(bit(9, 8, 31));
+                        self.asm.emit(strb(9, X19, C));
+                        self.asm.emit(asr_imm(8, 8, 31));
+                    }
+                    (_, n) => {
+                        self.asm.emit(bit(9, 8, n - 1));
+                        self.asm.emit(strb(9, X19, C));
+                        self.asm.emit(asr_imm(8, 8, n));
+                    }
+                }
+                self.asm.emit(tst(8, 8));
+                self.store_nz();
+                self.store(8, rd);
+                Form::Native
+            }
+            // adds/subs rd, rn, rm | #imm3
+            3 => {
+                self.load(8, rm3);
+                let sub = op >> 9 & 1 != 0;
+                if op >> 10 & 1 != 0 {
+                    let imm = op >> 6 & 7;
+                    self.asm.emit(if sub {
+                        subs_imm(8, 8, imm)
+                    } else {
+                        adds_imm(8, 8, imm)
+                    });
+                } else {
+                    self.load(9, op >> 6 & 7);
+                    self.asm.emit(if sub {
+                        subs_reg(8, 8, 9)
+                    } else {
+                        adds_reg(8, 8, 9)
+                    });
+                }
+                self.store_nzcv();
+                self.store(8, rd);
+                Form::Native
+            }
+            // movs, cmp, adds, subs rdn, #imm8
+            4..=7 => {
+                let rdn = op >> 8 & 7;
+                let imm = op & 0xff;
+                match op >> 11 & 3 {
+                    0 => {
+                        self.asm.emit(movz(8, imm, 0));
+                        self.asm.emit(strb(31, X19, N));
+                        self.asm.emit(movz(9, u32::from(imm == 0), 0));
+                        self.asm.emit(strb(9, X19, Z));
+                        self.store(8, rdn);
+                    }
+                    1 => {
+                        self.load(8, rdn);
+                        self.asm.emit(subs_imm(31, 8, imm));
+                        self.store_nzcv();
+                    }
+                    kind => {
+                        self.load(8, rdn);
+                        self.asm.emit(if kind == 2 {
+                            adds_imm(8, 8, imm)
+                        } else {
+                            subs_imm(8, 8, imm)
+                        });
+                        self.store_nzcv();
+                        self.store(8, rdn);
+                    }
+                }
+                Form::Native
+            }
+            // The register ALU group: the forms that need only the host's flags.
+            8 if op >> 10 & 1 == 0 => {
+                let sub_op = op >> 6 & 0xf;
+                // Shifts by register, `adcs`, `sbcs`, `rors`, `muls`: the interpreter does these.
+                if matches!(sub_op, 0x2..=0x7 | 0xd) {
+                    return Form::Interpret;
+                }
+                self.load(8, rd);
+                self.load(9, rm3);
+                match sub_op {
+                    0x0 | 0x1 | 0xc | 0xe => {
+                        self.asm.emit(match sub_op {
+                            0x0 => and_reg(8, 8, 9),
+                            0x1 => eor_reg(8, 8, 9),
+                            0xc => orr_reg(8, 8, 9),
+                            _ => bic_reg(8, 8, 9),
+                        });
+                        self.asm.emit(tst(8, 8));
+                        self.store_nz();
+                        self.store(8, rd);
+                    }
+                    0xf => {
+                        self.asm.emit(mvn(8, 9));
+                        self.asm.emit(tst(8, 8));
+                        self.store_nz();
+                        self.store(8, rd);
+                    }
+                    0x8 => {
+                        self.asm.emit(tst(8, 9));
+                        self.store_nz();
+                    }
+                    0x9 => {
+                        self.asm.emit(subs_reg(8, 31, 9));
+                        self.store_nzcv();
+                        self.store(8, rd);
+                    }
+                    0xa | 0xb => {
+                        self.asm.emit(if sub_op == 0xa {
+                            subs_reg(31, 8, 9)
+                        } else {
+                            adds_reg(31, 8, 9)
+                        });
+                        self.store_nzcv();
+                    }
+                    _ => unreachable!("filtered above"),
+                }
+                Form::Native
+            }
+            // add, cmp, mov with high registers, none of them the pc.
+            8 if matches!(op >> 8 & 3, 0..=2) => {
+                let rm = op >> 3 & 0xf;
+                let rdn = op & 7 | (op >> 7 & 1) << 3;
+                if rm == 15 || rdn == 15 {
+                    return Form::Interpret;
+                }
+                match op >> 8 & 3 {
+                    0 => {
+                        self.load(8, rdn);
+                        self.load(9, rm);
+                        self.asm.emit(add_reg(8, 8, 9));
+                        self.store(8, rdn);
+                    }
+                    1 => {
+                        self.load(8, rdn);
+                        self.load(9, rm);
+                        self.asm.emit(subs_reg(31, 8, 9));
+                        self.store_nzcv();
+                    }
+                    _ => {
+                        self.load(8, rm);
+                        self.store(8, rdn);
+                    }
+                }
+                Form::Native
+            }
+            // b label
+            0b11100 => {
+                let offset = ((((op & 0x7ff) as i32) << 21) >> 20) as u32;
+                let target = self.pc.wrapping_add(4).wrapping_add(offset);
+                self.leave(target, self.k + 1);
+                Form::Last
+            }
+            // b<cond> label
+            0b11010 | 0b11011 => {
+                let cond = op >> 8 & 0xf;
+                if cond >= 0xe {
+                    return Form::Interpret;
+                }
+                let target = self
+                    .pc
+                    .wrapping_add(4)
+                    .wrapping_add(((op as u8 as i8) as i32 * 2) as u32);
+                self.flags_to_host();
+                let taken = self.asm.label();
+                self.asm.branch(Kind::Cond(cond), taken, 0);
+                self.leave(self.pc.wrapping_add(2), self.k + 1);
+                self.asm.bind(taken);
+                self.leave(target, self.k + 1);
+                Form::Last
+            }
+            // cbz / cbnz rn, label
+            0b10110 | 0b10111 if matches!(op >> 8 & 0xf, 0x1 | 0x3 | 0x9 | 0xb) => {
+                let target = self
+                    .pc
+                    .wrapping_add(4)
+                    .wrapping_add((op >> 9 & 1) << 6 | (op >> 3 & 0x1f) << 1);
+                self.load(8, rd);
+                let taken = self.asm.label();
+                let kind = if op >> 11 & 1 != 0 {
+                    Kind::Cbnz
+                } else {
+                    Kind::Cbz
+                };
+                self.asm.branch(kind, taken, 8);
+                self.leave(self.pc.wrapping_add(2), self.k + 1);
+                self.asm.bind(taken);
+                self.leave(target, self.k + 1);
+                Form::Last
+            }
+            _ => Form::Interpret,
+        }
+    }
+
+    /// Emits a call to the interpreter for the instruction at `self.pc`, `length` bytes long.
+    fn interpret(&mut self, length: u32) {
+        self.asm.emit(mov_x(0, X19));
+        self.asm.emit(mov_x(1, X20));
+        self.asm.mov32(2, self.pc);
+        self.asm.mov32(3, self.pc.wrapping_add(length));
+        self.asm.mov64(X16, step_one as *const () as usize as u64);
+        self.asm.emit(blr(X16));
+        // 1 carries on; anything else leaves the block with the count of instructions executed.
+        self.asm.emit(subs_imm(31, 0, 1));
+        let stub = self.asm.label();
+        self.asm.branch(Kind::Cond(NE), stub, 0);
+        self.stubs.push((stub, self.k));
+    }
+}
+
+impl Jit {
+    /// `None` when the system gives no executable memory.
+    pub fn new() -> Option<Jit> {
+        Some(Jit {
+            area: CodeArea::new(8 << 20)?,
+            blocks: HashMap::new(),
+        })
+    }
+
+    /// Translates the block at `pc`. `avoid(pc)` says an address the block must stop in front of (it holds a
+    /// native routine or an import stub, which the caller handles).
+    fn compile(&mut self, pc: u32, memory: &Memory, avoid: &dyn Fn(u32) -> bool) -> Option<Block> {
+        let mut c = Compiler {
+            asm: Asm::new(),
+            pc,
+            k: 0,
+            exit: 0,
+            stubs: Vec::new(),
+            mem: memory,
+        };
+        c.exit = c.asm.label();
+        c.asm.emit(PROLOGUE_1);
+        c.asm.emit(PROLOGUE_2);
+        c.asm.emit(mov_x(X19, 0));
+        c.asm.emit(mov_x(X20, 1));
+        let mut code = Vec::new();
+        let mut ended = false;
+        while (c.k as usize) < MAX_BLOCK && !ended {
+            if c.k > 0 && avoid(c.pc) {
+                break;
+            }
+            let op = c.mem.fetch_u16(c.pc).ok()?;
+            let length = if op >> 11 >= 0b11101 { 4 } else { 2 };
+            let second = if length == 4 {
+                Some(c.mem.fetch_u16(c.pc.wrapping_add(2)).ok()?)
+            } else {
+                None
+            };
+            code.push(op);
+            code.extend(second);
+            let form = if length == 2 {
+                c.native(op)
+            } else {
+                Form::Interpret
+            };
+            match form {
+                Form::Native => {}
+                Form::Last => ended = true,
+                Form::Interpret => c.interpret(length),
+            }
+            c.pc = c.pc.wrapping_add(length);
+            c.k += 1;
+            // An instruction the interpreter ran may have branched: its exit stub copes.
+        }
+        if !ended {
+            let (next, count) = (c.pc, c.k);
+            c.leave(next, count);
+        }
+        // The shared exit: restore and return; `w0` holds the instruction count.
+        let exit = c.exit;
+        c.asm.bind(exit);
+        c.asm.emit(EPILOGUE_1);
+        c.asm.emit(EPILOGUE_2);
+        c.asm.emit(RET);
+        // The interpreter stubs: `w0` is 0 (not executed) or 2 (executed, and the block ends).
+        for (label, k) in std::mem::take(&mut c.stubs) {
+            c.asm.bind(label);
+            c.asm.mov32(1, k);
+            c.asm.emit(add_reg_lsr(0, 1, 0, 1));
+            c.asm.branch(Kind::B, exit, 0);
+        }
+        let words = c.asm.finish();
+        let entry = if code.len() < 2 {
+            None
+        } else {
+            let at = self.area.append(&words)?;
+            // SAFETY: `at` is the start of the code just generated for the `BlockFn` signature.
+            Some(unsafe { std::mem::transmute::<*const u8, BlockFn>(at) })
+        };
+        Some(Block { entry, code })
+    }
+
+    /// Runs the block at the guest pc in `cpu` (Thumb state, outside an IT block, which the caller checked), and
+    /// returns the number of guest instructions it executed; 0 when the interpreter has to run this instruction.
+    pub fn run(&mut self, cpu: &mut Cpu, memory: &mut Memory, avoid: &dyn Fn(u32) -> bool) -> u32 {
+        let pc = cpu.r[15];
+        let stale = match self.blocks.get(&pc) {
+            Some(b) => !same_code(memory, pc, &b.code),
+            None => true,
+        };
+        if stale {
+            if self.area.free() < 64 * 1024 {
+                self.blocks.clear();
+                self.area.reset();
+            }
+            let Some(block) = self.compile(pc, memory, avoid) else {
+                return 0;
+            };
+            self.blocks.insert(pc, block);
+        }
+        match self.blocks[&pc].entry {
+            Some(entry) => entry(cpu, memory),
+            None => 0,
+        }
+    }
+}
+
+/// Whether the guest still holds `code` at `pc`.
+fn same_code(memory: &Memory, pc: u32, code: &[u16]) -> bool {
+    match memory.read(pc, code.len() * 2) {
+        Ok(bytes) => bytes
+            .chunks_exact(2)
+            .zip(code)
+            .all(|(b, &h)| u16::from_le_bytes([b[0], b[1]]) == h),
+        Err(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +575,154 @@ mod tests {
         assert!(area.append(&vec![0xd65f_03c0; words + 1]).is_none());
         assert!(area.append(&vec![0xd65f_03c0; words]).is_some());
         assert!(area.append(&[0xd65f_03c0]).is_none());
+    }
+
+    const CODE: u32 = 0x8100_0000;
+    const DATA: u32 = 0x2000_0000;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 16) as u32
+        }
+        fn below(&mut self, n: u32) -> u32 {
+            self.next() % n
+        }
+        fn value(&mut self) -> u32 {
+            match self.below(6) {
+                0 => 0,
+                1 => 0xffff_ffff,
+                2 => 0x8000_0000,
+                3 => 0x7fff_ffff,
+                4 => self.below(40),
+                _ => self.next(),
+            }
+        }
+    }
+
+    /// A random 16-bit instruction, mostly of the forms the translation runs itself.
+    fn instruction(rng: &mut Rng) -> Vec<u16> {
+        let r = rng.next() as u16;
+        let op = match rng.below(17) {
+            0..=2 => r & 0x07ff | (rng.below(3) as u16) << 11, // shifts by immediate
+            3 | 4 => 0x1800 | r & 0x07ff,                      // adds/subs
+            5..=7 => 0x2000 | r & 0x1fff,                      // mov/cmp/add/sub imm8
+            8 | 9 => 0x4000 | r & 0x03ff,                      // register ALU group
+            10 => 0x4400 | r & 0x02ff,                         // high registers (some are the pc)
+            11 => 0x6000 | r & 0x1fff,                         // ldr/str, imm5
+            12 => 0xb000 | r & 0x0fff, // misc: sp adjust, cbz, push/pop, it ...
+            13 => return vec![0xf240 | r & 0xf, 0x0000 | (r & 0x0fff)], // movw
+            14 => 0xd000 | (r & 0x00ff) | (rng.below(14) as u16) << 8, // b<cond>
+            15 => 0xb100 | r & 0x0eff | (rng.below(2) as u16) << 11, // cbz/cbnz
+            _ => 0xe000 | r & 0x07ff,  // b
+        };
+        vec![op]
+    }
+
+    fn machine(rng: &mut Rng, program: &[u16]) -> (Cpu, Memory) {
+        let mut memory = Memory::new();
+        memory.map(CODE, 0x1000).unwrap();
+        memory.map(DATA, 0x1000).unwrap();
+        let bytes: Vec<u8> = program.iter().flat_map(|h| h.to_le_bytes()).collect();
+        memory.write(CODE, &bytes).unwrap();
+        let mut cpu = Cpu::new(CODE);
+        cpu.thumb = true;
+        for r in 0..13 {
+            cpu.r[r] = rng.value();
+        }
+        // Point some registers into the data area so loads and stores succeed.
+        for r in 0..4 {
+            if rng.below(2) == 0 {
+                cpu.r[r] = DATA + 0x100 + 4 * rng.below(32);
+            }
+        }
+        cpu.r[13] = DATA + 0x800;
+        cpu.r[14] = CODE | 1;
+        (cpu.n, cpu.z, cpu.c, cpu.v) = (
+            rng.below(2) == 1,
+            rng.below(2) == 1,
+            rng.below(2) == 1,
+            rng.below(2) == 1,
+        );
+        (cpu, memory)
+    }
+
+    /// Everything the two runs must agree on.
+    fn same(a: &(Cpu, Memory), b: &(Cpu, Memory)) -> Result<(), String> {
+        if a.0 != b.0 {
+            return Err(format!(
+                "cpu\n  interpreter {:x?}\n  translation {:x?}",
+                a.0, b.0
+            ));
+        }
+        if a.1.read(DATA, 0x1000).unwrap() != b.1.read(DATA, 0x1000).unwrap() {
+            return Err("data memory".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn blocks_leave_what_the_interpreter_leaves() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut jit = Jit::new().expect("executable memory");
+        let (mut ran, mut instructions) = (0, 0);
+        for round in 0..4000 {
+            let mut program = Vec::new();
+            for _ in 0..1 + rng.below(30) {
+                program.extend(instruction(&mut rng));
+            }
+            program.push(0xe7fe); // b . : the end, if nothing branched away
+            let seed = rng.next();
+            let mut a = machine(&mut Rng(u64::from(seed) | 1), &program);
+            let mut b = machine(&mut Rng(u64::from(seed) | 1), &program);
+            let count = jit.run(&mut b.0, &mut b.1, &|_| false);
+            if count == 0 {
+                continue;
+            }
+            ran += 1;
+            instructions += count;
+            for _ in 0..count {
+                // An instruction the interpreter cannot run ends its run as it ends the block's.
+                if a.0.step(&mut a.1).is_err() {
+                    break;
+                }
+            }
+            if let Err(why) = same(&a, &b) {
+                panic!("round {round}, {count} instructions, program {program:04x?}: {why}");
+            }
+        }
+        assert!(
+            ran > 1500 && instructions > 6000,
+            "{ran} blocks, {instructions} instructions"
+        );
+    }
+
+    #[test]
+    fn a_block_notices_that_its_code_changed() {
+        let mut jit = Jit::new().unwrap();
+        let mut rng = Rng(7);
+        // movs r0, #1 ; movs r1, #2 ; movs r2, #3 ; b .
+        let mut program = vec![0x2001, 0x2102, 0x2203, 0xe7fe];
+        let mut m = machine(&mut rng, &program);
+        assert_eq!(jit.run(&mut m.0, &mut m.1, &|_| false), 4);
+        assert_eq!(m.0.r[2], 3);
+        program[2] = 0x2263; // movs r2, #0x63
+        let mut m = machine(&mut rng, &program);
+        jit.run(&mut m.0, &mut m.1, &|_| false);
+        assert_eq!(m.0.r[2], 0x63);
+    }
+
+    #[test]
+    fn a_block_stops_in_front_of_an_avoided_address() {
+        let mut jit = Jit::new().unwrap();
+        let mut rng = Rng(9);
+        let program = vec![0x2001, 0x2102, 0x2203, 0x2304, 0xe7fe];
+        let mut m = machine(&mut rng, &program);
+        let n = jit.run(&mut m.0, &mut m.1, &|pc| pc == CODE + 4);
+        assert_eq!((n, m.0.r[15]), (2, CODE + 4));
+        assert_eq!(m.0.r[1], 2);
     }
 }
