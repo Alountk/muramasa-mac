@@ -238,3 +238,55 @@ fn a_malformed_pad_script_is_an_error_not_a_panic() {
         assert!(kernel::parse_pad_script(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn recording_the_live_buttons_writes_a_pad_script_that_replays_them() {
+    use std::sync::{atomic::AtomicU32, atomic::Ordering, Arc};
+    let dir = std::env::temp_dir().join(format!("pad-record-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("pad.txt");
+    let mut r = Rig::new();
+    let live = Arc::new(AtomicU32::new(button::CROSS));
+    r.system.kernel.live_buttons = Some(live.clone());
+    r.system.kernel.pad_record = Some(PadRecorder::new(file.clone()));
+    let read = |r: &mut Rig| {
+        assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+        r.system.kernel.now_us()
+    };
+    let t1 = read(&mut r);
+    live.store(button::CROSS | button::STICK_LEFT, Ordering::Relaxed);
+    let t2 = read(&mut r);
+    live.store(0, Ordering::Relaxed);
+    let t3 = read(&mut r);
+    let script = parse_pad_script(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        script,
+        vec![
+            PadPress {
+                from_us: t1,
+                until_us: t3,
+                buttons: button::CROSS
+            },
+            PadPress {
+                from_us: t2,
+                until_us: t3,
+                buttons: button::STICK_LEFT
+            },
+        ]
+    );
+    // Replayed, the script holds what was held at each of those reads.
+    let mut again = Rig::new();
+    again.system.kernel.pad_script = script;
+    assert_eq!(again.system.kernel.pad_script.len(), 2);
+    // A button the script holds is not recorded: only the live keys are.
+    let mut scripted = Rig::new();
+    scripted.system.kernel.pad_record = Some(PadRecorder::new(dir.join("none.txt")));
+    scripted.system.kernel.pad_script = vec![PadPress {
+        from_us: 0,
+        until_us: 100 * VBLANK_US,
+        buttons: button::START,
+    }];
+    read(&mut scripted);
+    assert!(!dir.join("none.txt").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

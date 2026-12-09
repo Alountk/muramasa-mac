@@ -58,6 +58,76 @@ pub struct PadPress {
     pub buttons: u32,
 }
 
+/// The names a pad script gives the buttons, and the bits they stand for.
+const BUTTON_NAMES: [(&str, u32); 16] = [
+    ("start", button::START),
+    ("select", button::SELECT),
+    ("up", button::UP),
+    ("down", button::DOWN),
+    ("left", button::LEFT),
+    ("right", button::RIGHT),
+    ("cross", button::CROSS),
+    ("circle", button::CIRCLE),
+    ("square", button::SQUARE),
+    ("triangle", button::TRIANGLE),
+    ("l1", button::L1),
+    ("r1", button::R1),
+    ("stick_up", button::STICK_UP),
+    ("stick_down", button::STICK_DOWN),
+    ("stick_left", button::STICK_LEFT),
+    ("stick_right", button::STICK_RIGHT),
+];
+
+/// Writes what a live source (the keyboard) holds, as a pad script that replays it: each read of the controller
+/// notes the buttons that changed since the last one, and the file is rewritten whenever a press ends.
+#[derive(Debug)]
+pub struct PadRecorder {
+    path: std::path::PathBuf,
+    held: u32,
+    since: [u64; 32],
+    done: Vec<String>,
+}
+
+impl PadRecorder {
+    pub fn new(path: std::path::PathBuf) -> PadRecorder {
+        PadRecorder {
+            path,
+            held: 0,
+            since: [0; 32],
+            done: Vec::new(),
+        }
+    }
+
+    /// Notes that `live` is what is held at `at_us` of virtual time.
+    fn note(&mut self, at_us: u64, live: u32) {
+        let changed = self.held ^ live;
+        if changed == 0 {
+            return;
+        }
+        let mut ended = false;
+        for bit in 0..32 {
+            let mask = 1u32 << bit;
+            if changed & mask == 0 {
+                continue;
+            }
+            if live & mask != 0 {
+                self.since[bit] = at_us;
+            } else if let Some((name, _)) = BUTTON_NAMES.iter().find(|(_, b)| *b == mask) {
+                let from = self.since[bit] as f64 / 1e6;
+                self.done
+                    .push(format!("{name}@{from:.6}-{:.6}", at_us as f64 / 1e6));
+                ended = true;
+            }
+        }
+        self.held = live;
+        if ended {
+            if let Err(e) = std::fs::write(&self.path, self.done.join(",")) {
+                eprintln!("pad record {}: {e}", self.path.display());
+            }
+        }
+    }
+}
+
 /// Parses a pad script such as `left@66-66.3,cross@67-67.3`: a button name, `@`, then the seconds of virtual time it is
 /// held from and until. Names: start select up down left right cross circle square triangle l1 r1 stick_up
 /// stick_down stick_left stick_right.
@@ -78,25 +148,11 @@ pub fn parse_pad_script(spec: &str) -> Result<Vec<PadPress>, String> {
             let (from, until) = window
                 .split_once('-')
                 .ok_or_else(|| format!("`{item}`: expected button@from-until"))?;
-            let buttons = match name {
-                "start" => button::START,
-                "select" => button::SELECT,
-                "up" => button::UP,
-                "down" => button::DOWN,
-                "left" => button::LEFT,
-                "right" => button::RIGHT,
-                "cross" => button::CROSS,
-                "circle" => button::CIRCLE,
-                "square" => button::SQUARE,
-                "triangle" => button::TRIANGLE,
-                "l1" => button::L1,
-                "r1" => button::R1,
-                "stick_up" => button::STICK_UP,
-                "stick_down" => button::STICK_DOWN,
-                "stick_left" => button::STICK_LEFT,
-                "stick_right" => button::STICK_RIGHT,
-                other => return Err(format!("unknown button {other}")),
-            };
+            let buttons = BUTTON_NAMES
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, bit)| *bit)
+                .ok_or_else(|| format!("unknown button {name}"))?;
             Ok(PadPress {
                 from_us: seconds(from)?,
                 until_us: seconds(until)?,
@@ -108,11 +164,14 @@ pub fn parse_pad_script(spec: &str) -> Result<Vec<PadPress>, String> {
 
 impl Kernel {
     /// The buttons the script holds at virtual time `at_us`.
-    fn scripted_buttons(&self, at_us: u64) -> u32 {
+    fn scripted_buttons(&mut self, at_us: u64) -> u32 {
         let live = self
             .live_buttons
             .as_ref()
             .map_or(0, |b| b.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(recorder) = &mut self.pad_record {
+            recorder.note(at_us, live);
+        }
         self.pad_script
             .iter()
             .filter(|p| (p.from_us..p.until_us).contains(&at_us))

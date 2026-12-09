@@ -169,6 +169,8 @@ pub struct Kernel {
     pub pad_script: Vec<PadPress>,
     /// Buttons held right now by a live source (a window's keyboard); added to the script's.
     pub live_buttons: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
+    /// Writes the live buttons as a pad script when this is `Some`; a diagnostic aid.
+    pub pad_record: Option<PadRecorder>,
     files: io::Files,
     gxm: gxm::Gxm,
     draws: draw::Draws,
@@ -225,6 +227,7 @@ impl Kernel {
             call_counts: None,
             pad_script: Vec::new(),
             live_buttons: None,
+            pad_record: None,
             files: io::Files::default(),
             gxm: gxm::Gxm::default(),
             ngs: ngs::Ngs::default(),
