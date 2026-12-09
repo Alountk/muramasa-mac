@@ -12,7 +12,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 /// Where the emulator leaves its newest scene; the window takes it and draws it. A scene the window did not get to
 /// is replaced by a newer one.
@@ -82,6 +82,8 @@ pub struct Config {
     /// The window starts at this many times 960 x 544 (logical pixels); on a high-density display the picture is
     /// drawn at the window's real pixels.
     pub scale: u32,
+    /// Open covering the whole display (borderless); F11 switches in and out.
+    pub fullscreen: bool,
     pub live: Arc<AtomicU32>,
     pub quit: Arc<AtomicBool>,
     pub mailbox: Mailbox,
@@ -302,7 +304,12 @@ impl ApplicationHandler for App {
         );
         let attributes = Window::default_attributes()
             .with_title("muramasa-rust")
-            .with_inner_size(size);
+            .with_inner_size(size)
+            .with_fullscreen(
+                self.config
+                    .fullscreen
+                    .then_some(Fullscreen::Borderless(None)),
+            );
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -364,6 +371,16 @@ impl ApplicationHandler for App {
                 };
                 if code == KeyCode::Escape && event.state == ElementState::Pressed {
                     event_loop.exit();
+                    return;
+                }
+                if code == KeyCode::F11 && event.state == ElementState::Pressed && !event.repeat {
+                    if let Some(g) = &self.graphics {
+                        let next = match g.window.fullscreen() {
+                            Some(_) => None,
+                            None => Some(Fullscreen::Borderless(None)),
+                        };
+                        g.window.set_fullscreen(next);
+                    }
                     return;
                 }
                 match event.state {

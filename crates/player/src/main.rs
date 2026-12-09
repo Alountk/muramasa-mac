@@ -7,6 +7,8 @@
 //! reference runtime does; without it the game goes straight to the story. `MURAMASA_TRACE_IO=1` prints every
 //! `sceIoOpen` and `sceIoGetstat` (path and result) to stderr.
 //!
+//! `MURAMASA_PLAYER_FULLSCREEN=1` opens the window borderless over the whole display (F11 switches either way).
+//! `MURAMASA_PLAYER_PCHIST=from-to` prints where the guest spent its instructions between two seconds of game time.
 //! `MURAMASA_PLAYER_SCALE=N` (default 2) opens the window at N times 960 x 544 logical pixels: 2 is about 1080p, 4
 //! about 4K; the picture keeps its proportions when the window is resized. The game's colour buffers live on the GPU
 //! at the window's real pixels (a whole multiple of 960 x 544, at most 8), so what the game draws is rasterised at
@@ -22,7 +24,7 @@
 //! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds.
 //!
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
-//! Q = L1, W = R1, I/J/K/L = left stick, Escape = quit.
+//! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, Escape = quit.
 mod window;
 
 use cpu::Cpu;
@@ -100,6 +102,7 @@ fn main() {
     let result = window::run(window::Config {
         shot,
         scale,
+        fullscreen: std::env::var_os("MURAMASA_PLAYER_FULLSCREEN").is_some(),
         live,
         quit: quit.clone(),
         mailbox,
@@ -843,11 +846,57 @@ fn emulate(
             },
         });
     };
+    // `MURAMASA_PLAYER_PCHIST=from-to` (seconds of game time) samples the program counter during that window and
+    // prints where the guest spent its instructions (64-byte blocks, with their share) when the window ends.
+    let pc_window = std::env::var("MURAMASA_PLAYER_PCHIST").ok().and_then(|v| {
+        let (a, b) = v.split_once('-')?;
+        Some((
+            (a.parse::<f64>().ok()? * 1e6) as u64,
+            (b.parse::<f64>().ok()? * 1e6) as u64,
+        ))
+    });
+    let sampling = std::cell::Cell::new(false);
+    let ticks = std::cell::Cell::new(0u32);
+    let histogram = std::cell::RefCell::new(HashMap::<u32, u32>::new());
+    let mut printed = false;
     let mut failed = false;
     for (name, start) in starts {
         eprintln!("-- {name}: start at {start:#x}");
-        let result =
-            system.run_thread_observed(&mut cpu, start, &[0, 0], u64::MAX, |_, _| {}, &mut capture);
+        let result = system.run_thread_observed(
+            &mut cpu,
+            start,
+            &[0, 0],
+            u64::MAX,
+            |cpu, _| {
+                if sampling.get() {
+                    ticks.set(ticks.get().wrapping_add(1));
+                    if ticks.get() % 61 == 0 {
+                        *histogram.borrow_mut().entry(cpu.r[15] & !63).or_default() += 1;
+                    }
+                }
+            },
+            |sys| {
+                capture(sys);
+                if let Some((from, to)) = pc_window {
+                    let now = sys.kernel.now_us();
+                    sampling.set((from..to).contains(&now));
+                    if now >= to && !printed {
+                        printed = true;
+                        let h = histogram.borrow();
+                        let total: u32 = h.values().sum();
+                        let mut top: Vec<_> = h.iter().collect();
+                        top.sort_by(|a, b| b.1.cmp(a.1));
+                        eprintln!("-- pc histogram: {total} samples");
+                        for (block, n) in top.into_iter().take(25) {
+                            eprintln!(
+                                "--   {block:#010x} {:5.1}%",
+                                100.0 * *n as f64 / total.max(1) as f64
+                            );
+                        }
+                    }
+                }
+            },
+        );
         if let Err(e) = result {
             eprintln!("-- {name}: stopped: {e:?}");
             failed = true;
