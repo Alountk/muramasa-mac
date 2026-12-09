@@ -86,6 +86,7 @@ pub struct PadRecorder {
     held: u32,
     since: [u64; 32],
     done: Vec<String>,
+    written_us: u64,
 }
 
 impl PadRecorder {
@@ -95,16 +96,18 @@ impl PadRecorder {
             held: 0,
             since: [0; 32],
             done: Vec::new(),
+            written_us: 0,
         }
     }
 
-    /// Notes that `live` is what is held at `at_us` of virtual time.
+    /// Notes that `live` is what is held at `at_us` of virtual time. The file is rewritten when a press starts or
+    /// ends, and every half second while one is held, so that a player that stops abruptly leaves the held
+    /// buttons in it, up to the last read.
     fn note(&mut self, at_us: u64, live: u32) {
         let changed = self.held ^ live;
-        if changed == 0 {
+        if changed == 0 && (live == 0 || at_us < self.written_us + REWRITE_US) {
             return;
         }
-        let mut ended = false;
         for bit in 0..32 {
             let mask = 1u32 << bit;
             if changed & mask == 0 {
@@ -112,20 +115,50 @@ impl PadRecorder {
             }
             if live & mask != 0 {
                 self.since[bit] = at_us;
-            } else if let Some((name, _)) = BUTTON_NAMES.iter().find(|(_, b)| *b == mask) {
-                let from = self.since[bit] as f64 / 1e6;
-                self.done
-                    .push(format!("{name}@{from:.6}-{:.6}", at_us as f64 / 1e6));
-                ended = true;
+            } else if let Some(name) = name_of(mask) {
+                self.done.push(press(name, self.since[bit], at_us));
             }
         }
         self.held = live;
-        if ended {
-            if let Err(e) = std::fs::write(&self.path, self.done.join(",")) {
-                eprintln!("pad record {}: {e}", self.path.display());
+        self.written_us = at_us;
+        let mut all = self.done.clone();
+        for bit in 0..32 {
+            let mask = 1u32 << bit;
+            if live & mask != 0 {
+                if let Some(name) = name_of(mask) {
+                    all.push(press(name, self.since[bit], at_us + 1));
+                }
             }
         }
+        // Written beside the file and renamed over it, so an exit during the write leaves the previous one.
+        let temp = self.path.with_extension("tmp");
+        let result =
+            std::fs::write(&temp, all.join(",")).and_then(|()| std::fs::rename(&temp, &self.path));
+        if let Err(e) = result {
+            eprintln!("pad record {}: {e}", self.path.display());
+        }
     }
+}
+
+/// How long a held button goes before the recording is rewritten to extend it.
+const REWRITE_US: u64 = 500_000;
+
+fn name_of(mask: u32) -> Option<&'static str> {
+    BUTTON_NAMES
+        .iter()
+        .find(|(_, bit)| *bit == mask)
+        .map(|(name, _)| *name)
+}
+
+/// One press as the script writes it: whole microseconds, so that parsing gives back the same times.
+fn press(name: &str, from_us: u64, until_us: u64) -> String {
+    format!(
+        "{name}@{}.{:06}-{}.{:06}",
+        from_us / 1_000_000,
+        from_us % 1_000_000,
+        until_us / 1_000_000,
+        until_us % 1_000_000
+    )
 }
 
 /// Parses a pad script such as `left@66-66.3,cross@67-67.3`: a button name, `@`, then the seconds of virtual time it is
@@ -136,7 +169,7 @@ pub fn parse_pad_script(spec: &str) -> Result<Vec<PadPress>, String> {
         s.parse::<f64>()
             .ok()
             .filter(|v| v.is_finite() && *v >= 0.0)
-            .map(|v| (v * 1e6) as u64)
+            .map(|v| (v * 1e6).round() as u64)
             .ok_or_else(|| format!("bad time `{s}`"))
     };
     spec.split(',')

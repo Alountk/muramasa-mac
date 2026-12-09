@@ -290,3 +290,29 @@ fn recording_the_live_buttons_writes_a_pad_script_that_replays_them() {
     assert!(!dir.join("none.txt").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_recording_keeps_a_button_still_held_and_the_exact_microseconds() {
+    use std::sync::{atomic::AtomicU32, Arc};
+    let dir = std::env::temp_dir().join(format!("pad-held-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("pad.txt");
+    let mut r = Rig::new();
+    r.system.kernel.live_buttons = Some(Arc::new(AtomicU32::new(button::STICK_LEFT)));
+    r.system.kernel.pad_record = Some(PadRecorder::new(file.clone()));
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    let from = r.system.kernel.now_us();
+    // Never released: the file still holds the button, from the read that saw it.
+    let script = parse_pad_script(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(script.len(), 1);
+    assert_eq!(
+        (script[0].from_us, script[0].buttons),
+        (from, button::STICK_LEFT)
+    );
+    assert!(script[0].until_us > from);
+    assert!(!file.with_extension("tmp").exists());
+    // A time with an odd microsecond survives the text.
+    let odd = parse_pad_script("cross@0.250005-0.250009").unwrap();
+    assert_eq!((odd[0].from_us, odd[0].until_us), (250005, 250009));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
