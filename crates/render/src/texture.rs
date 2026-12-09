@@ -253,7 +253,100 @@ pub fn dimensions(words: [u32; 4]) -> Option<(usize, usize)> {
 
 /// Decodes the base level of the texture the four control words describe, reading its data from `memory`.
 /// `None` for a type, format or size that is not supported yet, or data that is not readable.
+///
+/// The game binds the same textures scene after scene, and decoding them was a third of the emulator thread's time in
+/// combat, so a decoded texture is kept (per thread) with a hash of the bytes it was decoded from: the same control
+/// words over the same bytes give the stored picture, and bytes the game has rewritten are decoded again.
 pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
+    let (addr, len) = source(words)?;
+    let data = memory.read(addr, len).ok()?;
+    let fingerprint = fingerprint(data);
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(entry) = cache.entries.get(&words) {
+            if entry.fingerprint == fingerprint {
+                return Some(entry.texture.clone());
+            }
+        }
+        let texture = decode_uncached(words, memory)?;
+        let bytes = texture.rgba.len();
+        if cache.bytes + bytes > CACHE_LIMIT {
+            cache.entries.clear();
+            cache.bytes = 0;
+        }
+        cache.bytes += bytes;
+        if let Some(old) = cache.entries.insert(
+            words,
+            Cached {
+                fingerprint,
+                texture: texture.clone(),
+            },
+        ) {
+            cache.bytes -= old.texture.rgba.len();
+        }
+        Some(texture)
+    })
+}
+
+/// The decoded textures kept at most this many bytes (RGBA), then the cache starts again.
+const CACHE_LIMIT: usize = 256 << 20;
+
+struct Cached {
+    fingerprint: u64,
+    texture: Texture,
+}
+
+#[derive(Default)]
+struct Cache {
+    entries: std::collections::HashMap<[u32; 4], Cached>,
+    bytes: usize,
+}
+
+thread_local! {
+    static CACHE: std::cell::RefCell<Cache> = std::cell::RefCell::new(Cache::default());
+}
+
+/// A 64-bit hash of `data` (multiply and rotate over eight bytes at a time): fast enough to run on every use of a
+/// texture, and a stale picture needs a collision of it.
+fn fingerprint(data: &[u8]) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut h = data.len() as u64;
+    let mut chunks = data.chunks_exact(8);
+    for c in &mut chunks {
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(K);
+    }
+    for &b in chunks.remainder() {
+        h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+    }
+    h
+}
+
+/// Where the data of the texture lies and how long it is, for the types and formats `decode_uncached` reads.
+fn source(words: [u32; 4]) -> Option<(u32, usize)> {
+    let base = (words[1] >> 24) & 0x1f;
+    let extended = words[0] >> 31 == 1;
+    let (width, height) = dimensions(words)?;
+    if width.checked_mul(height)? > MAX_TEXELS {
+        return None;
+    }
+    let len = if extended && matches!(base, BC1 | BC2 | BC3) {
+        if width % 4 != 0 || height % 4 != 0 {
+            return None;
+        }
+        (width / 4) * (height / 4) * if base == BC1 { 8 } else { 16 }
+    } else {
+        let bytes_per_texel = match base {
+            FORMAT_U8 => 1,
+            FORMAT_U8U8 => 2,
+            FORMAT_U8U8U8U8 => 4,
+            _ => return None,
+        };
+        width * height * bytes_per_texel
+    };
+    Some((words[2] & !3, len))
+}
+
+fn decode_uncached(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     let kind = words[1] >> 29;
     let base = (words[1] >> 24) & 0x1f;
     let extended = words[0] >> 31 == 1;
@@ -379,5 +472,81 @@ mod filter_tests {
         // Measured: descriptor word 0 of the game's textures and of the colour buffers it samples.
         assert!(is_linear([0x8002_1400, 0, 0, 0]));
         assert!(!is_linear([0x0002_0000, 0, 0, 0]));
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    /// A 4 x 4 `U8U8U8U8` linear texture at 0x1000 whose first texel is `first`.
+    fn memory_with(first: [u8; 4]) -> Memory {
+        let mut memory = Memory::default();
+        memory.map(0x1000, 0x1000).unwrap();
+        let mut data = vec![7u8; 64];
+        data[..4].copy_from_slice(&first);
+        memory.write(0x1000, &data).unwrap();
+        memory
+    }
+
+    const WORDS: [u32; 4] = [
+        0,
+        TYPE_LINEAR << 29 | FORMAT_U8U8U8U8 << 24 | 3 << 12 | 3,
+        0x1000,
+        0,
+    ];
+
+    #[test]
+    fn a_texture_bound_again_is_the_one_decoded_before() {
+        let memory = memory_with([1, 2, 3, 4]);
+        let first = decode(WORDS, &memory).unwrap();
+        assert_eq!(decode(WORDS, &memory).unwrap(), first);
+        assert_eq!(first, decode_uncached(WORDS, &memory).unwrap());
+    }
+
+    #[test]
+    fn bytes_the_game_rewrote_are_decoded_again() {
+        let mut memory = memory_with([1, 2, 3, 4]);
+        let before = decode(WORDS, &memory).unwrap();
+        memory.write(0x1000, &[9, 9, 9, 9]).unwrap();
+        let after = decode(WORDS, &memory).unwrap();
+        assert_ne!(after, before);
+        assert_eq!(after, decode_uncached(WORDS, &memory).unwrap());
+        // A change in the last byte of the data counts as well.
+        memory.write(0x103f, &[1]).unwrap();
+        assert_eq!(
+            decode(WORDS, &memory).unwrap(),
+            decode_uncached(WORDS, &memory).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_change_in_the_odd_bytes_after_the_last_whole_word_is_seen() {
+        // 3 x 3 texels of one byte: nine bytes, the ninth outside the eight-byte words.
+        let words = [
+            0,
+            TYPE_LINEAR << 29 | FORMAT_U8 << 24 | 2 << 12 | 2,
+            0x1000,
+            0,
+        ];
+        let mut memory = memory_with([1, 2, 3, 4]);
+        let before = decode(words, &memory).unwrap();
+        memory.write(0x1008, &[200]).unwrap();
+        let after = decode(words, &memory).unwrap();
+        assert_ne!(after, before);
+        assert_eq!(after, decode_uncached(words, &memory).unwrap());
+    }
+
+    #[test]
+    fn the_source_length_is_what_the_decoder_reads() {
+        assert_eq!(source(WORDS), Some((0x1000, 64)));
+        // BC1 4 x 4: one block of eight bytes.
+        let bc1 = [
+            1 << 31,
+            TYPE_LINEAR << 29 | BC1 << 24 | 3 << 12 | 3,
+            0x1000,
+            0,
+        ];
+        assert_eq!(source(bc1), Some((0x1000, 8)));
     }
 }
