@@ -24,8 +24,10 @@ struct Region {
 }
 
 /// Guest memory: little-endian, byte-addressable, accesses must lie inside one region.
-#[derive(Default)]
 pub struct Memory {
+    /// Different for every `Memory` made in the process, so a cache of things derived from one image can tell that
+    /// it was handed another.
+    id: u64,
     regions: Vec<Region>,
     /// Index of the region the last access hit: most accesses land in the same region as the one before, so it is
     /// tried first (an index past the end, or a region that does not hold the range, falls back to the scan).
@@ -42,7 +44,27 @@ pub struct Memory {
     code_flush: bool,
 }
 
+impl Default for Memory {
+    fn default() -> Memory {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Memory {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            regions: Vec::new(),
+            last: Default::default(),
+            last_code: Default::default(),
+            code_pages: Vec::new(),
+            code_written: Vec::new(),
+            code_flush: false,
+        }
+    }
+}
+
 impl Memory {
+    /// A number that no other `Memory` of this process has.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn new() -> Memory {
         Memory::default()
     }

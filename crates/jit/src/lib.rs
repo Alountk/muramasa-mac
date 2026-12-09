@@ -143,6 +143,8 @@ pub struct Jit {
     shared: Box<Shared>,
     /// The caller's account of which addresses blocks must avoid; a change flushes every block.
     epoch: u64,
+    /// The guest memory the blocks were made from.
+    memory_id: u64,
 }
 
 /// Runs one instruction the translation has no native form for, through the interpreter. 1: carry on with the
@@ -671,6 +673,7 @@ impl Jit {
             page_blocks: Map::default(),
             shared: Box::new(Shared { error: None }),
             epoch: 0,
+            memory_id: 0,
         })
     }
 
@@ -794,8 +797,10 @@ impl Jit {
         epoch: u64,
         avoid: &dyn Fn(u32) -> bool,
     ) -> (u32, Option<cpu::Error>) {
-        if epoch != self.epoch {
+        // Blocks belong to the memory they were made from: another one starts again.
+        if epoch != self.epoch || memory.id() != self.memory_id {
             self.epoch = epoch;
+            self.memory_id = memory.id();
             self.flush();
         }
         if memory.code_written() {
@@ -950,7 +955,7 @@ mod tests {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         let mut jit = Jit::new().expect("executable memory");
         let (mut ran, mut instructions) = (0, 0);
-        for round in 0..4000u64 {
+        for round in 0..4000 {
             let mut program = Vec::new();
             for _ in 0..1 + rng.below(30) {
                 program.extend(instruction(&mut rng));
@@ -959,8 +964,7 @@ mod tests {
             let seed = rng.next();
             let mut a = machine(&mut Rng(u64::from(seed) | 1), &program);
             let mut b = machine(&mut Rng(u64::from(seed) | 1), &program);
-            // Each round has a memory of its own: a new epoch, as when the guest's memory is replaced.
-            let (count, failure) = jit.run(&mut b.0, &mut b.1, round, &|_| false);
+            let (count, failure) = jit.run(&mut b.0, &mut b.1, 0, &|_| false);
             if count == 0 && failure.is_none() {
                 continue;
             }
@@ -1069,11 +1073,11 @@ mod tests {
         let program = [0x2001, 0x2102, 0x2203, 0xe7fe];
         let mut m = machine(&mut Rng(5), &program);
         assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|_| false).0, 4);
-        let mut m = machine(&mut Rng(5), &program);
         // The same epoch keeps the cached block, which ignores the new boundary...
+        m.0.r[15] = CODE;
         assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|pc| pc == CODE + 4).0, 4);
         // ...a new one does not.
-        let mut m = machine(&mut Rng(5), &program);
+        m.0.r[15] = CODE;
         assert_eq!(jit.run(&mut m.0, &mut m.1, 1, &|pc| pc == CODE + 4).0, 2);
     }
 
@@ -1127,5 +1131,16 @@ mod tests {
             b.step(&mut mb).unwrap();
         }
         assert_eq!((a.r[4], b.r[4]), (0x63, 0x63));
+    }
+
+    #[test]
+    fn blocks_do_not_outlive_the_memory_they_were_made_from() {
+        let mut jit = Jit::new().unwrap();
+        let mut a = machine(&mut Rng(3), &[0x2001, 0x2102, 0x2203, 0xe7fe]);
+        assert_eq!(jit.run(&mut a.0, &mut a.1, 0, &|_| false).0, 4);
+        // Another image with other code at the same address, the same epoch.
+        let mut b = machine(&mut Rng(3), &[0x2009, 0x2102, 0x2203, 0xe7fe]);
+        jit.run(&mut b.0, &mut b.1, 0, &|_| false);
+        assert_eq!(b.0.r[0], 9);
     }
 }
