@@ -1,0 +1,10 @@
+[package]
+name = "jit"
+version = "0.0.1"
+description = "Executable memory and an AArch64 code emitter for the dynamic recompiler, see docs/decisions/0002-jit.md"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+libc = "0.2"
