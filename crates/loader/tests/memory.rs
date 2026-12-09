@@ -386,3 +386,25 @@ fn unheard_writes_do_not_pile_up() {
     let (pages, everything) = m.take_code_writes();
     assert!(pages.len() <= 4096 && everything);
 }
+
+#[test]
+fn a_bulk_write_reports_the_pages_in_its_middle() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x4000).unwrap();
+    m.watch_code(0x8100_1000);
+    m.take_code_writes();
+    m.fill(0x8100_0000, 0, 0x3000).unwrap();
+    assert_eq!(m.take_code_writes(), (vec![0x81001], false));
+    m.write(0x8100_0000, &vec![1; 0x3000]).unwrap();
+    assert_eq!(m.take_code_writes(), (vec![0x81001], false));
+}
+
+#[test]
+fn a_huge_write_counts_as_a_change_of_everything() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x40_0000).unwrap();
+    m.watch_code(0x8120_0000);
+    m.take_code_writes();
+    m.fill(0x8100_0000, 0, 0x40_0000).unwrap();
+    assert_eq!(m.take_code_writes(), (vec![], true));
+}

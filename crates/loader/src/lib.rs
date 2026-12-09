@@ -80,7 +80,13 @@ impl Memory {
         }
         let first = (va >> 12) as usize;
         let last = (va.wrapping_add(len.saturating_sub(1) as u32) >> 12) as usize;
-        for page in [first, last] {
+        // A bulk write (a memset, a file read) can cover many pages: every one is checked, and a very large one
+        // simply counts as a change of everything.
+        if last.saturating_sub(first) > 256 {
+            self.code_flush = true;
+            return;
+        }
+        for page in first..=last.max(first) {
             if self.code_pages[page >> 6] >> (page & 63) & 1 != 0
                 && self.code_written.last() != Some(&(page as u32))
             {
