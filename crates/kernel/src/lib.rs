@@ -503,7 +503,7 @@ impl Kernel {
                 let thread = self.cur();
                 thread.state = State::Waiting(key);
                 if thread.deadline.is_none() {
-                    thread.deadline = timeout.map(|t| now + t);
+                    thread.deadline = timeout.map(|t| now.saturating_add(t));
                 }
                 self.need_switch = true;
                 return Ok(Flow::Blocked);

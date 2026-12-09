@@ -274,7 +274,7 @@ impl Kernel {
                 .filter_map(|t| t.deadline)
                 .min();
             match earliest {
-                Some(deadline) => self.steps = self.steps.max(deadline * STEPS_PER_US),
+                Some(deadline) => self.steps = self.steps.max(steps_at(deadline)),
                 None => return Err(Error::Deadlock),
             }
         }
@@ -576,9 +576,22 @@ fn user_priority(value: u32) -> i32 {
     }
 }
 
+/// The step count at which the virtual clock reads `microseconds`; saturates instead of wrapping, so that a huge
+/// guest timeout is a far-off deadline and not an idle jump that goes backwards or panics.
+pub(crate) fn steps_at(microseconds: u64) -> u64 {
+    microseconds.saturating_mul(STEPS_PER_US)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huge_deadline_saturates_instead_of_wrapping() {
+        assert_eq!(steps_at(10), 10 * STEPS_PER_US);
+        assert_eq!(steps_at(u64::MAX / 2), u64::MAX);
+        assert_eq!(steps_at(u64::MAX), u64::MAX);
+    }
 
     /// The clock is a measured compromise (postmortem 016): a change of it changes how long the game's loading and heavy
     /// frames are in game time, and invalidates recorded pad scripts, so it must be a decision, not a drift.
