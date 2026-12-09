@@ -335,3 +335,54 @@ fn an_empty_region_sharing_a_base_with_a_nonempty_one_does_not_hide_it() {
     m.map(0x1000, 0).unwrap();
     assert_eq!(m.read_u8(0x1000).unwrap(), 0);
 }
+
+#[test]
+fn writes_to_watched_code_pages_are_reported() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x4000).unwrap();
+    // Nobody watches: nothing is reported.
+    m.write_u32(0x8100_0000, 1).unwrap();
+    assert!(!m.code_written());
+    m.watch_code(0x8100_1234);
+    m.take_code_writes();
+    // Another page, the watched page by each kind of write, a write across the page's end.
+    m.write_u8(0x8100_0fff, 1).unwrap();
+    assert!(!m.code_written());
+    m.write_u8(0x8100_1000, 1).unwrap();
+    assert_eq!(m.take_code_writes(), (vec![0x81001], false));
+    m.write_u16(0x8100_1ffe, 1).unwrap();
+    m.write(0x8100_1100, &[1, 2, 3]).unwrap();
+    m.fill(0x8100_1200, 0, 8).unwrap();
+    // Consecutive writes to one page are listed once.
+    assert_eq!(m.take_code_writes().0, vec![0x81001]);
+    assert!(!m.code_written());
+    // A write that straddles into the watched page from the one before.
+    m.write_u32(0x8100_0ffe, 7).unwrap();
+    assert_eq!(m.take_code_writes().0, vec![0x81001]);
+}
+
+#[test]
+fn changing_the_mapping_reports_everything() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x1000).unwrap();
+    m.watch_code(0x8100_0000);
+    m.take_code_writes();
+    assert!(m.unmap(0x8100_0000));
+    assert_eq!(m.take_code_writes(), (vec![], true));
+    m.map(0x8100_0000, 0x1000).unwrap();
+    assert_eq!(m.take_code_writes(), (vec![], true));
+}
+
+#[test]
+fn unheard_writes_do_not_pile_up() {
+    let mut m = Memory::new();
+    m.map(0x8100_0000, 0x2000).unwrap();
+    m.watch_code(0x8100_0000);
+    m.watch_code(0x8100_1000);
+    for i in 0..10_000u32 {
+        // Alternating pages, so consecutive repeats are not what keeps the list short.
+        m.write_u8(0x8100_0000 + (i & 1) * 0x1000, 1).unwrap();
+    }
+    let (pages, everything) = m.take_code_writes();
+    assert!(pages.len() <= 4096 && everything);
+}
