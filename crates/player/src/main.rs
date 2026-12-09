@@ -14,7 +14,8 @@
 //! game's own size instead (the reference the GPU path is tested against; `MURAMASA_PLAYER_DUMP` pictures are then
 //! 960 x 544, and with the GPU path they are the size of the buffers).
 //! `MURAMASA_PLAYER_SHOT=file.png` writes what the window draws on its surface once it has been open for
-//! `MURAMASA_PLAYER_SHOT_AFTER` seconds (default 60). `MURAMASA_PAD` (a pad script, as in the `run` example) and `MURAMASA_PLAYER_DUMP=dir` (the scenes handed to the
+//! `MURAMASA_PLAYER_SHOT_AFTER` seconds (default 60). `MURAMASA_PAD_RECORD=file` writes the keys you press as a
+//! pad script in the game's virtual time, to replay with `MURAMASA_PAD`. `MURAMASA_PAD` (a pad script, as in the `run` example) and `MURAMASA_PLAYER_DUMP=dir` (the scenes handed to the
 //! window, drawn by the CPU renderer as `<n>.png`; the window may show only the newest of two published between
 //! its updates) repeat and inspect a session. `MURAMASA_PLAYER_EVERY=N` (default 1) prepares every Nth presented
 //! frame. The game's clock is held to the wall clock; `MURAMASA_PLAYER_UNPACED=1` lets it run free and
@@ -611,6 +612,11 @@ fn emulate(
                 return;
             }
         }
+    }
+    // `MURAMASA_PAD_RECORD=file` writes the keys held in the window as a pad script (virtual time) that
+    // `MURAMASA_PAD` replays.
+    if let Some(path) = std::env::var_os("MURAMASA_PAD_RECORD") {
+        system.kernel.pad_record = Some(kernel::PadRecorder::new(PathBuf::from(path)));
     }
     // Every picture handed to the window, written as `<dir>/<n>.png` (`MURAMASA_PLAYER_DUMP`); the window may skip
     // one when two are published between its updates.

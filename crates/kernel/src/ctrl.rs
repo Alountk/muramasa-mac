@@ -58,6 +58,152 @@ pub struct PadPress {
     pub buttons: u32,
 }
 
+/// The names a pad script gives the buttons, and the bits they stand for.
+const BUTTON_NAMES: [(&str, u32); 16] = [
+    ("start", button::START),
+    ("select", button::SELECT),
+    ("up", button::UP),
+    ("down", button::DOWN),
+    ("left", button::LEFT),
+    ("right", button::RIGHT),
+    ("cross", button::CROSS),
+    ("circle", button::CIRCLE),
+    ("square", button::SQUARE),
+    ("triangle", button::TRIANGLE),
+    ("l1", button::L1),
+    ("r1", button::R1),
+    ("stick_up", button::STICK_UP),
+    ("stick_down", button::STICK_DOWN),
+    ("stick_left", button::STICK_LEFT),
+    ("stick_right", button::STICK_RIGHT),
+];
+
+/// Writes what a live source (the keyboard) holds, as a pad script that replays it: each read of the controller
+/// notes the buttons that changed since the last one, and the file is rewritten whenever a press ends.
+#[derive(Debug)]
+pub struct PadRecorder {
+    path: std::path::PathBuf,
+    held: u32,
+    since: [u64; 32],
+    done: Vec<String>,
+    written_us: u64,
+    /// The last write failed: the file is behind what was sampled and is written again at the next read.
+    dirty: bool,
+    staged: u32,
+}
+
+impl PadRecorder {
+    pub fn new(path: std::path::PathBuf) -> PadRecorder {
+        PadRecorder {
+            path,
+            held: 0,
+            since: [0; 32],
+            done: Vec::new(),
+            written_us: 0,
+            dirty: false,
+            staged: 0,
+        }
+    }
+
+    /// Notes that `live` is what is held at `at_us` of virtual time. The file is rewritten when a press starts or
+    /// ends, and every half second while one is held, so that a player that stops abruptly leaves the held
+    /// buttons in it, up to the last read.
+    fn note(&mut self, at_us: u64, live: u32) {
+        let changed = self.held ^ live;
+        let due = at_us >= self.written_us + REWRITE_US;
+        // A held button is extended, and a write that failed is tried again, at most every half second.
+        if changed == 0 && !((live != 0 || self.dirty) && due) {
+            return;
+        }
+        for bit in 0..32 {
+            let mask = 1u32 << bit;
+            if changed & mask == 0 {
+                continue;
+            }
+            if live & mask != 0 {
+                self.since[bit] = at_us;
+            } else if let Some(name) = name_of(mask) {
+                self.done.push(press(name, self.since[bit], at_us));
+            }
+        }
+        self.held = live;
+        // After a failed write the transitions are kept in memory and published at the retry deadline.
+        if self.dirty && !due {
+            return;
+        }
+        self.written_us = at_us;
+        let mut all = self.done.clone();
+        for bit in 0..32 {
+            let mask = 1u32 << bit;
+            if live & mask != 0 {
+                if let Some(name) = name_of(mask) {
+                    all.push(press(name, self.since[bit], at_us + 1));
+                }
+            }
+        }
+        self.dirty = match self.publish(&all.join(",")) {
+            Ok(()) => false,
+            Err(e) => {
+                eprintln!("pad record {}: {e}", self.path.display());
+                true
+            }
+        };
+    }
+
+    /// Writes `text` to a file made for this write beside the destination (never one that exists) and renames it
+    /// over the destination, so that an exit during the write leaves the previous file.
+    fn publish(&mut self, text: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let name = self.path.file_name().unwrap_or_default().to_os_string();
+        for _ in 0..1000 {
+            self.staged += 1;
+            let mut staging = name.clone();
+            staging.push(format!(".{}.{}.part", std::process::id(), self.staged));
+            let staging = self.path.with_file_name(staging);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            // The captured controls are the player's own: not readable by other users whatever the umask.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = match options.open(&staging) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            };
+            let written = file
+                .write_all(text.as_bytes())
+                .and_then(|()| file.sync_all())
+                .and_then(|()| std::fs::rename(&staging, &self.path));
+            if written.is_err() {
+                let _ = std::fs::remove_file(&staging);
+            }
+            return written;
+        }
+        Err(std::io::Error::other("no free staging name"))
+    }
+}
+
+/// How long a held button goes before the recording is rewritten to extend it.
+const REWRITE_US: u64 = 500_000;
+
+fn name_of(mask: u32) -> Option<&'static str> {
+    BUTTON_NAMES
+        .iter()
+        .find(|(_, bit)| *bit == mask)
+        .map(|(name, _)| *name)
+}
+
+/// One press as the script writes it: whole microseconds, so that parsing gives back the same times.
+fn press(name: &str, from_us: u64, until_us: u64) -> String {
+    format!(
+        "{name}@{}.{:06}-{}.{:06}",
+        from_us / 1_000_000,
+        from_us % 1_000_000,
+        until_us / 1_000_000,
+        until_us % 1_000_000
+    )
+}
+
 /// Parses a pad script such as `left@66-66.3,cross@67-67.3`: a button name, `@`, then the seconds of virtual time it is
 /// held from and until. Names: start select up down left right cross circle square triangle l1 r1 stick_up
 /// stick_down stick_left stick_right.
@@ -66,7 +212,7 @@ pub fn parse_pad_script(spec: &str) -> Result<Vec<PadPress>, String> {
         s.parse::<f64>()
             .ok()
             .filter(|v| v.is_finite() && *v >= 0.0)
-            .map(|v| (v * 1e6) as u64)
+            .map(|v| (v * 1e6).round() as u64)
             .ok_or_else(|| format!("bad time `{s}`"))
     };
     spec.split(',')
@@ -78,25 +224,11 @@ pub fn parse_pad_script(spec: &str) -> Result<Vec<PadPress>, String> {
             let (from, until) = window
                 .split_once('-')
                 .ok_or_else(|| format!("`{item}`: expected button@from-until"))?;
-            let buttons = match name {
-                "start" => button::START,
-                "select" => button::SELECT,
-                "up" => button::UP,
-                "down" => button::DOWN,
-                "left" => button::LEFT,
-                "right" => button::RIGHT,
-                "cross" => button::CROSS,
-                "circle" => button::CIRCLE,
-                "square" => button::SQUARE,
-                "triangle" => button::TRIANGLE,
-                "l1" => button::L1,
-                "r1" => button::R1,
-                "stick_up" => button::STICK_UP,
-                "stick_down" => button::STICK_DOWN,
-                "stick_left" => button::STICK_LEFT,
-                "stick_right" => button::STICK_RIGHT,
-                other => return Err(format!("unknown button {other}")),
-            };
+            let buttons = BUTTON_NAMES
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, bit)| *bit)
+                .ok_or_else(|| format!("unknown button {name}"))?;
             Ok(PadPress {
                 from_us: seconds(from)?,
                 until_us: seconds(until)?,
@@ -108,11 +240,14 @@ pub fn parse_pad_script(spec: &str) -> Result<Vec<PadPress>, String> {
 
 impl Kernel {
     /// The buttons the script holds at virtual time `at_us`.
-    fn scripted_buttons(&self, at_us: u64) -> u32 {
+    fn scripted_buttons(&mut self, at_us: u64) -> u32 {
         let live = self
             .live_buttons
             .as_ref()
             .map_or(0, |b| b.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(recorder) = &mut self.pad_record {
+            recorder.note(at_us, live);
+        }
         self.pad_script
             .iter()
             .filter(|p| (p.from_us..p.until_us).contains(&at_us))

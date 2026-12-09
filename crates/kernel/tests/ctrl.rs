@@ -238,3 +238,127 @@ fn a_malformed_pad_script_is_an_error_not_a_panic() {
         assert!(kernel::parse_pad_script(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn recording_the_live_buttons_writes_a_pad_script_that_replays_them() {
+    use std::sync::{atomic::AtomicU32, atomic::Ordering, Arc};
+    let dir = std::env::temp_dir().join(format!("pad-record-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("pad.txt");
+    let mut r = Rig::new();
+    let live = Arc::new(AtomicU32::new(button::CROSS));
+    r.system.kernel.live_buttons = Some(live.clone());
+    r.system.kernel.pad_record = Some(PadRecorder::new(file.clone()));
+    let read = |r: &mut Rig| {
+        assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+        r.system.kernel.now_us()
+    };
+    let t1 = read(&mut r);
+    live.store(button::CROSS | button::STICK_LEFT, Ordering::Relaxed);
+    let t2 = read(&mut r);
+    live.store(0, Ordering::Relaxed);
+    let t3 = read(&mut r);
+    let script = parse_pad_script(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        script,
+        vec![
+            PadPress {
+                from_us: t1,
+                until_us: t3,
+                buttons: button::CROSS
+            },
+            PadPress {
+                from_us: t2,
+                until_us: t3,
+                buttons: button::STICK_LEFT
+            },
+        ]
+    );
+    // Replayed, the script holds what was held at each of those reads.
+    let mut again = Rig::new();
+    again.system.kernel.pad_script = script;
+    assert_eq!(again.system.kernel.pad_script.len(), 2);
+    // A button the script holds is not recorded: only the live keys are.
+    let mut scripted = Rig::new();
+    scripted.system.kernel.pad_record = Some(PadRecorder::new(dir.join("none.txt")));
+    scripted.system.kernel.pad_script = vec![PadPress {
+        from_us: 0,
+        until_us: 100 * VBLANK_US,
+        buttons: button::START,
+    }];
+    read(&mut scripted);
+    assert!(!dir.join("none.txt").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_recording_keeps_a_button_still_held_and_the_exact_microseconds() {
+    use std::sync::{atomic::AtomicU32, Arc};
+    let dir = std::env::temp_dir().join(format!("pad-held-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("pad.txt");
+    let mut r = Rig::new();
+    r.system.kernel.live_buttons = Some(Arc::new(AtomicU32::new(button::STICK_LEFT)));
+    r.system.kernel.pad_record = Some(PadRecorder::new(file.clone()));
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    let from = r.system.kernel.now_us();
+    // Never released: the file still holds the button, from the read that saw it.
+    let script = parse_pad_script(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(script.len(), 1);
+    assert_eq!(
+        (script[0].from_us, script[0].buttons),
+        (from, button::STICK_LEFT)
+    );
+    assert!(script[0].until_us > from);
+    // Nothing is left beside the file.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    // A time with an odd microsecond survives the text.
+    let odd = parse_pad_script("cross@0.250005-0.250009").unwrap();
+    assert_eq!((odd[0].from_us, odd[0].until_us), (250005, 250009));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_recording_leaves_a_sibling_file_alone_and_writes_again_after_a_failure() {
+    use std::sync::{atomic::AtomicU32, atomic::Ordering, Arc};
+    let dir = std::env::temp_dir().join(format!("pad-sibling-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("later");
+    let file = missing.join("pad.txt");
+    let mut r = Rig::new();
+    let live = Arc::new(AtomicU32::new(button::CROSS));
+    r.system.kernel.live_buttons = Some(live.clone());
+    r.system.kernel.pad_record = Some(PadRecorder::new(file.clone()));
+    // The destination's directory does not exist yet: the write fails.
+    r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
+    assert!(!file.exists());
+    // It can be written from now on, and a file that shares the old fixed staging name, beside the destination, is
+    // not touched.
+    std::fs::create_dir_all(&missing).unwrap();
+    std::fs::write(missing.join("pad.tmp"), "keep").unwrap();
+    // The release comes at once, but the retry waits for its interval: a failing destination does not cost a write
+    // at every change.
+    live.store(0, Ordering::Relaxed);
+    r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
+    assert!(!file.exists());
+    // Once the interval is over the next read publishes everything sampled meanwhile.
+    for _ in 0..40 {
+        r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]);
+    }
+    let script = parse_pad_script(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(script.len(), 1);
+    assert_eq!(script[0].buttons, button::CROSS);
+    assert_eq!(
+        std::fs::read_to_string(missing.join("pad.tmp")).unwrap(),
+        "keep"
+    );
+    // Only the recording and the sibling: no staging file is left.
+    assert_eq!(std::fs::read_dir(&missing).unwrap().count(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "not readable by others");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
