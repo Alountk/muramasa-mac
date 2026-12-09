@@ -121,6 +121,9 @@ impl System {
                 if bits > 0x18 {
                     break;
                 }
+                if cost > limit {
+                    return None;
+                }
             }
         }
         cost += 8;
@@ -384,6 +387,11 @@ impl System {
                 acc: self.memory.read_u32(frame.wrapping_add(0x10)).ok()?,
             };
             (cost, first) = (0, false);
+        }
+        // The bit count of a real run is 0 to 32 here; anything else is a guest branch into the loop with
+        // registers of its own: left to the interpreter, which gives the scheduler its turn between instructions.
+        if !(0..=32).contains(&stream.bits) {
+            return None;
         }
         let mut symbols = 0u32;
         loop {
@@ -955,5 +963,16 @@ mod tests {
             0,
             "decoded from the frame"
         );
+    }
+
+    #[test]
+    fn a_bit_count_no_run_leaves_keeps_the_resume_interpreted() {
+        let Some(elf) = game() else { return };
+        let call = one_literal_call(DATA + 0x8000);
+        let (mut s, mut cpu) = ready(&elf, &call);
+        s.run_decompressor(&mut cpu, 30).unwrap();
+        assert_eq!(cpu.r[15], HEAD);
+        cpu.r[4] = i32::MIN as u32;
+        assert!(s.run_decompressor(&mut cpu, 10_000).is_none());
     }
 }
