@@ -7,7 +7,8 @@
 //! reference runtime does; without it the game goes straight to the story. `MURAMASA_TRACE_IO=1` prints every
 //! `sceIoOpen` and `sceIoGetstat` (path and result) to stderr.
 //!
-//! `MURAMASA_JIT=1` runs guest code as translated blocks (`docs/decisions/0002-jit.md`; experimental).
+//! `MURAMASA_JIT=1` runs guest code as translated blocks (`docs/decisions/0002-jit.md`; experimental; ignored together with
+//! `MURAMASA_PLAYER_PCHIST`, which samples instruction-level steps).
 //! `MURAMASA_PLAYER_FULLSCREEN=1` opens the window borderless over the whole display (F11 switches either way).
 //! `MURAMASA_PLAYER_PCHIST=from-to` prints where the guest spent its instructions between two seconds of game time.
 //! `MURAMASA_PLAYER_SCALE=N` (default 2) opens the window at N times 960 x 544 logical pixels: 2 is about 1080p, 4
@@ -598,8 +599,13 @@ fn emulate(
     run_at_full_speed();
     let mut system = System::new();
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
-    if std::env::var_os("MURAMASA_JIT").is_some() && !system.enable_jit() {
-        eprintln!("MURAMASA_JIT: no executable memory, running the interpreter");
+    if std::env::var_os("MURAMASA_JIT").is_some() {
+        if std::env::var_os("MURAMASA_PLAYER_PCHIST").is_some() {
+            // The histogram samples once per step, and a translated block is one step: it would profile blocks.
+            eprintln!("MURAMASA_JIT ignored: MURAMASA_PLAYER_PCHIST needs instruction-level steps");
+        } else if !system.enable_jit() {
+            eprintln!("MURAMASA_JIT: no executable memory, running the interpreter");
+        }
     }
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
     system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
