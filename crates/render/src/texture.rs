@@ -259,18 +259,32 @@ pub fn dimensions(words: [u32; 4]) -> Option<(usize, usize)> {
 ///
 /// The game binds the same textures scene after scene, and decoding them was a third of the emulator thread's time in
 /// combat, so a decoded texture is kept (per thread) with a hash of the bytes it was decoded from: the same control
-/// words over the same bytes give the stored picture, and bytes the game has rewritten are decoded again.
+/// words over the same bytes give the stored picture, and bytes the game has rewritten are decoded again. Hashing every
+/// texture of every scene was itself a sixth of the emulator thread, so the bytes are only hashed again when the memory
+/// reports a write to their pages since the last look ([`Memory::written_since`]).
 pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     let (addr, len) = source(words)?;
     let data = memory.read(addr, len).ok()?;
-    let fingerprint = fingerprint(data);
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if let Some(entry) = cache.entries.get(&words) {
-            if entry.fingerprint == fingerprint {
-                return Some(entry.texture.clone());
+        // The hash of `data`, once it has been worked out.
+        let mut known = None;
+        if let Some(entry) = cache.entries.get_mut(&words) {
+            if entry.memory == memory.id() {
+                if !memory.written_since(addr, len, entry.mark) {
+                    return Some(entry.texture.clone());
+                }
+                let mark = memory.mark();
+                let hash = fingerprint(data);
+                if entry.fingerprint == hash {
+                    entry.mark = mark;
+                    return Some(entry.texture.clone());
+                }
+                known = Some(hash);
             }
         }
+        let mark = memory.mark();
+        let fingerprint = known.unwrap_or_else(|| fingerprint(data));
         let texture = decode_uncached(words, memory)?;
         let bytes = texture.rgba.len();
         if cache.bytes + bytes > CACHE_LIMIT {
@@ -282,6 +296,8 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
             words,
             Cached {
                 fingerprint,
+                memory: memory.id(),
+                mark,
                 texture: texture.clone(),
             },
         ) {
@@ -296,6 +312,9 @@ const CACHE_LIMIT: usize = 256 << 20;
 
 struct Cached {
     fingerprint: u64,
+    /// The memory the bytes were read from ([`Memory::id`]), and a [`Memory::mark`] taken when they last were.
+    memory: u64,
+    mark: u64,
     texture: Texture,
 }
 
@@ -303,6 +322,12 @@ struct Cached {
 struct Cache {
     entries: std::collections::HashMap<[u32; 4], Cached>,
     bytes: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread hashed texture bytes, for the tests.
+    static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 thread_local! {
@@ -315,6 +340,8 @@ thread_local! {
 /// wait for one another (the hash runs over every texture of every scene); the lanes are then folded together, and the
 /// remaining words and bytes after them. It is not a cryptographic hash: the game's own memory is what it is run on.
 fn fingerprint(data: &[u8]) -> u64 {
+    #[cfg(test)]
+    HASHED.with(|n| n.set(n.get() + 1));
     const K: [u64; 2] = [0xa076_1d64_78bd_642f, 0xe703_7ed1_a0b4_28db];
     fn fold(a: u64, b: u64) -> u64 {
         let product = u128::from(a) * u128::from(b);
@@ -544,6 +571,50 @@ mod cache_tests {
             &first.rgba,
             &decode(WORDS, &memory).unwrap().rgba
         ));
+    }
+
+    #[test]
+    fn bytes_nobody_wrote_are_not_hashed_again_and_the_same_bytes_rewritten_are_still_the_same_texture(
+    ) {
+        let hashed = || HASHED.with(|n| n.get());
+        let mut memory = memory_with([1, 2, 3, 4]);
+        let first = decode(WORDS, &memory).unwrap();
+        let before = hashed();
+        assert!(Arc::ptr_eq(
+            &first.rgba,
+            &decode(WORDS, &memory).unwrap().rgba
+        ));
+        assert_eq!(hashed(), before, "bytes nobody wrote were hashed again");
+        // A write elsewhere in memory does not matter either.
+        memory.map(0x8000, 0x1000).unwrap();
+        memory.write(0x8000, &[1]).unwrap();
+        decode(WORDS, &memory).unwrap();
+        assert_eq!(hashed(), before);
+        // The same bytes written again: hashed once, the same texture, then quiet again.
+        let bytes = memory.read(0x1000, 4).unwrap().to_vec();
+        memory.write(0x1000, &bytes).unwrap();
+        assert!(Arc::ptr_eq(
+            &first.rgba,
+            &decode(WORDS, &memory).unwrap().rgba
+        ));
+        assert_eq!(hashed(), before + 1);
+        decode(WORDS, &memory).unwrap();
+        assert_eq!(hashed(), before + 1);
+        // Different bytes: hashed once to see the change and the same hash kept for the new entry.
+        memory.write(0x1000, &[9, 9, 9, 9]).unwrap();
+        assert!(!Arc::ptr_eq(
+            &first.rgba,
+            &decode(WORDS, &memory).unwrap().rgba
+        ));
+        assert_eq!(hashed(), before + 2);
+        decode(WORDS, &memory).unwrap();
+        assert_eq!(hashed(), before + 2);
+        // Another memory with the same words is never taken for this one.
+        let other = memory_with([5, 6, 7, 8]);
+        assert_eq!(
+            decode(WORDS, &other).unwrap(),
+            decode_uncached(WORDS, &other).unwrap()
+        );
     }
 
     #[test]
