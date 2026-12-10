@@ -347,9 +347,9 @@ impl Player {
 }
 
 /// The guest address of `len` bytes at `offset` into buffer `b`, if that span does not run past the top of the
-/// address space (a buffer the guest placed there ends its voice, rather than wrapping round to another address).
+/// address space (a buffer the guest placed there ends its voice, rather than wrapping round to another address). A
+/// span may end exactly at the top: its exclusive end needs 33 bits.
 fn span(b: Buffer, offset: u32, len: u32) -> Option<u32> {
     let address = b.address.checked_add(offset)?;
-    address.checked_add(len)?;
-    Some(address)
+    (u64::from(address) + u64::from(len) <= 1 << 32).then_some(address)
 }

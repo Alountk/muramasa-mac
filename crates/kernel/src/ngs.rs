@@ -585,6 +585,14 @@ impl Kernel {
             // `sceNgsSystemInit(void *memory, SceSize size, const SceNgsSystemInitParams *params, handle *out)`.
             SCE_NGS_SYSTEM_INIT => {
                 self.ngs_map(memory)?;
+                // `SceNgsSystemInitParams`: the grain is its third word, the rate its fourth. Words the guest cannot
+                // hand over (unmapped, or past the top of the address space) leave the defaults.
+                let word = |at: u32| {
+                    a2.checked_add(at)
+                        .and_then(|a| memory.read_u32(a).ok())
+                        .unwrap_or(0)
+                };
+                let (grain, rate) = (word(8), word(12));
                 let handle = match self.ngs_next_handle() {
                     Ok(h) => h,
                     Err(e) => return ret(e),
@@ -592,9 +600,6 @@ impl Kernel {
                 memory.write_u32(a3, handle).map_err(Error::Memory)?;
                 self.ngs_take_handle();
                 self.ngs.systems.push(handle);
-                // `SceNgsSystemInitParams`: the grain is its third word, the rate its fourth.
-                let grain = memory.read_u32(a2 + 8).unwrap_or(0);
-                let rate = memory.read_u32(a2 + 12).unwrap_or(0);
                 self.ngs.system_params.insert(
                     handle,
                     (

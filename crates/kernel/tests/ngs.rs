@@ -1081,3 +1081,22 @@ fn a_buffer_running_past_the_top_of_the_address_space_ends_the_voice() {
     assert_eq!(m.update(), vec![[0, 0]; 256]);
     assert_eq!(m.state(voice), 0);
 }
+
+#[test]
+fn a_buffer_ending_at_the_top_of_the_address_space_plays() {
+    let mut m = Mix::new();
+    m.r.memory.map(0xffff_ff00, 0x100).unwrap();
+    m.r.memory.write(0xffff_fffc, &[7, 0, 0xf9, 0xff]).unwrap();
+    // Looped without end (a loop count of -1), so that the voice is still playing after the grain.
+    let voice = linked(&mut m, &[(0xffff_ff00, 0x100, 0x0000_ffff)], 1.0);
+    assert_eq!(m.update()[63], [7, -7]);
+    assert_eq!(m.state(voice), STATE_ACTIVE);
+}
+
+#[test]
+fn a_system_whose_parameters_sit_at_the_top_of_the_address_space_takes_the_defaults() {
+    let mut r = Rig::new();
+    r.memory.map(DATA, 0x2_0000).unwrap();
+    assert_eq!(r.call(SCE_NGS_SYSTEM_INIT, [0, 0, 0xffff_fffc, OUT]), 0);
+    assert_ne!(r.memory.read_u32(OUT).unwrap(), 0);
+}
