@@ -220,3 +220,31 @@ fn modes_and_forms_that_are_not_modelled_are_refused_without_effect() {
         assert_eq!((c.s[0], c.r[15]), (0x1234, BASE));
     }
 }
+
+#[test]
+fn a_nan_operand_comes_out_as_the_console_picks_it() {
+    // The manual's FPProcessNaNs: the first signaling NaN (made quiet), else the first quiet NaN; the order is that
+    // of the operands, not the one the host compiler chose for a commutative operation.
+    let (quiet_a, quiet_b) = (0x7fc0_0001u32, 0xffc0_0002u32);
+    let (signaling_b, nan) = (0x7f80_0003u32, |s: &[u32; 64], i: usize| s[i]);
+    // vadd.f32 s0, s1, s2 with two quiet NaNs: the first.
+    let c = run(dp(ADD, 0, false, 0, 1, 2), |c| {
+        (c.s[1], c.s[2]) = (quiet_a, quiet_b)
+    });
+    assert_eq!(nan(&c.s, 0), quiet_a);
+    // A quiet first and a signaling second: the signaling one, made quiet.
+    let c = run(dp(MUL, 0, false, 0, 1, 2), |c| {
+        (c.s[1], c.s[2]) = (quiet_a, signaling_b)
+    });
+    assert_eq!(nan(&c.s, 0), signaling_b | 0x0040_0000);
+    // vmls.f32 s0, s1, s2: acc + -(x * y); the product's NaN is negated before the addition picks it.
+    let c = run(dp(MLA, 1, false, 0, 1, 2), |c| {
+        (c.s[0], c.s[1], c.s[2]) = (1.0f32.to_bits(), quiet_a, 2.0f32.to_bits())
+    });
+    assert_eq!(nan(&c.s, 0), quiet_a ^ 0x8000_0000);
+    // vadd.f64 d0, d1, d2 with two quiet NaNs: the first, all 64 bits.
+    let c = run(dp(ADD, 0, true, 0, 1, 2), |c| {
+        (c.s[2], c.s[3], c.s[4], c.s[5]) = (5, 0x7ff8_0000, 6, 0xfff8_0000)
+    });
+    assert_eq!((c.s[0], c.s[1]), (5, 0x7ff8_0000));
+}
