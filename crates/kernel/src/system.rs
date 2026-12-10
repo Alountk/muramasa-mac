@@ -38,7 +38,7 @@ pub const SCE_NP_TROPHY_DESTROY_HANDLE: u32 = 0xff14_2071;
 pub const SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE: u32 = 0xc8d2_a4de;
 pub const SCE_APP_UTIL_SAVE_DATA_SLOT_GET_PARAM: u32 = 0x93f0_d89f;
 /// `SCE_APPUTIL_ERROR_SAVEDATA_SLOT_NOT_FOUND`.
-pub const ERR_SAVE_SLOT_NOT_FOUND: u32 = 0x8010_0641;
+pub use crate::savedata::ERR_SAVE_SLOT_NOT_FOUND;
 /// The only trophy handle: there is one context, one handle.
 const TROPHY_HANDLE: u32 = 1;
 pub const SCE_NP_TROPHY_SETUP_DIALOG_INIT: u32 = 0x9e2c_02c9;
@@ -148,7 +148,16 @@ impl Kernel {
                 Res::Ret(0)
             }
             // `sceAppUtilSaveDataSlotGetParam(slotId, param, mountPoint)`: there is no save data yet.
-            SCE_APP_UTIL_SAVE_DATA_SLOT_GET_PARAM => Res::Ret(ERR_SAVE_SLOT_NOT_FOUND),
+            SCE_APP_UTIL_SAVE_DATA_SLOT_GET_PARAM => {
+                self.save_slot_get_param(a0, a1, a2, memory)?
+            }
+            // `sceAppUtilSaveDataDataSave` and `...DataRemove`: see `savedata`.
+            crate::savedata::SCE_APP_UTIL_SAVE_DATA_DATA_SAVE => {
+                self.save_data_save([a0, a1, a2, a3], memory)?
+            }
+            crate::savedata::SCE_APP_UTIL_SAVE_DATA_DATA_REMOVE => {
+                self.save_data_remove([a0, a1, a2, a3], memory)?
+            }
             // The trophy set-up dialog opens and is finished at once: the console shows nothing to a game that has
             // no trophies to install. `SceCommonDialogStatus`: 0 none, 2 finished.
             SCE_NP_TROPHY_SETUP_DIALOG_INIT => {

@@ -19,6 +19,7 @@ mod lz;
 mod ngs;
 mod patcher;
 mod program;
+mod savedata;
 mod sched;
 mod sync;
 mod system;
@@ -41,6 +42,10 @@ pub use io::Vfs;
 pub use ngs::*;
 pub use patcher::*;
 pub use program::*;
+pub use savedata::{
+    ERR_NOT_MOUNTED, ERR_PARAMETER, ERR_SAVE_NO_SPACE_FS, SCE_APP_UTIL_SAVE_DATA_DATA_REMOVE,
+    SCE_APP_UTIL_SAVE_DATA_DATA_SAVE, SLOT_PARAM_SIZE,
+};
 pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STARVATION_SLICES, STEPS_PER_US, VBLANK_US};
 pub use system::*;
 pub use texture::*;
@@ -166,6 +171,8 @@ pub struct Kernel {
     pub trace_libc: bool,
     /// How many times each import has been called, by NID, when this is `Some`; a diagnostic aid.
     pub call_counts: Option<HashMap<u32, u64>>,
+    /// Where the game's save data is kept on the host, once the player has said.
+    pub(crate) save_root: Option<std::path::PathBuf>,
     /// Buttons held at given times of virtual time; the controller reports none outside these windows.
     pub pad_script: Vec<PadPress>,
     /// Buttons held right now by a live source (a window's keyboard); added to the script's.
@@ -226,6 +233,7 @@ impl Kernel {
             trace_io: false,
             trace_libc: false,
             call_counts: None,
+            save_root: None,
             pad_script: Vec::new(),
             live_buttons: None,
             pad_record: None,

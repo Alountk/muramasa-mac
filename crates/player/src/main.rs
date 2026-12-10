@@ -2,6 +2,7 @@
 //! scene (`render::prepare_scene`) and leaves it in a mailbox; the window (`window.rs`) draws the newest one on the
 //! GPU at its own size, so drawing never waits for the emulator nor the emulator for drawing. Usage:
 //! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content and
+//! `MURAMASA_SAVEDATA` the directory where the game's save data is kept (default `~/.muramasa-rust/savedata`),
 //! `MURAMASA_ADDCONT` the decrypted add-on content the game opens as `addcont0:` (a directory holding
 //! `OBOROMURAMASAPK1` to `OBOROMURAMASAPK4`): with it the game offers its add-on selector after the logos, as the
 //! reference runtime does; without it the game goes straight to the story. `MURAMASA_TRACE_IO=1` prints every
@@ -645,6 +646,20 @@ fn emulate(
     // It is one directory, taken as it is: a path with a colon in it is not a list of roots.
     if let Some(dir) = std::env::var_os("MURAMASA_ADDCONT") {
         system.kernel.mount("addcont0", vec![PathBuf::from(dir)]);
+    }
+    // The game's save data (`savedata0:`) lives on the host: `MURAMASA_SAVEDATA` names the directory, else
+    // `~/.muramasa-rust/savedata`. Without a usable one the game's saves fail with "not mounted".
+    let save_dir = std::env::var_os("MURAMASA_SAVEDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join(".muramasa-rust").join("savedata"))
+        });
+    if let Some(dir) = save_dir {
+        match system.kernel.set_save_root(dir.clone()) {
+            Ok(()) => eprintln!("-- save data in {}", dir.display()),
+            Err(e) => eprintln!("-- save data not available ({}): {e}", dir.display()),
+        }
     }
     if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
         system
