@@ -265,3 +265,25 @@ fn a_listener_that_falls_behind_keeps_only_the_latest_second() {
     assert_eq!(blocks[0].samples[0], 5);
     assert_eq!(blocks[9].samples[0], 14);
 }
+
+#[test]
+fn a_block_longer_than_a_second_keeps_its_latest_second() {
+    let mut r = Rig::new();
+    r.system.kernel.listen_audio(true);
+    // The largest buffer a MAIN port takes: 65 472 frames, 1.364 s at 48 kHz.
+    let port = r.open(0, 65472, 48000, 1);
+    let mut samples = vec![0i16; 2 * 65472];
+    // The last frame is marked, on both sides.
+    samples[2 * 65471] = 9;
+    samples[2 * 65471 + 1] = -9;
+    // 256 KiB: past the rig's data area.
+    const BIG: u32 = 0x8300_0000;
+    r.system.memory.map(BIG, 0x4_0000).unwrap();
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    r.system.memory.write(BIG, &bytes).unwrap();
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [port, BIG, 0, 0]), 0);
+    let blocks = r.system.kernel.take_audio();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].samples.len(), 2 * 48000);
+    assert_eq!(&blocks[0].samples[2 * 47999..], &[9, -9]);
+}

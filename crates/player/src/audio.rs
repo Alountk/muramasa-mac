@@ -87,11 +87,13 @@ impl Queue {
         }
     }
 
-    /// Adds `samples`, dropping the oldest frames past the limit.
+    /// Adds `samples`, dropping the oldest frames past the limit. The limit bounds what was queued before: a batch
+    /// longer than the limit is kept whole.
     pub fn push(&mut self, samples: &[f32]) {
         self.samples.extend(samples);
+        let limit = self.limit.max(samples.len());
         // Whole frames only, so left and right keep their places.
-        let excess = (self.samples.len().saturating_sub(self.limit) + 1) & !1;
+        let excess = (self.samples.len().saturating_sub(limit) + 1) & !1;
         self.samples.drain(..excess.min(self.samples.len()));
     }
 
@@ -243,9 +245,23 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_batch_longer_than_the_limit_is_kept_whole() {
+        // A guest buffer may be longer than the queue's bound (16 384 frames at 48 kHz is 0.34 s): what bounds the
+        // queue is the backlog before it, not the batch itself.
+        let mut q = Queue::new(4);
+        q.push(&[1.0, 2.0]);
+        q.push(&[3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+        assert_eq!(q.len(), 6);
+        let mut out = [0.0; 6];
+        q.fill(&mut out);
+        assert_eq!(out, [3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    }
+
+    #[test]
     fn the_queue_drops_the_oldest_frames_and_plays_silence_once_empty() {
         let mut q = Queue::new(4);
-        q.push(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        q.push(&[1.0, 2.0, 3.0, 4.0]);
+        q.push(&[5.0, 6.0]);
         assert_eq!(q.len(), 4);
         let mut out = [9.0; 6];
         q.fill(&mut out);

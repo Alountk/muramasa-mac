@@ -82,11 +82,18 @@ struct Kept {
 }
 
 impl AudioOut {
-    fn keep(&mut self, block: AudioBlock) {
+    fn keep(&mut self, mut block: AudioBlock) {
+        // A block longer than what is kept (a port's buffer may last 1.36 s) keeps its latest second, whole frames.
+        let channels = usize::from(block.channels);
+        let most = (KEPT_US * u64::from(block.freq) / 1_000_000) as usize * channels;
+        if block.samples.len() > most {
+            block.samples.drain(..block.samples.len() - most);
+        }
         let kept = self.kept.get_mut();
         kept.us += block.duration_us();
         kept.blocks.push_back(block);
-        while kept.us > KEPT_US {
+        // The oldest blocks go first; the newest always stays.
+        while kept.us > KEPT_US && kept.blocks.len() > 1 {
             let Some(old) = kept.blocks.pop_front() else {
                 break;
             };
