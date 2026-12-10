@@ -529,8 +529,8 @@ fn calculate_mask(channel: &mut Channel, p: &Params) {
     }
 }
 
-/// `CalculatePrecisions`, refusing a precision past the fine step table (a scale factor of 31 over a gradient of 0
-/// at a boundary unit reaches 32), which the C library would read past.
+/// `CalculatePrecisions`, refusing a precision past the fine step table on a unit the channel codes (a scale factor
+/// of 31 over a gradient of 0 at a boundary unit reaches 32), which the C library would read past.
 fn calculate_precisions(channel: &mut Channel, p: &Params) -> Result<(), Error> {
     let units = p.quantization_unit_count;
     for i in 0..units {
@@ -560,7 +560,10 @@ fn calculate_precisions(channel: &mut Channel, p: &Params) -> Result<(), Error> 
             channel.precisions_fine[i] = channel.precisions[i] - 15;
             channel.precisions[i] = 15;
         }
-        if channel.precisions_fine[i] as usize >= QUANTIZER_FINE_STEP_SIZE.len() {
+        // Units past those the channel codes are never dequantised, so whatever they come to is left alone.
+        if i < channel.coded_quant_units
+            && channel.precisions_fine[i] as usize >= QUANTIZER_FINE_STEP_SIZE.len()
+        {
             return Err(Error::PrecisionOutOfBounds);
         }
     }

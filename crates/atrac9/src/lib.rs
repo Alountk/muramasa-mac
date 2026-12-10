@@ -327,4 +327,53 @@ mod tests {
         assert_eq!(out, expected);
         assert!(used > short.len());
     }
+
+    #[test]
+    fn a_fine_precision_past_the_table_on_a_unit_the_channel_does_not_code_is_left_alone() {
+        // A stereo block of 12 units whose second channel codes only the first 10. That channel's unit 10 has scale
+        // factor 31 over a gradient of 0 at the boundary, a fine precision of 17 that is never used: the C library
+        // decodes the frame, and so must this.
+        let books = &crate::huffman::codebooks().scale_factors_signed[5];
+        let book = books.as_ref().unwrap().book;
+        let distance = |f: Frame, d: i32| {
+            let i = (d & ((1 << book.value_bits) - 1)) as usize;
+            f.put(u32::from(book.bits[i]), u32::from(book.codes[i]))
+        };
+        let mut f = Frame::default()
+            .put(1, 0)
+            .put(1, 0)
+            .put(4, 1) // 4 bands, 12 units
+            .put(4, 0) // stereo from band 3, unit 10
+            .put(1, 0) // no band extension
+            .put(2, 0)
+            .put(6, 0)
+            .put(6, 0)
+            .put(5, 0)
+            .put(5, 0)
+            .put(4, 12) // boundary over every unit
+            .put(1, 0) // channel 0 primary
+            .put(1, 0) // no joint stereo signs
+            .put(1, 0) // no extension data
+            .put(2, 1)
+            .put(2, 3);
+        // Channel 0: scale factors of 10 give precision 11, read as 12-bit values: 32 coefficients in 12 units.
+        for _ in 0..12 {
+            f = f.put(5, 10);
+        }
+        for _ in 0..32 {
+            f = f.put(12, 0);
+        }
+        // Channel 1: distances to channel 0's scale factors, 5-bit book; unit 10 comes to 31.
+        f = f.put(2, 1).put(2, 3);
+        for unit in 0..12 {
+            f = distance(f, if unit == 10 { -11 } else { 0 });
+        }
+        for _ in 0..24 {
+            f = f.put(12, 0);
+        }
+        let mut d = Decoder::new([0xfe, 0x74, 0x1b, 0x80]).unwrap();
+        let mut out = [0i16; 512];
+        let result = d.decode_frame(&f.bytes(256), &mut out);
+        assert!(result.is_ok(), "{result:?}");
+    }
 }
