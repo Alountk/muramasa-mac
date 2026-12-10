@@ -64,7 +64,7 @@ This module is bypassed (flag 2) and later unbypassed (flag 0). Its block is mos
 
 Under the null device, each of the 11 `sceNgsVoicePlay` calls on an ATRAC9 voice was followed at once by `sceNgsVoiceKill`, twice. The voice's buffers were then cleared and set again, and it was played again. The device reported every voice as idle in `sceNgsVoiceGetInfo`.
 
-Since voices report themselves active and play their buffers (2026-12-10), a voice stays playing until the engine stops it. In a 70-second session, four ATRAC9 voices played at once by the title, each with the module 0 callback set. The engine stops and replays them later, and clears the callback first. The device still never calls the callback, so a stream's two buffers are never refilled and play round and round.
+Since voices report themselves active and play their buffers (2026-12-10), a voice stays playing until the engine stops it. In a 70-second session, four ATRAC9 voices played at once by the title, each with the module 0 callback set. The engine stops and replays them later, and clears the callback first. With no callback delivered, a stream's two buffers were never refilled and played round and round. Callbacks are delivered since T2 (below).
 
 ## How the device mixes (2026-12-10)
 
@@ -80,6 +80,11 @@ Since voices report themselves active and play their buffers (2026-12-10), a voi
 - **Patches:** each patch adds its source's output, through its `matrix[out][in]` gains, to its destination's input. A patch whose gains were never set carries nothing.
 - **The master bus:** its input, clamped to 16 bits, is its module 1 state data.
 - **The effect busses give nothing yet.**
+- **Module callbacks:**
+  - When a player finishes a buffer, the update calls its module 0 callback.
+  - The callback runs on the thread inside `sceNgsSystemUpdate`, as `ngs.h` says.
+  - It receives a `SceNgsCallbackInfo` on that thread's stack, with reason 1 and the finished buffer's index as the second reason.
+  - The game's callback (`0x8123bba7`) treats reason 3 apart, and otherwise refills the stream, passing on the second reason. The values 1 and the index are inferred from that; the header does not give them.
 - **`sceNgsVoiceGetInfo`:** a played voice is `ACTIVE`, with `PAUSED` added while paused. Kill and key-off end it at once, since there is no envelope.
 
 ## Sources
