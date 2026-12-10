@@ -795,24 +795,6 @@ fn emulate(
                     }
                     continue;
                 }
-<<<<<<< Updated upstream
-=======
-                let mut image = buffers
-                    .remove(&target.data)
-                    .filter(|b| {
-                        b.picture.width == target.width as usize
-                            && b.picture.height == target.height as usize
-                            && b.stride == target.stride
-                            && b.format == target.format
-                    })
-                    .unwrap_or_else(|| render::BufferImage::new(&target));
-                // A scene that samples the buffer it draws into reads what the buffer held before it.
-                let own = ended
-                    .draws
-                    .iter()
-                    .any(|d| d.state.fragment_textures[0].is_some_and(|w| w[2] & !3 == target.data))
-                    .then(|| image.clone());
->>>>>>> Stashed changes
                 // MURAMASA_PLAYER_ONLY_DRAWS=0,1 draws only those draws of every scene (a diagnostic aid).
                 let kept: Vec<_> = match std::env::var("MURAMASA_PLAYER_ONLY_DRAWS") {
                     Ok(list) => {
@@ -828,7 +810,6 @@ fn emulate(
                     }
                     Err(_) => ended.draws.clone(),
                 };
-<<<<<<< Updated upstream
                 px_draws += kept.len() as u64;
                 // The scene's own buffer counts as it is now: a scene that samples the buffer it draws into reads
                 // what the buffer held before it.
@@ -840,13 +821,6 @@ fn emulate(
                         shapes.get(&at).copied()
                     }
                 });
-=======
-                let prepared =
-                    render::prepare_scene_with(&kept, &system.memory, &|at| match &own {
-                        Some(before) if at == target.data => Some(before),
-                        _ => buffers.get(&at),
-                    });
->>>>>>> Stashed changes
                 ended_n += 1;
                 if scene_info.contains(&ended_n) {
                     if let Some(counts) = &system.kernel.call_counts {
@@ -856,16 +830,7 @@ fn emulate(
                             all.iter().map(|(n, c)| format!("{n:08x}={c}")).collect();
                         eprintln!("-- calls at scene {ended_n}: {}", line.join(" "));
                     }
-<<<<<<< Updated upstream
                     describe_scene(ended_n, &kept, prepared.scene());
-=======
-                    describe_scene(ended_n, &ended.draws, &prepared);
-                }
-                image.draw(&prepared);
-                buffers.insert(target.data, image);
-                if let Some(sync) = ended.sync {
-                    shown.insert(sync, target.data);
->>>>>>> Stashed changes
                 }
                 shapes.insert(target.data, shape);
                 // A full queue makes this wait for the render thread: that is not preparation time.
