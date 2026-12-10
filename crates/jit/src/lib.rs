@@ -1883,6 +1883,32 @@ impl Jit {
             None => (0, None),
         }
     }
+
+    /// Runs blocks one after another, as [`Jit::run`] runs one, while at most `budget` instructions have run and
+    /// another whole block still fits in what is left, so a caller that keeps time slices by instruction counts sees
+    /// the same boundaries. Stops at an error, at an address to avoid, out of Thumb state or inside an IT block, and
+    /// where no block can be made. Returns the instructions run and the error of the one that failed.
+    pub fn run_chain(
+        &mut self,
+        cpu: &mut Cpu,
+        memory: &mut Memory,
+        epoch: u64,
+        avoid: &dyn Fn(u32) -> bool,
+        budget: u64,
+    ) -> (u64, Option<cpu::Error>) {
+        let mut total = 0u64;
+        loop {
+            let (n, failure) = self.run(cpu, memory, epoch, avoid);
+            total += u64::from(n);
+            if failure.is_some() || n == 0 {
+                return (total, failure);
+            }
+            let room = budget.saturating_sub(total);
+            if room < MAX_BLOCK as u64 || !cpu.thumb || cpu.it != 0 || avoid(cpu.r[15]) {
+                return (total, None);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2310,6 +2336,32 @@ mod tests {
         let loaded = m.1.read_u32(DATA + 0x104).unwrap();
         assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|_| false).0, 2);
         assert_eq!(m.0.r[0], loaded);
+    }
+
+    #[test]
+    fn a_chain_runs_what_the_interpreter_runs_and_stops_where_it_must() {
+        let mut jit = Jit::new().unwrap();
+        // movs r0, #1 ; b next ; (next:) adds r0, #1 ; b next  — a loop of two blocks after the first
+        let program = [0x2001, 0xe7ff, 0x3001, 0xe7fd];
+        for budget in [0u64, 31, 32, 33, 100, 1000] {
+            let mut a = machine(&mut Rng(9), &program);
+            let mut b = machine(&mut Rng(9), &program);
+            let (n, failure) = jit.run_chain(&mut b.0, &mut b.1, 0, &|_| false, budget);
+            assert!(failure.is_none());
+            // At least one block runs; no block starts unless a whole one fits in what is left.
+            assert!(
+                n >= 1 && (n <= budget || n <= MAX_BLOCK as u64),
+                "{n} of {budget}"
+            );
+            for _ in 0..n {
+                a.0.step(&mut a.1).unwrap();
+            }
+            same(&a, &b).unwrap();
+        }
+        // An address to avoid ends the chain in front of it.
+        let mut m = machine(&mut Rng(9), &program);
+        let (n, _) = jit.run_chain(&mut m.0, &mut m.1, 0, &|pc| pc == CODE + 4, 1000);
+        assert_eq!((n, m.0.r[15]), (2, CODE + 4));
     }
 
     #[test]

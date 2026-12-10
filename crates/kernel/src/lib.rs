@@ -946,10 +946,14 @@ impl System {
                         || pc == EXIT_SENTINEL
                         || pc == RETURN_SENTINEL
                 };
-                let (n, failure) = jit.run(cpu, &mut self.memory, self.jit_epoch, &avoid);
+                // Blocks one after another, while the slice and the caller's room still hold a whole one: between
+                // them nothing of the kernel's can be due (calls and hooks are avoided addresses).
+                let budget = self.kernel.slice_left().min(room);
+                let (n, failure) =
+                    jit.run_chain(cpu, &mut self.memory, self.jit_epoch, &avoid, budget);
                 if n > 0 || failure.is_some() {
-                    self.last_steps = u64::from(n).max(1);
-                    let due = self.kernel.advance(u64::from(n));
+                    self.last_steps = n.max(1);
+                    let due = self.kernel.advance(n);
                     // An instruction that failed is the interpreter's failure, reported as it would have been.
                     if let Some(e) = failure {
                         return Err(SystemError::Cpu(e));
