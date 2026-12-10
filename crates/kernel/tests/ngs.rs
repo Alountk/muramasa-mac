@@ -791,7 +791,7 @@ fn an_atrac9_voice_whose_data_does_not_decode_ends() {
 }
 
 /// The config and the data of the first stream in `dir`, by name (`crates/atrac9/tools/extract.py` writes
-/// `2ch_NN.at9`), that is stereo, has 256-sample frames in 512-byte superframes (as the game's music, `f00f74fe`) and
+/// `2ch_NN.at9`), that is stereo, has 256-sample frames in 512-byte superframes of more than one frame (as the game's music, `f00f74fe`) and
 /// holds at least 0xc00 bytes.
 fn reference_stream(dir: &std::ffi::OsStr) -> Option<([u8; 4], Vec<u8>)> {
     let mut names: Vec<_> = std::fs::read_dir(dir)
@@ -807,6 +807,7 @@ fn reference_stream(dir: &std::ffi::OsStr) -> Option<([u8; 4], Vec<u8>)> {
         let config: [u8; 4] = bytes.get(fmt_at + 44..fmt_at + 48)?.try_into().ok()?;
         let info = atrac9::Decoder::new(config).ok()?.info();
         let fits = info.channels == 2
+            && info.frames_per_superframe > 1
             && info.frame_samples == 256
             && info.superframe_bytes == 512
             && bytes.len() >= data_at + 0xc00;
@@ -1064,9 +1065,19 @@ fn an_atrac9_voice_whose_config_changes_mid_superframe_starts_a_new_superframe()
     m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
     m.play(voice);
     m.update();
+    assert_eq!(m.state(voice), STATE_ACTIVE);
     // One frame a superframe now (the superframe index, bits 3-4 of the last byte, cleared): 128 bytes.
     words[23] = u32::from_le_bytes(config) & !(0x18 << 24);
+    assert_ne!(words[23], u32::from_le_bytes(config));
     m.params(voice, 0, &words);
     m.update();
+    assert_eq!(m.state(voice), 0);
+}
+
+#[test]
+fn a_buffer_running_past_the_top_of_the_address_space_ends_the_voice() {
+    let mut m = Mix::new();
+    let voice = linked(&mut m, &[(0xffff_fffc, 0x100, 0xffff_0000)], 1.0);
+    assert_eq!(m.update(), vec![[0, 0]; 256]);
     assert_eq!(m.state(voice), 0);
 }

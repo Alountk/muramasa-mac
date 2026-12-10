@@ -254,10 +254,19 @@ impl Player {
         if self.frame_in_superframe == 0 {
             self.superframe_start = self.offset;
         }
-        let superframe_end = (self.superframe_start + info.superframe_bytes as u32).min(b.size);
+        let Some(superframe_end) = self
+            .superframe_start
+            .checked_add(info.superframe_bytes as u32)
+        else {
+            return false;
+        };
+        let superframe_end = superframe_end.min(b.size);
+        let Some(address) = span(b, self.offset, superframe_end.saturating_sub(self.offset)) else {
+            return false;
+        };
         let Ok(data) = memory.read(
-            b.address + self.offset,
-            (superframe_end - self.offset) as usize,
+            address,
+            (superframe_end.saturating_sub(self.offset)) as usize,
         ) else {
             return false;
         };
@@ -282,8 +291,10 @@ impl Player {
             self.offset = b.size;
             return true;
         }
-        let Ok(bytes) = memory.read(b.address + self.offset, (frames * frame_bytes) as usize)
-        else {
+        let Some(address) = span(b, self.offset, frames * frame_bytes) else {
+            return false;
+        };
+        let Ok(bytes) = memory.read(address, (frames * frame_bytes) as usize) else {
             return false;
         };
         let samples: Vec<i16> = bytes
@@ -302,7 +313,10 @@ impl Player {
             self.offset = b.size;
             return true;
         }
-        let Ok(data) = memory.read(b.address + self.offset, bytes as usize) else {
+        let Some(address) = span(b, self.offset, bytes) else {
+            return false;
+        };
+        let Ok(data) = memory.read(address, bytes as usize) else {
             return false;
         };
         let mut samples = vec![0i16; FRAME_SAMPLES * source.channels];
@@ -330,4 +344,12 @@ impl Player {
             self.pending.push_back([l, r]);
         }
     }
+}
+
+/// The guest address of `len` bytes at `offset` into buffer `b`, if that span does not run past the top of the
+/// address space (a buffer the guest placed there ends its voice, rather than wrapping round to another address).
+fn span(b: Buffer, offset: u32, len: u32) -> Option<u32> {
+    let address = b.address.checked_add(offset)?;
+    address.checked_add(len)?;
+    Some(address)
 }
