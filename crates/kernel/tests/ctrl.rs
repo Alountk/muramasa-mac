@@ -392,15 +392,16 @@ fn a_recording_leaves_a_sibling_file_alone_and_writes_again_after_a_failure() {
 }
 
 #[test]
-fn two_readers_waiting_for_the_same_blank_do_not_share_its_sample() {
-    // Three threads read at time 0: the first takes the sample of blank 0, the other two wait for blank 1. Only one
-    // of them can take that sample; the other waits again, for blank 2.
+fn every_reading_thread_takes_each_blanks_sample_once() {
+    // Three threads read twice from time 0: each takes the sample of blank 0 at once and that of blank 1 when it
+    // comes. No reader takes a sample from another, so none is starved by one that reads at every blank.
     let mut r = Rig::new();
-    // push {r4, lr}; blx r3; pop {r4, pc}: call r3 with r0-r2, then end the thread.
-    let code: Vec<u8> = [0xb510u16, 0x4798, 0xbd10]
-        .iter()
-        .flat_map(|h| h.to_le_bytes())
-        .collect();
+    // push {r4, r5, r6, lr}; mov r4, r0; mov r5, r1; mov r6, r2; blx r3; adds r1, r5, #8 (second record after the
+    // first); mov r0, r4; mov r2, r6; blx r3; pop {r4, r5, r6, pc}
+    let halfwords = [
+        0xb570u16, 0x1c04, 0x1c0d, 0x1c16, 0x4798, 0x1c29, 0x3108, 0x1c20, 0x1c32, 0x4798, 0xbd70,
+    ];
+    let code: Vec<u8> = halfwords.iter().flat_map(|h| h.to_le_bytes()).collect();
     r.system.memory.write(CODE, &code).unwrap();
     let read = stub(SCE_CTRL_READ_BUFFER_POSITIVE);
     let buffers = [DATA, DATA + 0x100, DATA + 0x200];
@@ -410,30 +411,32 @@ fn two_readers_waiting_for_the_same_blank_do_not_share_its_sample() {
             .spawn_thread(CODE | 1, &[0, at, 1, read], &mut r.system.memory)
             .unwrap();
     }
-    // The thread run here only sleeps past the readers.
+    // The thread run here only sleeps past the readers: push {r4, lr}; blx r3; pop {r4, pc}.
+    let sleep: Vec<u8> = [0xb510u16, 0x4798, 0xbd10]
+        .iter()
+        .flat_map(|h| h.to_le_bytes())
+        .collect();
+    r.system.memory.write(CODE + 0x100, &sleep).unwrap();
     let delay = stub(SCE_KERNEL_DELAY_THREAD);
     let mut cpu = Cpu::new(CODE);
     r.system
         .run_thread(
             &mut cpu,
-            CODE | 1,
+            (CODE + 0x100) | 1,
             &[3 * VBLANK_US as u32, 0, 0, delay],
             10_000_000,
             |_, _| {},
         )
         .unwrap();
-    let mut stamps: Vec<u64> = buffers
-        .iter()
-        .map(|&at| u64::from_le_bytes(r.system.memory.read(at, 8).unwrap().try_into().unwrap()))
-        .collect();
-    stamps.sort_unstable();
-    assert!(stamps[0] < 1000, "{stamps:?}");
-    assert!(
-        (VBLANK_US..VBLANK_US + 1000).contains(&stamps[1]),
-        "{stamps:?}"
-    );
-    assert!(
-        (2 * VBLANK_US..2 * VBLANK_US + 1000).contains(&stamps[2]),
-        "{stamps:?}"
-    );
+    let stamp =
+        |at: u32| u64::from_le_bytes(r.system.memory.read(at, 8).unwrap().try_into().unwrap());
+    for &at in &buffers {
+        // The second read wrote 8 bytes further: its own record, after the first's time stamp.
+        let (first, second) = (stamp(at), stamp(at + 8));
+        assert!(first < 1000, "{at:x}: first read at {first} us");
+        assert!(
+            (VBLANK_US..VBLANK_US + 1000).contains(&second),
+            "{at:x}: second read at {second} us"
+        );
+    }
 }

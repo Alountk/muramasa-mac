@@ -19,13 +19,17 @@ out by measurement first: a faster virtual clock (`STEPS_PER_US` 1400) left 30 f
 the game's display-queue callback filled its timestamp ring but changed neither rate.
 
 ## Fix
-The kernel remembers the blank whose sample the last read took; a read waits for the next blank only when that sample
-was taken already. The game now presents 60 frames a second at 1x, with the same gaps as before.
+The kernel remembers, for each thread, the blank whose sample its last read took; a read waits for the next blank only
+when the thread took that sample already. Readers do not take samples from each other: with one shared record, two
+readers waiting for the same blank both answered with it, and with a record that only the first taker gets, a reader at
+every blank starved the others (both found in review). The game now presents 60 frames a second at 1x, with the same
+gaps as before.
 
 ## Test
 `ctrl::a_game_that_waits_for_a_blank_and_then_reads_the_pad_steps_once_per_blank` runs the game's loop pattern for ten
 steps and requires each to end one blank after the previous; it fails on the old code. The read test now pins both
-cases: a new sample answers at once, a taken one waits for the next blank. Pad scripts recorded before this change no
+cases: a new sample answers at once, a taken one waits for the next blank; and
+`ctrl::every_reading_thread_takes_each_blanks_sample_once` runs three readers side by side. Pad scripts recorded before this change no
 longer play the same session (the game's steps happen twice as often).
 
 ## Prevention

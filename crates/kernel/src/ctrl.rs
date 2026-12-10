@@ -272,18 +272,17 @@ impl Kernel {
             .read(data, DATA_SIZE as usize)
             .map_err(Error::Memory)?;
         if nid == SCE_CTRL_READ_BUFFER_POSITIVE {
-            // The controller is sampled at every vertical blank and a read takes the samples it has not taken yet:
-            // it answers at once when the latest blank's sample is new, and waits for the next blank only when it
-            // was read already. (Waiting at every read made a game that waits for a blank and then reads the pad
-            // spend two blanks on each step: half speed.)
-            // A read that waited checks again when it wakes: another reader may have taken the new blank's sample
-            // first, and then this one waits for the next blank.
-            let blank = self.now_us() / VBLANK_US;
-            if self.ctrl_read_blank == Some(blank) {
+            // The controller is sampled at every vertical blank and each thread's read takes the samples it has not
+            // taken yet: it answers at once when the latest blank's sample is new to the thread, and waits for the
+            // next blank only when the thread read it already. (Waiting at every read made a game that waits for a
+            // blank and then reads the pad spend two blanks on each step: half speed.) Readers do not take samples
+            // from each other, so one that reads at every blank cannot starve another.
+            let (thread, blank) = (self.cur_uid(), self.now_us() / VBLANK_US);
+            if self.ctrl_read_blank.get(&thread) == Some(&blank) {
                 self.finish_wait();
                 return Ok(Some(self.wait_vblank()));
             }
-            self.ctrl_read_blank = Some(blank);
+            self.ctrl_read_blank.insert(thread, blank);
         }
         let mut buffer = [0u8; DATA_SIZE as usize];
         let now = self.now_us();

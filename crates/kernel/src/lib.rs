@@ -173,8 +173,8 @@ pub struct Kernel {
     pub call_counts: Option<HashMap<u32, u64>>,
     /// Where the game's save data is kept on the host, once the player has said.
     pub(crate) save_root: Option<std::path::PathBuf>,
-    /// The vertical blank whose controller sample the last `sceCtrlReadBufferPositive` took.
-    pub(crate) ctrl_read_blank: Option<u64>,
+    /// For each thread, the vertical blank whose controller sample its last `sceCtrlReadBufferPositive` took.
+    pub(crate) ctrl_read_blank: HashMap<u32, u64>,
     /// Buttons held at given times of virtual time; the controller reports none outside these windows.
     pub pad_script: Vec<PadPress>,
     /// Buttons held right now by a live source (a window's keyboard); added to the script's.
@@ -236,7 +236,7 @@ impl Kernel {
             trace_libc: false,
             call_counts: None,
             save_root: None,
-            ctrl_read_blank: None,
+            ctrl_read_blank: HashMap::new(),
             pad_script: Vec::new(),
             live_buttons: None,
             pad_record: None,
