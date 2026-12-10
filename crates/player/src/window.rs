@@ -103,6 +103,9 @@ struct Graphics {
     shot: Option<(Shot, Instant)>,
     /// Set when the last `draw` handed a picture to the surface (not when it could not get one).
     presented: bool,
+    /// Whether the surface holds the window's current size: a configuration the device refused is tried again
+    /// before the next picture.
+    configured: bool,
 }
 
 impl Graphics {
@@ -142,6 +145,7 @@ impl Graphics {
         let gpu = Arc::new(Gpu::new(device, queue, config.format));
         Ok(Graphics {
             presented: false,
+            configured: true,
             buffers_at: 1,
             window,
             surface,
@@ -157,7 +161,18 @@ impl Graphics {
         }
         self.config.width = width;
         self.config.height = height;
+        // A configuration can fail while the GPU is busy ("Failed to wait for GPU to come idle"); wgpu would
+        // panic on the uncaught error, so it is caught here, and the next picture tries again.
+        let scope = self
+            .gpu
+            .device()
+            .push_error_scope(wgpu::ErrorFilter::Validation);
         self.surface.configure(self.gpu.device(), &self.config);
+        let error = pollster::block_on(scope.pop());
+        if let Some(e) = &error {
+            eprintln!("-- the window's surface was not configured, tried again with the next picture: {e}");
+        }
+        self.configured = error.is_none();
     }
 
     /// Draws and presents `shown`. True when the picture should be tried again at once: the surface was out of date
@@ -166,6 +181,13 @@ impl Graphics {
     fn draw(&mut self, shown: &Frame) -> bool {
         use wgpu::CurrentSurfaceTexture as Current;
         self.presented = false;
+        if !self.configured {
+            let size = self.window.inner_size();
+            self.resize(size.width, size.height);
+            if !self.configured {
+                return false;
+            }
+        }
         let frame = match self.surface.get_current_texture() {
             Current::Success(frame) | Current::Suboptimal(frame) => frame,
             Current::Outdated | Current::Lost => {

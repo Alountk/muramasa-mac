@@ -944,7 +944,7 @@ pub fn prepare_scene_deferred(
                     scene.textures.push(Texture {
                         width: 1,
                         height: 1,
-                        rgba: vec![0; 4],
+                        rgba: vec![0; 4].into(),
                         linear: false,
                     });
                     waiting.push((scene.textures.len() - 1, w));
@@ -1092,7 +1092,7 @@ fn offscreen_texture<'t>(
     Some(Texture {
         width,
         height,
-        rgba,
+        rgba: rgba.into(),
         // A colour buffer is read with the nearest texel (measured, see `texture::is_linear`).
         linear: false,
     })

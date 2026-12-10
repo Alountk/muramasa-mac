@@ -49,6 +49,29 @@ pub struct Gpu {
     /// The pipelines that draw into [`GpuBuffer`]s, made when a draw first needs them: one per blend and stencil
     /// state.
     buffer_pipelines: Mutex<PipelineCache>,
+    /// The textures uploaded for recent scenes, so a texture the game keeps binding is uploaded once.
+    uploads: Mutex<UploadCache>,
+}
+
+/// How many scenes a texture stays uploaded after the last one that used it.
+const UPLOAD_KEEP_SCENES: u64 = 120;
+
+/// Uploaded textures by the allocation of their bytes (the decoder hands out the same allocation for the same
+/// decoded texture) and their filter. The entry keeps the allocation alive, so its address cannot be reused for other
+/// bytes while it is cached.
+#[derive(Default)]
+struct UploadCache {
+    entries: HashMap<(usize, bool), Uploaded>,
+    /// Scenes built so far.
+    scenes: u64,
+    /// Textures uploaded so far.
+    uploads: u64,
+}
+
+struct Uploaded {
+    _bytes: Arc<[u8]>,
+    group: wgpu::BindGroup,
+    last_scene: u64,
 }
 
 /// How many buffer pipelines are kept before the cache starts again.
@@ -251,6 +274,7 @@ impl Gpu {
             pipeline_layout,
             module,
             buffer_pipelines: Mutex::new(HashMap::new()),
+            uploads: Mutex::new(UploadCache::default()),
         }
     }
 
@@ -318,6 +342,44 @@ impl Gpu {
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Ok(self.view_group(&view, linear))
+    }
+
+    /// The bind group of a scene texture: the one uploaded already for the same bytes, or a new upload.
+    fn uploaded_group(&self, t: &render::Texture) -> Result<wgpu::BindGroup, String> {
+        let key = (Arc::as_ptr(&t.rgba).cast::<u8>() as usize, t.linear);
+        let mut cache = self.uploads.lock().expect("upload cache");
+        let scene = cache.scenes;
+        if let Some(entry) = cache.entries.get_mut(&key) {
+            entry.last_scene = scene;
+            return Ok(entry.group.clone());
+        }
+        let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let group = self.texture_group(side(t.width), side(t.height), &t.rgba, t.linear)?;
+        cache.uploads += 1;
+        cache.entries.insert(
+            key,
+            Uploaded {
+                _bytes: Arc::clone(&t.rgba),
+                group: group.clone(),
+                last_scene: scene,
+            },
+        );
+        Ok(group)
+    }
+
+    /// Ends a scene's uploads: textures no scene has used for a while are let go.
+    fn forget_old_uploads(&self) {
+        let mut cache = self.uploads.lock().expect("upload cache");
+        cache.scenes += 1;
+        let now = cache.scenes;
+        cache
+            .entries
+            .retain(|_, e| now - e.last_scene <= UPLOAD_KEEP_SCENES);
+    }
+
+    /// How many scene textures have been uploaded to the GPU so far (a texture used again is not uploaded again).
+    pub fn texture_uploads(&self) -> u64 {
+        self.uploads.lock().expect("upload cache").uploads
     }
 
     /// The bind group that reads `view` with the nearest-texel sampler, or the bilinear one when `linear`.
@@ -428,12 +490,10 @@ impl Gpu {
             .enumerate()
             .map(|(slot, t)| match sources.iter().find(|(s, _)| *s == slot) {
                 Some((_, view)) => Ok(self.view_group(view, t.linear)),
-                None => {
-                    let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-                    self.texture_group(side(t.width), side(t.height), &t.rgba, t.linear)
-                }
+                None => self.uploaded_group(t),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        self.forget_old_uploads();
         let white = groups.len();
         groups.push(self.texture_group(1, 1, &[255; 4], false)?);
         // All triangles in one buffer, in draw order; a run says which draw owns which range.
@@ -841,7 +901,7 @@ impl Gpu {
             textures: vec![render::Texture {
                 width: 1,
                 height: 1,
-                rgba: vec![0; 4],
+                rgba: vec![0; 4].into(),
                 linear: true,
             }],
         };
@@ -919,7 +979,7 @@ impl Gpu {
             textures: vec![render::Texture {
                 width: 1,
                 height: 1,
-                rgba: vec![0; 4],
+                rgba: vec![0; 4].into(),
                 linear: true,
             }],
         };
