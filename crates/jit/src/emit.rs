@@ -49,6 +49,11 @@ pub fn mov_w(rd: u32, rm: u32) -> u32 {
 pub fn mov_x(rd: u32, rm: u32) -> u32 {
     0xaa00_03e0 | rm << 16 | rd
 }
+/// `add xd, xn, #imm` (64-bit, no flags).
+pub fn add_x_imm(rd: u32, rn: u32, imm: u32) -> u32 {
+    debug_assert!(imm < 4096);
+    0x9100_0000 | imm << 10 | rn << 5 | rd
+}
 pub fn adds_imm(rd: u32, rn: u32, imm: u32) -> u32 {
     0x3100_0000 | imm << 10 | rn << 5 | rd
 }

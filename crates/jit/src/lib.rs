@@ -254,6 +254,60 @@ extern "C" fn store(
     }
 }
 
+/// Bit of `words`'s `count_store` argument that makes it a store.
+const STORE_WORDS: u32 = 1 << 8;
+
+/// Moves `count` words (the low byte of `count_store`) between memory at `address` and `regs` (VFP registers in the
+/// CPU), loading unless `STORE_WORDS` is set: `vldr`, `vstr`, `vldm`, `vstm`. A load changes no register unless every
+/// word was read; a store writes the words in order and stops at the first that fails. When the instruction completes,
+/// `base` (a core register in the CPU, or null) gets `written_back`. The result is as `store`'s.
+extern "C" fn words(
+    mem: *mut Memory,
+    address: u32,
+    regs: *mut u32,
+    count_store: u32,
+    shared: *mut Shared,
+    pc: u32,
+    base: *mut u32,
+    written_back: u32,
+) -> u64 {
+    let count = (count_store & 0xff) as usize;
+    // SAFETY: as for `store`; `regs` points at `count` words of the CPU's VFP registers, which the block owns while it
+    // runs, and the translation checked that they are inside the register file.
+    let (mem, shared, regs) = unsafe {
+        (
+            &mut *mem,
+            &mut *shared,
+            std::slice::from_raw_parts_mut(regs, count),
+        )
+    };
+    let mut loaded = [0u32; 64];
+    for (k, slot) in loaded.iter_mut().take(count).enumerate() {
+        let at = address.wrapping_add(4 * k as u32);
+        let done = if count_store & STORE_WORDS != 0 {
+            mem.write_u32(at, regs[k])
+        } else {
+            mem.read_u32(at).map(|v| *slot = v)
+        };
+        if done.is_err() {
+            shared.error = Some(cpu::Error::Access { pc, address: at });
+            return 1 << 32;
+        }
+    }
+    if count_store & STORE_WORDS == 0 {
+        regs.copy_from_slice(&loaded[..count]);
+    }
+    if !base.is_null() {
+        // SAFETY: `base` points at a core register of the same CPU, apart from the VFP registers.
+        unsafe { *base = written_back };
+    }
+    if count_store & STORE_WORDS != 0 && mem.code_written() {
+        2 << 32
+    } else {
+        0
+    }
+}
+
 /// A modified immediate (the manual's `ThumbExpandImm`): the value and the carry it makes (`None`: the flag stays).
 fn expand_immediate(imm12: u32) -> (u32, Option<bool>) {
     let byte = imm12 & 0xff;
@@ -305,6 +359,8 @@ struct Compiler<'a> {
 enum Address {
     /// A guest register plus a constant.
     Offset(u32, u32),
+    /// A guest register minus a constant.
+    OffsetDown(u32, u32),
     /// A guest register plus another shifted left by a constant.
     Register(u32, u32, u32),
     /// A constant address.
@@ -317,6 +373,7 @@ const C: u32 = offset_of!(Cpu, c) as u32;
 const V: u32 = offset_of!(Cpu, v) as u32;
 const R: u32 = offset_of!(Cpu, r) as u32;
 const PC: u32 = R + 4 * 15;
+const S: u32 = offset_of!(Cpu, s) as u32;
 
 impl Compiler<'_> {
     fn load(&mut self, w: u32, r: u32) {
@@ -699,6 +756,90 @@ impl Compiler<'_> {
         self.after_access();
     }
 
+    /// Moves `count` words between `address` and the VFP registers from word `first` of `Cpu::s` on; with
+    /// `write_back` (a guest register and what to add to it, or subtract with `false`), the register is updated when the
+    /// instruction completes.
+    fn words_op(
+        &mut self,
+        store: bool,
+        first: u32,
+        count: u32,
+        address: Address,
+        write_back: Option<(u32, u32, bool)>,
+    ) {
+        match write_back {
+            Some((rn, delta, up)) => {
+                self.load(7, rn);
+                self.asm.emit(if up {
+                    adds_imm_nf(7, 7, delta)
+                } else {
+                    sub_imm(7, 7, delta)
+                });
+                self.asm.emit(add_x_imm(6, X19, reg(rn)));
+            }
+            None => self.asm.mov64(6, 0),
+        }
+        self.address(address);
+        self.asm.mov_x_from(0, X20);
+        self.asm.emit(add_x_imm(2, X19, S + 4 * first));
+        self.asm
+            .mov32(3, count | if store { STORE_WORDS } else { 0 });
+        self.asm.mov64(4, self.shared as usize as u64);
+        self.asm.mov32(5, self.pc);
+        self.asm.mov64(X16, words as *const () as usize as u64);
+        self.asm.emit(blr(X16));
+        self.after_access();
+    }
+
+    /// `vldr`, `vstr`, `vldm`, `vstm` (`vpush` and `vpop` among them), with the interpreter's limits: what it
+    /// refuses is left to it.
+    fn vfp_memory(&mut self, h: u32, l: u32) -> Form {
+        let (rn, load, double) = (h & 0xf, h >> 4 & 1 != 0, l >> 8 & 1 != 0);
+        let (d, vd) = (h >> 6 & 1, l >> 12);
+        let first = if double {
+            (d << 4 | vd) * 2
+        } else {
+            vd << 1 | d
+        };
+        let (p, u, w) = (h >> 8 & 1 != 0, h >> 7 & 1 != 0, h >> 5 & 1 != 0);
+        let imm = l & 0xff;
+        let limit = if double { 64 } else { 32 };
+        if p && !w {
+            let words = if double { 2 } else { 1 };
+            if first + words > limit || (!load && rn == 15) {
+                return Form::Interpret;
+            }
+            let address = if rn == 15 {
+                let base = self.pc.wrapping_add(4) & !3;
+                Address::Constant(if u {
+                    base.wrapping_add(imm * 4)
+                } else {
+                    base.wrapping_sub(imm * 4)
+                })
+            } else if u {
+                Address::Offset(rn, imm * 4)
+            } else {
+                Address::OffsetDown(rn, imm * 4)
+            };
+            self.words_op(!load, first, words, address, None);
+            return Form::Native;
+        }
+        // Increment after, or decrement before with write-back.
+        if p == u || (p && !w) || rn == 15 {
+            return Form::Interpret;
+        }
+        if imm == 0 || (double && (imm % 2 != 0 || imm > 32)) || first + imm > limit {
+            return Form::Interpret;
+        }
+        let start = if u {
+            Address::Offset(rn, 0)
+        } else {
+            Address::OffsetDown(rn, 4 * imm)
+        };
+        self.words_op(!load, first, imm, start, w.then_some((rn, 4 * imm, u)));
+        Form::Native
+    }
+
     /// Puts the address in `w1`.
     fn address(&mut self, address: Address) {
         match address {
@@ -706,6 +847,12 @@ impl Compiler<'_> {
                 self.load(1, base);
                 if imm != 0 {
                     self.asm.emit(adds_imm_nf(1, 1, imm));
+                }
+            }
+            Address::OffsetDown(base, imm) => {
+                self.load(1, base);
+                if imm != 0 {
+                    self.asm.emit(sub_imm(1, 1, imm));
                 }
             }
             Address::Register(base, index, shift) => {
@@ -780,6 +927,11 @@ impl Compiler<'_> {
                 self.store_op(kind, rt, address);
             }
             return Form::Native;
+        }
+        // VFP loads and stores (coprocessors 10 and 11); the transfers between two core registers and a VFP
+        // register are the interpreter's.
+        if h & 0xfe00 == 0xec00 && l & 0x0e00 == 0x0a00 && h & 0xffe0 != 0xec40 {
+            return self.vfp_memory(h32, l32);
         }
         // The barrier instructions are not branches.
         if h == 0xf3bf {
@@ -1215,7 +1367,38 @@ mod tests {
                 (rng.below(8) as u16) << 12,
             );
             let (imm8, rd) = ((r & 0xff) as u16, (rng.below(16) as u16) << 8);
-            return match rng.below(8) {
+            return match rng.below(10) {
+                8 | 9 => {
+                    // VFP loads and stores: vldr/vstr, and vldm/vstm in every P, U, W combination (some refused)
+                    let (d, load, double) = (
+                        rng.below(2) as u16,
+                        rng.below(2) as u16,
+                        rng.below(2) as u16,
+                    );
+                    let vd = (rng.below(16) as u16) << 12;
+                    if rng.below(2) == 0 {
+                        let u = rng.below(2) as u16;
+                        vec![
+                            0xed00 | u << 7 | d << 6 | load << 4 | rn,
+                            vd | 0x0a00 | double << 8 | rng.below(48) as u16,
+                        ]
+                    } else {
+                        let (p, u, w) = match rng.below(5) {
+                            0 | 1 => (0, 1, rng.below(2) as u16),
+                            2 | 3 => (1, 0, 1),
+                            _ => (
+                                rng.below(2) as u16,
+                                rng.below(2) as u16,
+                                rng.below(2) as u16,
+                            ),
+                        };
+                        let count = rng.below(18) as u16;
+                        vec![
+                            0xec00 | p << 8 | u << 7 | d << 6 | w << 5 | load << 4 | rn,
+                            vd | 0x0a00 | double << 8 | count,
+                        ]
+                    }
+                }
                 0..=2 => {
                     // data processing, modified immediate
                     let (op, s_bit) = (
@@ -1312,6 +1495,9 @@ mod tests {
         }
         cpu.r[13] = DATA + 0x800;
         cpu.r[14] = CODE | 1;
+        for word in cpu.s.iter_mut() {
+            *word = rng.value();
+        }
         (cpu.n, cpu.z, cpu.c, cpu.v) = (
             rng.below(2) == 1,
             rng.below(2) == 1,
