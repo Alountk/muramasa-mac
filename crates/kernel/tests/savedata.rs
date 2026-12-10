@@ -215,3 +215,41 @@ fn what_the_game_saved_reads_back_as_savedata0() {
     assert_eq!(h.call(SCE_IO_READ, [fd, buf, 16, 0]), 7);
     assert_eq!(h.memory.read(buf, 7).unwrap(), b"payload");
 }
+
+#[test]
+fn an_unmapped_output_pointer_fails_before_any_file_changes() {
+    let mut h = Harness::new("preflight", true);
+    let slot = h.slot(0, Some(&[1; SLOT_PARAM_SIZE]));
+    let item = h.file("a.bin", b"x", 0, 0);
+    let files = h.put(&item);
+    let mut cpu = Cpu::new(0);
+    cpu.r[..4].copy_from_slice(&[slot, files, 1, 0x1234_0000]);
+    cpu.r[14] = 0x8100_0101;
+    cpu.r[13] = STACK + 0x800;
+    let result = h
+        .kernel
+        .call(SCE_APP_UTIL_SAVE_DATA_DATA_SAVE, &mut cpu, &mut h.memory);
+    assert!(
+        result.is_err(),
+        "the unmapped mount point is a memory error"
+    );
+    assert!(!h.dir.join("files/a.bin").exists());
+    assert!(!h.dir.join("slots/0.param").exists());
+    // The same for the slot read: the parameters are not written when the mount point cannot be.
+    let saved = h.file("b.bin", b"y", 0, 0);
+    assert_eq!(h.save(slot, &[saved], 0), 0);
+    let out = h.put(&[0xee; SLOT_PARAM_SIZE]);
+    let mut cpu = Cpu::new(0);
+    cpu.r[..4].copy_from_slice(&[0, out, 0x1234_0000, 0]);
+    cpu.r[14] = 0x8100_0101;
+    cpu.r[13] = STACK + 0x800;
+    assert!(h
+        .kernel
+        .call(
+            SCE_APP_UTIL_SAVE_DATA_SLOT_GET_PARAM,
+            &mut cpu,
+            &mut h.memory
+        )
+        .is_err());
+    assert_eq!(h.memory.read_u8(out).unwrap(), 0xee);
+}

@@ -72,6 +72,14 @@ impl Kernel {
         Ok(())
     }
 
+    /// Fails with the memory error the write would, before anything has changed: an output pointer of zero is absent.
+    fn check_mount_point(memory: &Memory, at: u32) -> Result<(), Error> {
+        if at != 0 {
+            memory.read(at, 16).map_err(Error::Memory)?;
+        }
+        Ok(())
+    }
+
     fn write_mount_point(memory: &mut Memory, at: u32) -> Result<(), Error> {
         if at == 0 {
             return Ok(());
@@ -107,6 +115,10 @@ impl Kernel {
             return Ok(Res::Ret(ERR_SAVE_SLOT_NOT_FOUND));
         };
         if param != 0 {
+            memory.read(param, SLOT_PARAM_SIZE).map_err(Error::Memory)?;
+        }
+        Self::check_mount_point(memory, mount_point)?;
+        if param != 0 {
             memory.write(param, &stored).map_err(Error::Memory)?;
         }
         Self::write_mount_point(memory, mount_point)?;
@@ -126,6 +138,7 @@ impl Kernel {
         if slot == 0 || count > MAX_ITEMS || (count > 0 && files == 0) {
             return Ok(Res::Ret(ERR_PARAMETER));
         }
+        Self::check_mount_point(memory, mount_point)?;
         let id = memory.read_u32(slot).map_err(Error::Memory)?;
         let slot_param = memory.read_u32(slot + 4).map_err(Error::Memory)?;
         let param = if slot_param != 0 {
@@ -198,6 +211,7 @@ impl Kernel {
         if slot == 0 || count > MAX_ITEMS || (count > 0 && files == 0) {
             return Ok(Res::Ret(ERR_PARAMETER));
         }
+        Self::check_mount_point(memory, mount_point)?;
         let mut paths = Vec::new();
         for i in 0..count {
             let at = files + i * REMOVE_ITEM_SIZE;
