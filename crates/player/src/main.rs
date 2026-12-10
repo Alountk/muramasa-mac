@@ -301,8 +301,10 @@ struct Pacer {
 }
 
 /// How far behind the wall clock the game may fall before the pacer stops trying to catch up (catching up would
-/// run the game too fast for a while).
-const MAX_LAG_US: i64 = 50_000;
+/// run the game too fast for a while). It is the lead of the sound queue: the device plays on through a stall that
+/// the queue covers, and only a game that catches up that time fills the queue again. A smaller bound left the
+/// queue short after every such stall, until the next one cut the sound (`docs/postmortems/020-sound-queue-drain.md`).
+const MAX_LAG_US: i64 = (audio::LEAD * 1_000_000.0) as i64;
 /// The longest single sleep, so the window stays responsive.
 const MAX_SLEEP_US: i64 = 100_000;
 
@@ -1062,6 +1064,17 @@ mod tests {
         assert_eq!(p.delay(10_000, 10_000), 0);
         assert_eq!(p.delay(10_000, 40_000), 0);
         assert_eq!(p.delay(50_000, 40_000), 10_000);
+    }
+
+    #[test]
+    fn a_stall_the_sound_queue_covers_is_caught_up() {
+        let mut p = Pacer::new();
+        // A scene change took 80 ms of wall time and no game time: nothing to sleep, and the debt stays...
+        assert_eq!(p.delay(0, 80_000), 0);
+        // ...so the game runs on without sleeping until it has made up the sound the device played meanwhile...
+        assert_eq!(p.delay(60_000, 90_000), 0);
+        // ...and only then sleeps again, against the same clock as before the stall.
+        assert_eq!(p.delay(110_000, 100_000), 10_000);
     }
 
     #[test]
