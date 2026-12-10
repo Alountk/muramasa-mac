@@ -1897,20 +1897,19 @@ impl Jit {
         budget: u64,
     ) -> (u64, Option<cpu::Error>) {
         let mut total = 0u64;
-        if budget < MAX_BLOCK as u64 {
-            return (0, None); // not even one whole block fits: the caller runs the interpreter
-        }
-        loop {
+        // The same conditions before the first block as before every other: nothing runs when one fails.
+        while budget.saturating_sub(total) >= MAX_BLOCK as u64
+            && cpu.thumb
+            && cpu.it == 0
+            && !avoid(cpu.r[15])
+        {
             let (n, failure) = self.run(cpu, memory, epoch, avoid);
             total += u64::from(n);
             if failure.is_some() || n == 0 {
                 return (total, failure);
             }
-            let room = budget.saturating_sub(total);
-            if room < MAX_BLOCK as u64 || !cpu.thumb || cpu.it != 0 || avoid(cpu.r[15]) {
-                return (total, None);
-            }
         }
+        (total, None)
     }
 }
 
@@ -2359,10 +2358,18 @@ mod tests {
             }
             same(&a, &b).unwrap();
         }
-        // An address to avoid ends the chain in front of it.
+        // An address to avoid ends the chain in front of it, the first one included.
         let mut m = machine(&mut Rng(9), &program);
         let (n, _) = jit.run_chain(&mut m.0, &mut m.1, 0, &|pc| pc == CODE + 4, 1000);
         assert_eq!((n, m.0.r[15]), (2, CODE + 4));
+        let (n, _) = jit.run_chain(&mut m.0, &mut m.1, 0, &|pc| pc == CODE + 4, 1000);
+        assert_eq!((n, m.0.r[15]), (0, CODE + 4));
+        // Nothing runs outside Thumb state or inside an IT block either.
+        for (thumb, it) in [(false, 0), (true, 0x08)] {
+            let mut m = machine(&mut Rng(9), &program);
+            (m.0.thumb, m.0.it) = (thumb, it);
+            assert_eq!(jit.run_chain(&mut m.0, &mut m.1, 0, &|_| false, 1000).0, 0);
+        }
     }
 
     #[test]
