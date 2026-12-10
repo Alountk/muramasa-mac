@@ -55,9 +55,12 @@ pub struct Gpu {
 
 /// How many scenes a texture stays uploaded after the last one that used it.
 const UPLOAD_KEEP_SCENES: u64 = 120;
+/// A texture this large (the redrawn text atlases) stays until the budget needs its room: uploading it again when it
+/// comes back is a pause.
+const UPLOAD_LARGE: usize = 16 << 20;
 /// At most this many bytes of uploaded textures are kept (the least recently used go first): pictures that are new
 /// every scene (the CPU rasteriser's) would otherwise pile up for `UPLOAD_KEEP_SCENES` scenes.
-const UPLOAD_BUDGET: usize = 128 << 20;
+const UPLOAD_BUDGET: usize = 384 << 20;
 
 /// Uploaded textures by the allocation of their bytes (the decoder hands out the same allocation for the same
 /// decoded texture), their size and their filter. The entry keeps the allocation alive, so its address cannot be reused for other
@@ -407,7 +410,7 @@ impl Gpu {
         let now = cache.scenes;
         let mut freed = 0;
         cache.entries.retain(|_, e| {
-            let keep = now - e.last_scene <= UPLOAD_KEEP_SCENES;
+            let keep = e.bytes.len() >= UPLOAD_LARGE || now - e.last_scene <= UPLOAD_KEEP_SCENES;
             if !keep {
                 freed += e.bytes.len();
             }
@@ -417,7 +420,7 @@ impl Gpu {
         cache.keep_to_budget();
     }
 
-    /// Sets how many bytes of uploaded textures are kept at most (128 MiB unless set).
+    /// Sets how many bytes of uploaded textures are kept at most (384 MiB unless set).
     pub fn set_upload_budget(&self, bytes: usize) {
         let mut cache = self.uploads.lock().expect("upload cache");
         cache.budget = bytes;

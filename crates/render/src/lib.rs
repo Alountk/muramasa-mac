@@ -8,10 +8,12 @@
 //! behave as a column-major matrix (for example 2/812 and -2/460 on the diagonal). Assumed, and open: texture
 //! coordinates are scaled by the floats at 16..18, a tint is at 18..22, and fragment programs are replaced by
 //! "texture times vertex colour times tint, alpha blended", because the GXP instruction encoding is not decoded.
+mod font;
 mod png;
 mod texture;
 
 #[doc(hidden)]
+pub use font::{is_font_atlas, redraw_font_atlas, sharpen_text_with, Font};
 pub use png::{adler32, crc32};
 
 pub use png::encode as encode_png;
