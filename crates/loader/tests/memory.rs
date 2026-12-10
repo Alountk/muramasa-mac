@@ -362,15 +362,21 @@ fn writes_to_watched_code_pages_are_reported() {
 }
 
 #[test]
-fn changing_the_mapping_reports_everything() {
+fn changing_the_mapping_reports_the_watched_pages_it_covers_and_no_others() {
     let mut m = Memory::new();
-    m.map(0x8100_0000, 0x1000).unwrap();
-    m.watch_code(0x8100_0000);
+    m.map(0x8100_0000, 0x3000).unwrap();
+    m.watch_code(0x8100_1000);
     m.take_code_writes();
+    // Data allocated and freed elsewhere, as a game does all the time, leaves the translated code alone.
+    m.map(0x7000_0000, 0x40_0000).unwrap();
+    assert!(!m.code_written());
+    assert!(m.unmap(0x7000_0000));
+    assert!(!m.code_written());
+    // Unmapping the region that holds code reports its watched page, and so does mapping something there again.
     assert!(m.unmap(0x8100_0000));
-    assert_eq!(m.take_code_writes(), (vec![], true));
-    m.map(0x8100_0000, 0x1000).unwrap();
-    assert_eq!(m.take_code_writes(), (vec![], true));
+    assert_eq!(m.take_code_writes(), (vec![0x81001], false));
+    m.map(0x8100_1000, 0x1000).unwrap();
+    assert_eq!(m.take_code_writes(), (vec![0x81001], false));
 }
 
 #[test]
