@@ -196,3 +196,72 @@ fn main_counts_as_adopted_only_while_no_main_port_is_open() {
     r.invoke(SCE_AUDIO_OUT_RELEASE_PORT, [port, 0, 0, 0]);
     assert_eq!(r.invoke(SCE_AUDIO_OUT_GET_ADOPT, [0, 0, 0, 0]), 1);
 }
+
+/// Writes `samples` at `DATA` as little-endian 16-bit values.
+fn write_samples(r: &mut Rig, samples: &[i16]) {
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    r.system.memory.write(DATA, &bytes).unwrap();
+}
+
+#[test]
+fn output_hands_its_samples_scaled_by_the_port_volume_to_a_listener() {
+    let mut r = Rig::new();
+    r.system.kernel.listen_audio(true);
+    let port = r.open(0, 64, 48000, 1);
+    // Left at half volume (Q15), right left at full.
+    r.system.memory.write_u32(DATA + 0x8000, 16384).unwrap();
+    assert_eq!(
+        r.invoke(SCE_AUDIO_OUT_SET_VOLUME, [port, 1, DATA + 0x8000, 0]),
+        0
+    );
+    let mut samples = vec![0i16; 128];
+    samples[..4].copy_from_slice(&[1000, -2000, i16::MAX, i16::MIN]);
+    write_samples(&mut r, &samples);
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [port, DATA, 0, 0]), 0);
+    let blocks = r.system.kernel.take_audio();
+    assert_eq!(blocks.len(), 1);
+    let b = &blocks[0];
+    assert_eq!((b.freq, b.channels, b.samples.len()), (48000, 2, 128));
+    assert_eq!(&b.samples[..4], &[500, -2000, 16383, i16::MIN]);
+    // Taken once: nothing is left.
+    assert!(r.system.kernel.take_audio().is_empty());
+}
+
+#[test]
+fn a_mono_port_hands_one_channel() {
+    let mut r = Rig::new();
+    r.system.kernel.listen_audio(true);
+    let port = r.open(2, 64, 22050, 0);
+    write_samples(&mut r, &[7; 64]);
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [port, DATA, 0, 0]), 0);
+    let blocks = r.system.kernel.take_audio();
+    assert_eq!(
+        (blocks[0].freq, blocks[0].channels, blocks[0].samples.len()),
+        (22050, 1, 64)
+    );
+    assert!(blocks[0].samples.iter().all(|&s| s == 7));
+}
+
+#[test]
+fn without_a_listener_nothing_is_kept() {
+    let mut r = Rig::new();
+    let port = r.open(0, 64, 48000, 1);
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [port, DATA, 0, 0]), 0);
+    assert!(r.system.kernel.take_audio().is_empty());
+}
+
+#[test]
+fn a_listener_that_falls_behind_keeps_only_the_latest_second() {
+    let mut r = Rig::new();
+    r.system.kernel.listen_audio(true);
+    let port = r.open(0, 4800, 48000, 1);
+    for i in 0..15i16 {
+        write_samples(&mut r, &[i; 2]);
+        assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [port, DATA, 0, 0]), 0);
+    }
+    let blocks = r.system.kernel.take_audio();
+    // Ten blocks of 0.1 s: the first five were dropped, oldest first.
+    assert_eq!(blocks.len(), 10);
+    assert_eq!(blocks[0].samples[0], 5);
+    assert_eq!(blocks[9].samples[0], 14);
+}

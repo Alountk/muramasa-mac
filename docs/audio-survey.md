@@ -21,7 +21,9 @@ The audio is the CRI Atom middleware on top of NGS. The port output is a plain P
 ## What a real implementation needs
 
 1. A port: accept the blocks of `sceAudioOutOutput`, pace the call to the block's duration (it is the audio clock the
-   middleware runs on) and send the samples to the Mac's audio output.
+   middleware runs on) and send the samples to the Mac's audio output. **Done:** the kernel keeps each block, scaled by its port's volume
+   (`Kernel::listen_audio`, `take_audio`), and the player converts it to the device's rate and plays it through `cpal`
+   (`crates/player/src/audio.rs`). Until the NGS mixer renders voices, what the game outputs is silence.
 2. An NGS mixer: voices, racks, patches with a volume matrix, a master bus and a reverb bus.
 3. An **ATRAC9 decoder** for the ATRAC9 voice. It is a proprietary codec; any decoder has to be written from public
    documentation or taken from a permissively licensed implementation, with the licence recorded here first.
