@@ -24,6 +24,7 @@
 //! window, drawn by the CPU renderer as `<n>.png`; the window may show only the newest of two published between
 //! its updates) repeat and inspect a session. `MURAMASA_PLAYER_EVERY=N` (default 1) prepares every Nth presented
 //! frame. The game's clock is held to the wall clock; `MURAMASA_PLAYER_UNPACED=1` lets it run free and
+//! `MURAMASA_TRACE_NGS=1` prints what the game asks of the audio device (`sceNgs`), one line per new thing.
 //! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds. The game's sound plays on the
 //! default output device; `MURAMASA_PLAYER_MUTE=1` turns it off.
 //!
@@ -701,6 +702,10 @@ fn emulate(
     let timeline =
         std::env::var_os("MURAMASA_PLAYER_TIMELINE").and_then(|f| std::fs::File::create(f).ok());
     let mut px_draws = 0u64;
+    // MURAMASA_TRACE_NGS=1 prints what the game asks of the audio device (sceNgs), one line per new thing.
+    system
+        .kernel
+        .trace_ngs(std::env::var_os("MURAMASA_TRACE_NGS").is_some());
     // The game's sound on the default output device, unless `MURAMASA_PLAYER_MUTE` is set or there is none.
     let mut speaker = if std::env::var_os("MURAMASA_PLAYER_MUTE").is_some() {
         None
@@ -801,6 +806,9 @@ fn emulate(
         // Every scene that ended since the last look is prepared here, while the game's memory still holds what the
         // scene drew with, and drawn by the render thread onto its colour buffer's present contents: the game's
         // buffers keep what they hold from one scene to the next.
+        for line in system.kernel.take_ngs_trace() {
+            eprintln!("-- ngs {line}");
+        }
         if speaker.as_ref().is_some_and(|s| s.failed()) {
             // The device stopped (unplugged, or its stream failed): go on without sound, as when it never opened.
             eprintln!("-- no sound from here on: the audio device stopped");

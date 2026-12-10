@@ -44,6 +44,10 @@ impl Rig {
         self.memory.read_u32(OUT).unwrap()
     }
 
+    fn kernel_memory_write(&mut self, address: u32, value: u32) {
+        self.memory.write_u32(address, value).unwrap();
+    }
+
     fn voice(&mut self, rack: u32, index: u32) -> u32 {
         assert_eq!(
             self.call(SCE_NGS_RACK_GET_VOICE_HANDLE, [rack, index, OUT, 0]),
@@ -323,4 +327,99 @@ fn patch_info_reports_the_route_and_the_setup() {
     assert_eq!(words, [a, 3, 0xffff_ffff, b, 2]);
     // The setup is optional.
     assert_eq!(r.call(SCE_NGS_PATCH_GET_INFO, [patch, route, 0, 0]), 0);
+}
+
+#[test]
+fn without_the_trace_nothing_is_recorded() {
+    let mut r = Rig::new();
+    let system = r.system();
+    r.rack(system, 1);
+    assert!(r.kernel.take_ngs_trace().is_empty());
+}
+
+#[test]
+fn the_trace_names_a_rack_by_its_definition_and_records_parameters_as_they_change() {
+    let mut r = Rig::new();
+    r.kernel.trace_ngs(true);
+    let master = r.call(SCE_NGS_VOICE_DEF_GET_MASTER_BUSS, [0; 4]);
+    let system = r.system();
+    // SceNgsRackDescription: definition, voices, channels, patches per input, patches per output, user data.
+    for (i, w) in [master, 1, 2, 0, 1, 0].iter().enumerate() {
+        r.memory.write_u32(P + 4 * i as u32, *w).unwrap();
+    }
+    assert_eq!(r.call(SCE_NGS_RACK_INIT, [system, 0, P, OUT]), 0);
+    let rack = r.memory.read_u32(OUT).unwrap();
+    let voice = r.voice(rack, 0);
+    let trace = r.kernel.take_ngs_trace().join("\n");
+    assert!(
+        trace.contains(&format!(
+            "rack {rack:#x} master: 1 voices of 2 channels, 0 patches per input, 1 per output"
+        )),
+        "{trace}"
+    );
+    // A parameter block: SceNgsParamsDescriptor (id, size from the id), then the module's own words.
+    assert_eq!(
+        r.call(SCE_NGS_VOICE_LOCK_PARAMS, [voice, 0, 0x1234, OUT]),
+        0
+    );
+    let params = r.memory.read_u32(OUT).unwrap();
+    for (i, w) in [0x1234, 12, 0xdead_beef].iter().enumerate() {
+        r.kernel_memory_write(params + 4 * i as u32, *w);
+    }
+    assert_eq!(r.call(SCE_NGS_VOICE_UNLOCK_PARAMS, [voice, 0, 0, 0]), 0);
+    assert_eq!(
+        r.kernel.take_ngs_trace(),
+        vec![
+            format!("lock {voice:#x} master module 0 interface 0x1234"),
+            format!("params {voice:#x} master module 0: 00001234 0000000c deadbeef"),
+        ]
+    );
+    // Unlocked again unchanged: nothing new.
+    assert_eq!(
+        r.call(SCE_NGS_VOICE_LOCK_PARAMS, [voice, 0, 0x1234, OUT]),
+        0
+    );
+    assert_eq!(r.call(SCE_NGS_VOICE_UNLOCK_PARAMS, [voice, 0, 0, 0]), 0);
+    assert!(r.kernel.take_ngs_trace().is_empty());
+}
+
+#[test]
+fn a_state_read_is_traced_once_for_each_voice_module_and_size() {
+    let mut r = Rig::new();
+    r.kernel.trace_ngs(true);
+    let system = r.system();
+    let rack = r.rack(system, 1);
+    let voice = r.voice(rack, 0);
+    r.kernel.take_ngs_trace();
+    for _ in 0..3 {
+        assert_eq!(
+            r.call(SCE_NGS_VOICE_GET_STATE_DATA, [voice, 1, OUT, 0x20]),
+            0
+        );
+        assert_eq!(r.call(SCE_NGS_SYSTEM_UPDATE, [system, 0, 0, 0]), 0);
+    }
+    assert_eq!(
+        r.kernel.take_ngs_trace(),
+        vec![
+            format!("state {voice:#x} ? module 1 size 0x20"),
+            format!("update {system:#x}"),
+        ]
+    );
+}
+
+#[test]
+fn a_refused_rack_is_traced_with_its_error() {
+    let mut r = Rig::new();
+    r.kernel.trace_ngs(true);
+    let system = r.system();
+    r.kernel.take_ngs_trace();
+    r.memory.write_u32(P + 4, 0).unwrap();
+    assert_eq!(
+        r.call(SCE_NGS_RACK_INIT, [system, 0, P, OUT]),
+        ERR_INVALID_PARAM
+    );
+    assert_eq!(
+        r.kernel.take_ngs_trace(),
+        vec![format!("rack for system {system:#x} -> 0x804a0002")]
+    );
 }

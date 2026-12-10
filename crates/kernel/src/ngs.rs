@@ -7,7 +7,7 @@
 //! `sceNgsVoiceDefGet*` functions return live in the same region and are zeroed too.
 use crate::{Error, Kernel, Res};
 use loader::Memory;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const SCE_NGS_MODULE_GET_NUM_PRESETS: u32 = 0x5c71_fe09;
 pub const SCE_NGS_MODULE_GET_PRESET: u32 = 0xc582_98a7;
@@ -85,7 +85,32 @@ pub struct Ngs {
     params: HashMap<(u32, u32), u32>,
     free_params: Vec<u32>,
     params_used: u32,
+    /// Rack handle -> the voice definition it was created with.
+    rack_definitions: HashMap<u32, u32>,
+    /// Behind a cell so that an observer holding the system only to read it can take the lines.
+    trace: Option<std::cell::RefCell<Trace>>,
 }
+
+/// What the game asks of the device, one line per call that says something new (see [`Kernel::trace_ngs`]).
+#[derive(Debug, Default)]
+struct Trace {
+    lines: Vec<String>,
+    /// Calls traced already, to keep the many repeated ones out: (kind, voice or system, module, value).
+    seen: HashSet<(u32, u32, u32, u32)>,
+    /// The parameter words last traced for (voice, module), and the gains last traced for a patch.
+    params: HashMap<(u32, u32), Vec<u32>>,
+    matrices: HashMap<u32, [u32; 4]>,
+}
+
+/// The names of the voice definitions, by their index in the definitions region.
+const DEFINITION_NAMES: [&str; 6] = [
+    "atrac9",
+    "delay",
+    "distortion",
+    "master",
+    "reverb",
+    "template1",
+];
 
 impl Ngs {
     /// Systems, racks, voices and patches alive.
@@ -128,6 +153,7 @@ impl Kernel {
         let Some(r) = self.ngs.racks.remove(&rack) else {
             return;
         };
+        self.ngs.rack_definitions.remove(&rack);
         for voice in r.voices {
             self.ngs.voices.remove(&voice);
             // A patch ends with either of its voices.
@@ -157,8 +183,183 @@ impl Kernel {
         self.ngs_release_handle(rack);
     }
 
+    /// Starts or stops recording what the game asks of `sceNgs` (rack descriptions, parameters as they change,
+    /// patches and their gains, state reads, callbacks, play and stop), to learn how it drives the device. Taken with
+    /// [`Kernel::take_ngs_trace`]; stopping drops what was not taken.
+    pub fn trace_ngs(&mut self, on: bool) {
+        self.ngs.trace = on.then(Default::default);
+    }
+
+    /// The trace lines recorded since the last call, oldest first.
+    pub fn take_ngs_trace(&self) -> Vec<String> {
+        self.ngs
+            .trace
+            .as_ref()
+            .map(|t| std::mem::take(&mut t.borrow_mut().lines))
+            .unwrap_or_default()
+    }
+
     /// The `sceNgs` calls; `None` when `nid` is not one of them.
     pub(crate) fn ngs_call(
+        &mut self,
+        nid: u32,
+        args: [u32; 4],
+        memory: &mut Memory,
+    ) -> Result<Option<Res>, Error> {
+        let res = self.ngs_call_untraced(nid, args, memory)?;
+        if self.ngs.trace.is_some() {
+            if let Some(Res::Ret(result)) = res {
+                self.ngs_trace_call(nid, args, result, memory);
+            }
+        }
+        Ok(res)
+    }
+
+    /// The name of a voice's definition, `?` when its rack's definition is not one of ours.
+    fn ngs_voice_label(&self, voice: u32) -> &'static str {
+        self.ngs
+            .voices
+            .get(&voice)
+            .and_then(|rack| self.ngs.rack_definitions.get(rack))
+            .and_then(|&d| {
+                let index = d.checked_sub(DEFINITIONS)? / DEFINITION_SIZE;
+                DEFINITION_NAMES.get(index as usize).copied()
+            })
+            .unwrap_or("?")
+    }
+
+    /// Records one call for the trace, after it ran: `result` is what it returned.
+    fn ngs_trace_call(
+        &mut self,
+        nid: u32,
+        [a0, a1, a2, a3]: [u32; 4],
+        result: u32,
+        memory: &Memory,
+    ) {
+        let words = |address: u32, count: u32| -> Vec<u32> {
+            (0..count)
+                .map(|i| memory.read_u32(address + 4 * i).unwrap_or(0))
+                .collect()
+        };
+        let out = |address: u32| memory.read_u32(address).unwrap_or(0);
+        let label = |k: &Kernel, voice: u32| format!("{voice:#x} {}", k.ngs_voice_label(voice));
+        // Once per distinct key; `true` the first time.
+        let first = |k: &mut Kernel, key: (u32, u32, u32, u32)| {
+            k.ngs
+                .trace
+                .as_mut()
+                .is_some_and(|t| t.get_mut().seen.insert(key))
+        };
+        let line = match nid {
+            SCE_NGS_SYSTEM_INIT => {
+                let p = words(a2, 5);
+                Some(format!(
+                    "system {:#x}: {} racks, {} voices, {} samples a grain, {} Hz",
+                    out(a3),
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3]
+                ))
+            }
+            SCE_NGS_RACK_INIT if result != 0 => Some(format!("rack for system {a0:#x}")),
+            SCE_NGS_RACK_INIT => {
+                let d = words(a2, 6);
+                let rack = out(a3);
+                self.ngs.rack_definitions.insert(rack, d[0]);
+                let name = self.ngs_voice_label(self.ngs.racks[&rack].voices[0]);
+                Some(format!(
+                    "rack {rack:#x} {name}: {} voices of {} channels, {} patches per input, {} per output",
+                    d[1], d[2], d[3], d[4]
+                ))
+            }
+            SCE_NGS_VOICE_LOCK_PARAMS => first(self, (nid, a0, a1, a2))
+                .then(|| format!("lock {} module {a1} interface {a2:#x}", label(self, a0))),
+            SCE_NGS_VOICE_UNLOCK_PARAMS => {
+                let Some(&slot) = self.ngs.params.get(&(a0, a1)) else {
+                    return;
+                };
+                let base = PARAMS + slot * PARAMS_SIZE;
+                // The descriptor's size counts from its id; at least the descriptor, at most the buffer.
+                let size = out(base + 4).clamp(8, PARAMS_SIZE);
+                let now = words(base, size.div_ceil(4));
+                let trace = self.ngs.trace.as_mut().expect("traced").get_mut();
+                if trace.params.get(&(a0, a1)) == Some(&now) {
+                    return;
+                }
+                let hex: Vec<String> = now.iter().map(|w| format!("{w:08x}")).collect();
+                trace.params.insert((a0, a1), now);
+                Some(format!(
+                    "params {} module {a1}: {}",
+                    label(self, a0),
+                    hex.join(" ")
+                ))
+            }
+            SCE_NGS_VOICE_GET_STATE_DATA => first(self, (nid, a0, a1, a3))
+                .then(|| format!("state {} module {a1} size {a3:#x}", label(self, a0))),
+            SCE_NGS_SYSTEM_UPDATE => {
+                first(self, (nid, a0, 0, 0)).then(|| format!("update {a0:#x}"))
+            }
+            SCE_NGS_VOICE_SET_MODULE_CALLBACK => first(self, (nid, a0, a1, a2)).then(|| {
+                format!(
+                    "callback {} module {a1} function {a2:#x} data {a3:#x}",
+                    label(self, a0)
+                )
+            }),
+            SCE_NGS_VOICE_BYPASS_MODULE => first(self, (nid, a0, a1, a2))
+                .then(|| format!("bypass {} module {a1} flag {a2}", label(self, a0))),
+            SCE_NGS_VOICE_PLAY
+            | SCE_NGS_VOICE_PAUSE
+            | SCE_NGS_VOICE_RESUME
+            | SCE_NGS_VOICE_KEY_OFF
+            | SCE_NGS_VOICE_KILL => {
+                let verb = match nid {
+                    SCE_NGS_VOICE_PLAY => "play",
+                    SCE_NGS_VOICE_PAUSE => "pause",
+                    SCE_NGS_VOICE_RESUME => "resume",
+                    SCE_NGS_VOICE_KEY_OFF => "key-off",
+                    _ => "kill",
+                };
+                Some(format!("{verb} {}", label(self, a0)))
+            }
+            SCE_NGS_PATCH_CREATE_ROUTING => {
+                let s = words(a0, 5);
+                Some(format!(
+                    "patch {:#x}: {} output {}.{} -> {} input {}",
+                    out(a1),
+                    label(self, s[0]),
+                    s[1],
+                    s[2] as i32,
+                    label(self, s[3]),
+                    s[4]
+                ))
+            }
+            SCE_NGS_VOICE_PATCH_SET_VOLUMES_MATRIX => {
+                let m = words(a1, 4);
+                let m = [m[0], m[1], m[2], m[3]];
+                let trace = self.ngs.trace.as_mut().expect("traced").get_mut();
+                if trace.matrices.insert(a0, m) == Some(m) {
+                    return;
+                }
+                let gains: Vec<String> = m.iter().map(|&w| f32::from_bits(w).to_string()).collect();
+                Some(format!("matrix {a0:#x}: {}", gains.join(" ")))
+            }
+            SCE_NGS_PATCH_REMOVE_ROUTING => Some(format!("unpatch {a0:#x}")),
+            SCE_NGS_RACK_RELEASE => Some(format!("release rack {a0:#x}")),
+            SCE_NGS_SYSTEM_RELEASE => Some(format!("release system {a0:#x}")),
+            _ => None,
+        };
+        if let Some(mut line) = line {
+            if result != 0 {
+                line += &format!(" -> {result:#x}");
+            }
+            if let Some(t) = self.ngs.trace.as_mut() {
+                t.get_mut().lines.push(line);
+            }
+        }
+    }
+
+    fn ngs_call_untraced(
         &mut self,
         nid: u32,
         [a0, a1, a2, a3]: [u32; 4],
