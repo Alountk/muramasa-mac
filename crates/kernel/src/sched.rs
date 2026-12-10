@@ -15,6 +15,9 @@ use cpu::Cpu;
 
 /// A thread whose entry function returns lands here, and the kernel ends the thread with `r0` as its status.
 pub const EXIT_SENTINEL: u32 = 0xffff_ffe0;
+/// A guest function the kernel called from inside a kernel call (a library callback) returns here; the thread's
+/// registers from before the callback come back and the kernel call runs again.
+pub const GUEST_RETURN_SENTINEL: u32 = 0xffff_ffd0;
 /// Instructions per virtual microsecond. One Cortex-A9 core at the console's 444 MHz retiring about one instruction a
 /// cycle is about 444 a microsecond, and the console runs the game's threads on separate cores, where they share this
 /// one clock: a floor of what the console does in a frame. 700 is a compromise measured on the recorded combat session

@@ -88,6 +88,8 @@ pub(crate) struct Player {
     /// Where the mix is between the first two pending frames, for playback at another rate.
     position: f64,
     out_of_data: bool,
+    /// The buffers finished since the last look, in order: each is a module callback.
+    pub(crate) finished: Vec<u32>,
 }
 
 impl Player {
@@ -105,6 +107,7 @@ impl Player {
             pending: VecDeque::new(),
             position: 0.0,
             out_of_data: false,
+            finished: Vec::new(),
         }
     }
 
@@ -157,6 +160,7 @@ impl Player {
                 self.frame_in_superframe = 0;
             }
             if self.offset >= b.size {
+                self.finished.push(self.buffer as u32);
                 self.offset = 0;
                 self.entered = false;
                 if b.loops < 0 || self.loops_done < b.loops {
