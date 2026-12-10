@@ -993,6 +993,12 @@ fn a_patch_pans_a_mono_voice_with_the_first_row_of_its_gains() {
 /// A template 1 voice playing 16-bit stereo `buffers` of (address, bytes, links word), at `pitch` times 48 kHz.
 fn linked(m: &mut Mix, buffers: &[(u32, u32, u32)], pitch: f32) -> u32 {
     let voice = m.voice(SCE_NGS_VOICE_DEF_GET_TEMPLATE1);
+    play_linked(m, voice, buffers, pitch);
+    voice
+}
+
+/// Plays `voice`, a template 1 voice, as [`linked`] does.
+fn play_linked(m: &mut Mix, voice: u32, buffers: &[(u32, u32, u32)], pitch: f32) {
     let mut words = vec![0u32; 21];
     words[0] = 0x0101_5ce6;
     words[1] = 0x54;
@@ -1005,7 +1011,6 @@ fn linked(m: &mut Mix, buffers: &[(u32, u32, u32)], pitch: f32) -> u32 {
     m.params(voice, 0, &words);
     m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
     m.play(voice);
-    voice
 }
 
 #[test]
@@ -1107,4 +1112,19 @@ fn a_system_whose_parameters_sit_at_the_top_of_the_address_space_takes_the_defau
     r.memory.map(DATA, 0x2_0000).unwrap();
     assert_eq!(r.call(SCE_NGS_SYSTEM_INIT, [0, 0, 0xffff_fffc, OUT]), 0);
     assert_ne!(r.memory.read_u32(OUT).unwrap(), 0);
+}
+
+#[test]
+fn a_rack_whose_handle_is_written_over_its_description_keeps_its_definition() {
+    let mut m = Mix::new();
+    m.samples(DATA, &[[7, -7]]);
+    let definition = m.r.call(SCE_NGS_VOICE_DEF_GET_TEMPLATE1, [0; 4]);
+    m.r.memory.write_u32(P, definition).unwrap();
+    m.r.memory.write_u32(P + 4, 1).unwrap();
+    // The handle goes where the description's definition word was.
+    assert_eq!(m.r.call(SCE_NGS_RACK_INIT, [m.system, 0, P, P]), 0);
+    let rack = m.r.memory.read_u32(P).unwrap();
+    let voice = m.r.voice(rack, 0);
+    play_linked(&mut m, voice, &[(DATA, 4, 0x0000_ffff)], 1.0);
+    assert_eq!(m.update()[255], [7, -7]);
 }

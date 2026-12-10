@@ -701,6 +701,9 @@ impl Kernel {
                 if count == 0 || count > 256 {
                     return ret(ERR_INVALID_PARAM);
                 }
+                // The description's first word is its voice definition, read before the handle is written: the
+                // guest may have the handle written over the description.
+                let definition = memory.read_u32(a2).map_err(Error::Memory)?;
                 // The rack and its voices are all or nothing.
                 let free = self.ngs.free_slots.len() as u32 + (HANDLE_SLOTS - self.ngs.slots_used);
                 if free < count + 1 {
@@ -721,8 +724,6 @@ impl Kernel {
                     voices.push(voice);
                 }
                 self.ngs.racks.insert(rack, Rack { system: a0, voices });
-                // The description's first word is its voice definition.
-                let definition = memory.read_u32(a2).map_err(Error::Memory)?;
                 self.ngs.rack_definitions.insert(rack, definition);
                 ret(0)
             }

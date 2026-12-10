@@ -99,3 +99,11 @@ are called after that. A ring of buffers whose next links send the voice back to
 therefore plays that buffer again before the game hears that it was finished and refills it. The game's buffers
 are each several grains long (see the music streams above), so this does not happen with them. A caller whose
 buffers are shorter than a grain gets stale samples, not an error.
+
+### Updates of one system must not overlap
+
+A master bus keeps only its last grain, and `sceNgsVoiceGetStateData` returns that grain, not the one a given
+update mixed. An update started while another update of the same system is still calling back (from another
+thread, or from inside one of its callbacks) mixes the next grain, and the first update's caller then reads that
+next grain. A caller must therefore update a system from one thread, and read its master bus before the next
+update. This is a requirement on the caller that nothing enforces.
