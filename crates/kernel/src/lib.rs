@@ -212,7 +212,7 @@ pub struct Kernel {
     steps: u64,
     /// Virtual time, in [`sched::SHARE_UNIT`]ths of an instruction: an instruction counts the whole unit when one thread
     /// runs, and a share of it while several run on the console's cores at once (`share`).
-    clock: u64,
+    clock: u128,
     share: u64,
     slice_start: u64,
     need_switch: bool,

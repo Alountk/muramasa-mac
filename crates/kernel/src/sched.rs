@@ -122,7 +122,7 @@ impl Thread {
 impl Kernel {
     /// Virtual time since the start, in microseconds.
     pub fn now_us(&self) -> u64 {
-        self.clock / (SHARE_UNIT * STEPS_PER_US)
+        (self.clock / u128::from(SHARE_UNIT * STEPS_PER_US)) as u64
     }
 
     pub(crate) fn cur(&mut self) -> &mut Thread {
@@ -142,7 +142,7 @@ impl Kernel {
     #[inline]
     pub fn tick(&mut self) -> bool {
         self.steps += 1;
-        self.clock += self.share;
+        self.clock += u128::from(self.share);
         self.need_switch || self.steps - self.slice_start >= SLICE_STEPS
     }
 
@@ -158,7 +158,7 @@ impl Kernel {
     #[inline]
     pub fn advance(&mut self, n: u64) -> bool {
         self.steps += n;
-        self.clock += n * self.share;
+        self.clock += u128::from(n) * u128::from(self.share);
         self.need_switch || self.steps - self.slice_start >= SLICE_STEPS
     }
 
@@ -196,16 +196,37 @@ impl Kernel {
         self.check_preempt();
     }
 
-    /// Asks for a reschedule when a runnable thread outranks the running one.
+    /// Asks for a reschedule when a runnable thread outranks the running one, or when the threads sharing the cores
+    /// are now more or fewer (a free core takes a thread at once, and the clock's rate changes with it).
     pub(crate) fn check_preempt(&mut self) {
         let priority = self.threads[self.current].priority;
+        let sharing = self.sharing();
         if self
             .threads
             .iter()
             .any(|t| t.state == State::Ready && t.priority < priority)
+            || (sharing > 0 && self.share != SHARE_UNIT / sharing.min(CORES) as u64)
         {
             self.need_switch = true;
         }
+    }
+
+    /// The runnable threads of the best [`CORES`] priorities, and all those tied with the last: the ones that share the
+    /// cores, and the priority that admits them.
+    fn sharing_cut(&self) -> Option<(usize, i32)> {
+        let mut runnable: Vec<i32> = self
+            .threads
+            .iter()
+            .filter(|t| matches!(t.state, State::Ready | State::Running))
+            .map(|t| t.priority)
+            .collect();
+        runnable.sort_unstable();
+        let cut = *runnable.get(CORES - 1).or(runnable.last())?;
+        Some((runnable.iter().filter(|&&p| p <= cut).count(), cut))
+    }
+
+    fn sharing(&self) -> usize {
+        self.sharing_cut().map_or(0, |(n, _)| n)
     }
 
     fn wake_expired(&mut self) {
@@ -231,15 +252,7 @@ impl Kernel {
                     std::cmp::Reverse(self.threads[i].priority),
                 )
             });
-        let mut runnable: Vec<i32> = self
-            .threads
-            .iter()
-            .filter(|t| matches!(t.state, State::Ready | State::Running))
-            .map(|t| t.priority)
-            .collect();
-        runnable.sort_unstable();
-        let cut = *runnable.get(CORES - 1).or(runnable.last())?;
-        let sharing = runnable.iter().filter(|&&p| p <= cut).count();
+        let (sharing, cut) = self.sharing_cut()?;
         if let Some(i) = starved {
             return Some((i, sharing));
         }
@@ -308,10 +321,9 @@ impl Kernel {
                 .min();
             match earliest {
                 Some(deadline) => match steps_at(deadline) {
-                    Some(steps) => match steps.checked_mul(SHARE_UNIT) {
-                        Some(at) => self.clock = self.clock.max(at),
-                        None => return Err(Error::Deadlock),
-                    },
+                    Some(steps) => {
+                        self.clock = self.clock.max(u128::from(steps) * u128::from(SHARE_UNIT))
+                    }
                     None => return Err(Error::Deadlock),
                 },
                 None => return Err(Error::Deadlock),
@@ -707,6 +719,38 @@ mod tests {
         let before = kernel.now_us();
         kernel.advance(STEPS_PER_US * 10);
         assert_eq!(kernel.now_us() - before, 10);
+    }
+
+    #[test]
+    fn a_thread_that_becomes_ready_gets_its_share_of_the_cores_at_once() {
+        // Main runs alone, then wakes a worse-priority thread: a free core takes it, so the clock goes at half rate from
+        // now on, not from the end of the slice.
+        let (mut kernel, t) = runnable(&[160, 200]);
+        let mut cpu = Cpu::new(0x8100_0000);
+        kernel.threads[t[1]].state = State::Waiting(Wait::Sleep);
+        kernel.threads[t[1]].deadline = Some(u64::MAX / 2);
+        kernel.reschedule(&mut cpu).unwrap();
+        assert_eq!(kernel.share, SHARE_UNIT);
+        kernel.wake_thread(t[1]);
+        assert!(
+            kernel.need_switch,
+            "the scheduler is not asked to look again"
+        );
+        kernel.reschedule(&mut cpu).unwrap();
+        assert_eq!(kernel.share, SHARE_UNIT / 2);
+    }
+
+    #[test]
+    fn the_latest_deadline_the_clock_could_reach_before_still_wakes_its_thread() {
+        let (mut kernel, t) = runnable(&[160, 200]);
+        let mut cpu = Cpu::new(0x8100_0000);
+        for &i in &t {
+            kernel.threads[i].state = State::Waiting(Wait::Sleep);
+        }
+        kernel.threads[t[0]].deadline = Some(u64::MAX / STEPS_PER_US);
+        kernel.reschedule(&mut cpu).unwrap();
+        assert_eq!(kernel.current, t[0]);
+        assert_eq!(kernel.now_us(), u64::MAX / STEPS_PER_US);
     }
 
     #[test]
