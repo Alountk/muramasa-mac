@@ -73,6 +73,15 @@ fn the_font_atlas_is_decoded_at_four_times_its_size_once_a_font_is_installed() {
     let blue = decode_texture([0, shape, address, 1 << 28], &tinted).unwrap();
     assert_eq!(&red.rgba[at..at + 3], [255, 0, 0]);
     assert_eq!(&blue.rgba[at..at + 3], [0, 0, 255]);
+    // Brush lettering comes out larger too: white shapes on nothing.
+    let mut lettering = vec![255u8; 256 * 256 * 4];
+    for (i, texel) in lettering.chunks_exact_mut(4).enumerate() {
+        texel[3] = if (i % 256) < 100 { 255 } else { 0 };
+    }
+    let mut other = Memory::default();
+    other.map(ADDRESS, 4 << 20).unwrap();
+    other.write(ADDRESS, &lettering).unwrap();
+    assert_eq!(decode_texture(words(256), &other).unwrap().width, 1024);
     // Any other texture is left as it is.
     assert_eq!(decode_texture(words(512), &memory).unwrap().width, 512);
 }

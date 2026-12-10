@@ -285,7 +285,7 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
         }
         let mark = memory.mark();
         let fingerprint = known.unwrap_or_else(|| fingerprint(data));
-        let texture = crate::font::sharpened(decode_uncached(words, memory)?);
+        let texture = crate::sharp::sharpened(decode_uncached(words, memory)?);
         let bytes = texture.rgba.len();
         if cache.bytes + bytes > CACHE_LIMIT {
             cache.entries.clear();
@@ -307,8 +307,9 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     })
 }
 
-/// The decoded textures kept at most this many bytes (RGBA), then the cache starts again.
-const CACHE_LIMIT: usize = 256 << 20;
+/// The decoded textures kept at most this many bytes (RGBA), then the cache starts again. Text redrawn larger takes
+/// 16 to 64 MB an atlas.
+const CACHE_LIMIT: usize = 512 << 20;
 
 struct Cached {
     fingerprint: u64,

@@ -19,7 +19,8 @@
 //! game's own size instead (the reference the GPU path is tested against; `MURAMASA_PLAYER_DUMP` pictures are then
 //! 960 x 544, and with the GPU path they are the size of the buffers).
 //! The game's serif text (descriptions, statistics, dialogue) is redrawn at four times its size with the Mac's Times
-//! New Roman Bold; `MURAMASA_FONT=file.ttf` names another font and `MURAMASA_SHARP_TEXT=0` keeps the game's own.
+//! New Roman Bold, and the brush lettering is enlarged with a sharp outline; `MURAMASA_FONT=file.ttf` names another
+//! font and `MURAMASA_SHARP_TEXT=0` keeps the game's own text.
 //! The CPU renderer always keeps it.
 //! `MURAMASA_PLAYER_SHOT=file.png` writes what the window draws on its surface once it has been open for
 //! `MURAMASA_PLAYER_SHOT_AFTER` seconds (default 60). `MURAMASA_PAD_RECORD=file` writes the keys you press as a

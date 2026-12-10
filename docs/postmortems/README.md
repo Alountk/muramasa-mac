@@ -29,3 +29,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [020 One core for three](020-one-core-for-three.md) | The picture froze during loading because the decompression thread held the only emulated core |
 | [021 Radial blur copies](021-radial-blur-copies.md) | The opening's sword sweeps showed repeated blocks: the blur's copy passes keep their coordinates in register 4 |
 | [022 Soft serif text](022-soft-serif-text.md) | Descriptions and statistics looked blurred: the font's cells are 32 texels, stretched over four times that |
+| [023 Soft brush lettering](023-soft-brush-lettering.md) | Titles and kanji were blurred: pictures made for 960 x 544, now enlarged with a smooth sharp outline |
