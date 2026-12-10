@@ -15,6 +15,7 @@ Branch: one PR per task, stacked to main. Delivery: stacked-to-main, one PR at a
 - T3 (S2, T1): voices that play. ATRAC9 player voices decode their buffers with `crates/atrac9`. Patches carry them through their volume matrices to the master bus. The master bus's PCM reaches the game the way T1 shows. Route: inline. Status: done, branch feat/ngs-voices. Tests: the ten voice tests in `crates/kernel/tests/ngs.rs` (`a_played_voice_is_active_until_it_is_killed` to `an_atrac9_voice_plays_its_stream_after_the_start_skip`, the last against the reference files under `MURAMASA_AT9_DIR`). Seven were RED first; the other two pinned behaviour the null device already had.
 - T4 (S2, T1): the remaining busses the game routes through (reverb, template 1), at least as pass-through. Route: inline. Status: pending.
 - T5 (S1): the game is heard. Check it in the player, and against the reference where a capture of its sound is available. Route: inline. Status: pending.
+- T6 (S1, L13-L15): find what makes the emulator run slower than real time at scene changes (decompression, JIT or I/O), so that the sound is not cut. This is an investigation of its own, after #126. Route: inline. Status: pending.
 
 ## Log
 - L1 2026-12-10 (user): "dale, sigue con el mezclador NGS"
@@ -31,4 +32,5 @@ Branch: one PR per task, stacked to main. Delivery: stacked-to-main, one PR at a
 - L12 2026-12-10 (user): "se ha resuelto, pero cuando cambiamos de un escenario a otro o de vez en cuando hay como alguna caida en el sonido momentanea pero luego vuelve". Next to look at.
 - L13 2026-12-10: dropouts. The device queue ran almost empty (pacing per block), so any emulator stall cut the sound. A queue now starts and restarts only once it holds 100 ms (`LEAD`), and `MURAMASA_PLAYER_STATS` prints the gaps heard. Tests: `a_queue_with_a_lead_starts_playing_once_it_holds_the_lead` and `a_queue_that_runs_dry_counts_the_gap_and_waits_for_its_lead_again` (RED first: they did not compile). Same scripted 75 s session: 0.42 s of gaps without the lead, 0.28 s with it. What remains comes in pieces of about 90 ms at scene changes, where the emulator runs slower than real time for about 200 ms.
 - L14 2026-12-10 (user): "otra vez he cambiado de plano/escenario y se ha escuchado ese corte" (with a build before the lead).
+- L15 2026-12-10 (user): "aaok", to the recommendation to leave the 100 ms lead as it is, merge #126 once CodeRabbit is clean, and open the slowdown at scene changes as a task of its own (T6), rather than raising the lead to about 250 ms.
 
