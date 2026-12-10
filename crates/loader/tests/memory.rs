@@ -408,3 +408,61 @@ fn a_huge_write_counts_as_a_change_of_everything() {
     m.fill(0x8100_0000, 0, 0x40_0000).unwrap();
     assert_eq!(m.take_code_writes(), (vec![], true));
 }
+
+#[test]
+fn a_write_after_a_mark_is_seen_on_its_pages_and_nothing_before_it() {
+    let mut memory = Memory::new();
+    memory.map(0x1000, 0x4000).unwrap();
+    memory.write_u32(0x2000, 1).unwrap();
+    let mark = memory.mark();
+    // Nothing written since: every page of the region reads as unchanged.
+    assert!(!memory.written_since(0x1000, 0x4000, mark));
+    // Each kind of write, on the page it touches only.
+    let writes: [&dyn Fn(&mut Memory); 6] = [
+        &|m| m.write_u8(0x1003, 7).unwrap(),
+        &|m| m.write_u16(0x1ffe, 7).unwrap(),
+        &|m| m.write_u32(0x1ffc, 7).unwrap(),
+        &|m| m.write(0x1fff, &[1, 2]).unwrap(),
+        &|m| m.fill(0x1800, 0, 0x1000).unwrap(),
+        &|m| m.write(0x4fff, &[1]).unwrap(),
+    ];
+    let touched = [
+        vec![0x1000],
+        vec![0x1000],
+        vec![0x1000],
+        vec![0x1000, 0x2000],
+        vec![0x1000, 0x2000],
+        vec![0x4000],
+    ];
+    for (write, pages) in writes.iter().zip(touched) {
+        let mark = memory.mark();
+        write(&mut memory);
+        for page in [0x1000u32, 0x2000, 0x3000, 0x4000] {
+            assert_eq!(
+                memory.written_since(page, 0x1000, mark),
+                pages.contains(&page),
+                "page {page:#x}"
+            );
+        }
+        // A later mark no longer sees it.
+        assert!(!memory.written_since(0x1000, 0x4000, memory.mark()));
+    }
+}
+
+#[test]
+fn a_region_mapped_or_unmapped_after_a_mark_counts_as_written() {
+    let mut memory = Memory::new();
+    memory.map(0x1000, 0x1000).unwrap();
+    let mark = memory.mark();
+    assert!(memory.unmap(0x1000));
+    assert!(memory.written_since(0x1000, 0x1000, mark));
+    let mark = memory.mark();
+    memory.map(0x1000, 0x1000).unwrap();
+    assert!(memory.written_since(0x1000, 0x1000, mark));
+    // The last page of the address space can be asked about.
+    memory.map(0xffff_f000, 0x1000).unwrap();
+    let mark = memory.mark();
+    assert!(!memory.written_since(0xffff_f000, 0x1000, mark));
+    memory.write_u8(0xffff_ffff, 1).unwrap();
+    assert!(memory.written_since(0xffff_ff00, 0x100, mark));
+}

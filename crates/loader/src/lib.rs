@@ -42,6 +42,11 @@ pub struct Memory {
     /// (then every watched page counts as written).
     code_written: Vec<u32>,
     code_flush: bool,
+    /// For each 4 KiB guest page, the value [`Memory::mark`] had when the page was last written or (un)mapped; empty
+    /// until the first region is mapped. A cache of things derived from guest bytes (decoded textures) asks
+    /// [`Memory::written_since`] instead of reading the bytes again.
+    stamps: Vec<u64>,
+    clock: std::cell::Cell<u64>,
 }
 
 impl Default for Memory {
@@ -55,6 +60,8 @@ impl Default for Memory {
             code_pages: Vec::new(),
             code_written: Vec::new(),
             code_flush: false,
+            stamps: Vec::new(),
+            clock: std::cell::Cell::new(1),
         }
     }
 }
@@ -94,9 +101,45 @@ impl Memory {
         )
     }
 
-    /// Notes a write of `len` bytes at `va` that hits a watched page.
+    /// A point in the history of writes: every write made after it is seen by [`Memory::written_since`] with the value
+    /// returned, and none made before it.
+    pub fn mark(&self) -> u64 {
+        let now = self.clock.get() + 1;
+        self.clock.set(now);
+        now
+    }
+
+    /// Whether any byte of the `len` bytes at `va` was written, or mapped or unmapped, after [`Memory::mark`] returned
+    /// `mark`. It looks at whole 4 KiB pages, so a write next to the range on one of its pages counts as well.
+    pub fn written_since(&self, va: u32, len: usize, mark: u64) -> bool {
+        if self.stamps.is_empty() {
+            return false;
+        }
+        let first = (va >> 12) as usize;
+        let last = ((u64::from(va) + len.saturating_sub(1) as u64).min(u64::from(u32::MAX)) >> 12)
+            as usize;
+        self.stamps[first..=last].iter().any(|&stamp| stamp >= mark)
+    }
+
+    /// Stamps the pages of `len` bytes at `va` as written now.
+    #[inline]
+    fn stamp(&mut self, va: u32, len: usize) {
+        if self.stamps.is_empty() {
+            return;
+        }
+        let first = (va >> 12) as usize;
+        let last = ((u64::from(va) + len.saturating_sub(1) as u64).min(u64::from(u32::MAX)) >> 12)
+            as usize;
+        let now = self.clock.get();
+        for stamp in &mut self.stamps[first..=last] {
+            *stamp = now;
+        }
+    }
+
+    /// Notes a write of `len` bytes at `va`: its pages are stamped, and reported when they hold watched code.
     #[inline]
     fn noted(&mut self, va: u32, len: usize) {
+        self.stamp(va, len);
         if self.code_pages.is_empty() {
             return;
         }
@@ -136,6 +179,10 @@ impl Memory {
         // Regions never overlap, and they are kept in address order so an access finds its region by bisection.
         let at = self.regions.partition_point(|r| r.base < base);
         self.code_flush |= !self.code_pages.is_empty();
+        if self.stamps.is_empty() {
+            self.stamps = vec![0; 1 << 20];
+        }
+        self.stamp(base, size as usize);
         self.regions.insert(
             at,
             Region {
@@ -211,7 +258,16 @@ impl Memory {
     /// Removes the region that starts exactly at `base`; false when there is none.
     pub fn unmap(&mut self, base: u32) -> bool {
         let before = self.regions.len();
+        let gone: Vec<(u32, usize)> = self
+            .regions
+            .iter()
+            .filter(|r| r.base == base)
+            .map(|r| (r.base, r.data.len()))
+            .collect();
         self.regions.retain(|r| r.base != base);
+        for (base, len) in gone {
+            self.stamp(base, len);
+        }
         self.code_flush |= !self.code_pages.is_empty();
         self.regions.len() != before
     }
