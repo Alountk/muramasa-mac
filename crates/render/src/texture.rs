@@ -306,19 +306,23 @@ thread_local! {
     static CACHE: std::cell::RefCell<Cache> = std::cell::RefCell::new(Cache::default());
 }
 
-/// A 64-bit hash of `data` (multiply and rotate over eight bytes at a time): fast enough to run on every use of a
-/// texture, and a stale picture needs a collision of it.
+/// A 64-bit hash of `data`: each eight bytes are folded in with a 64 x 64 -> 128-bit multiplication whose halves are
+/// XORed (as wyhash does), so that a change in one word cannot be undone by a change in the next. It is not a
+/// cryptographic hash: the game's own memory is what it is run on.
 fn fingerprint(data: &[u8]) -> u64 {
-    const K: u64 = 0x9e37_79b9_7f4a_7c15;
-    let mut h = data.len() as u64;
+    const K: [u64; 2] = [0xa076_1d64_78bd_642f, 0xe703_7ed1_a0b4_28db];
+    fn fold(a: u64, b: u64) -> u64 {
+        let product = u128::from(a) * u128::from(b);
+        product as u64 ^ (product >> 64) as u64
+    }
+    let mut h = K[0] ^ data.len() as u64;
     let mut chunks = data.chunks_exact(8);
     for c in &mut chunks {
-        h = (h.rotate_left(5) ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(K);
+        h = fold(h ^ u64::from_le_bytes(c.try_into().unwrap()), K[1]);
     }
-    for &b in chunks.remainder() {
-        h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
-    }
-    h
+    let mut tail = [0u8; 8];
+    tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+    fold(h ^ u64::from_le_bytes(tail), K[0])
 }
 
 /// Where the data of the texture lies and how long it is, for the types and formats `decode_uncached` reads.
@@ -535,6 +539,30 @@ mod cache_tests {
         let after = decode(words, &memory).unwrap();
         assert_ne!(after, before);
         assert_eq!(after, decode_uncached(words, &memory).unwrap());
+    }
+
+    #[test]
+    fn two_changes_that_could_cancel_in_a_weak_mixer_are_both_seen() {
+        // 3 x 3 texels of one byte; bytes 7 and 8 set to 0x80 and 0x10 together (the pair that cancelled in the first
+        // hash this cache used), and each of them alone.
+        let words = [
+            0,
+            TYPE_LINEAR << 29 | FORMAT_U8 << 24 | 2 << 12 | 2,
+            0x1000,
+            0,
+        ];
+        let mut memory = Memory::default();
+        memory.map(0x1000, 0x1000).unwrap();
+        memory.write(0x1000, &[0u8; 9]).unwrap();
+        let zeros = decode(words, &memory).unwrap();
+        memory.write(0x1007, &[0x80, 0x10]).unwrap();
+        let both = decode(words, &memory).unwrap();
+        assert_ne!(both, zeros);
+        assert_eq!(both, decode_uncached(words, &memory).unwrap());
+        assert_ne!(
+            fingerprint(&[0, 0, 0, 0, 0, 0, 0, 0x80, 0x10]),
+            fingerprint(&[0; 9])
+        );
     }
 
     #[test]
