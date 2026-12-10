@@ -95,8 +95,8 @@ pub struct Ngs {
 #[derive(Debug, Default)]
 struct Trace {
     lines: Vec<String>,
-    /// Calls traced already, to keep the many repeated ones out: (kind, voice or system, module, value).
-    seen: HashSet<(u32, u32, u32, u32)>,
+    /// Calls traced already, to keep the many repeated ones out: (kind, voice or system, module, values, result).
+    seen: HashSet<(u32, u32, u32, [u32; 2], u32)>,
     /// The parameter words last traced for (voice, module), and the gains last traced for a patch.
     params: HashMap<(u32, u32), Vec<u32>>,
     matrices: HashMap<u32, [u32; 4]>,
@@ -146,6 +146,13 @@ impl Kernel {
 
     fn ngs_release_handle(&mut self, handle: u32) {
         self.ngs.free_slots.push((handle - HANDLES) / HANDLE_STRIDE);
+        // What the trace remembers of the object ends with it: a handle given out again is a new object.
+        if let Some(t) = self.ngs.trace.as_mut() {
+            let t = t.get_mut();
+            t.seen.retain(|key| key.1 != handle);
+            t.params.retain(|key, _| key.0 != handle);
+            t.matrices.remove(&handle);
+        }
     }
 
     /// Takes down a rack: its voices, their parameter buffers and its handle.
@@ -244,11 +251,12 @@ impl Kernel {
         let out = |address: u32| memory.read_u32(address).unwrap_or(0);
         let label = |k: &Kernel, voice: u32| format!("{voice:#x} {}", k.ngs_voice_label(voice));
         // Once per distinct key; `true` the first time.
-        let first = |k: &mut Kernel, key: (u32, u32, u32, u32)| {
-            k.ngs
-                .trace
-                .as_mut()
-                .is_some_and(|t| t.get_mut().seen.insert(key))
+        let first = |k: &mut Kernel, (kind, object, module, values): (u32, u32, u32, [u32; 2])| {
+            k.ngs.trace.as_mut().is_some_and(|t| {
+                t.get_mut()
+                    .seen
+                    .insert((kind, object, module, values, result))
+            })
         };
         let line = match nid {
             SCE_NGS_SYSTEM_INIT => {
@@ -273,7 +281,7 @@ impl Kernel {
                     d[1], d[2], d[3], d[4]
                 ))
             }
-            SCE_NGS_VOICE_LOCK_PARAMS => first(self, (nid, a0, a1, a2))
+            SCE_NGS_VOICE_LOCK_PARAMS => first(self, (nid, a0, a1, [a2, 0]))
                 .then(|| format!("lock {} module {a1} interface {a2:#x}", label(self, a0))),
             SCE_NGS_VOICE_UNLOCK_PARAMS => {
                 let Some(&slot) = self.ngs.params.get(&(a0, a1)) else {
@@ -295,18 +303,18 @@ impl Kernel {
                     hex.join(" ")
                 ))
             }
-            SCE_NGS_VOICE_GET_STATE_DATA => first(self, (nid, a0, a1, a3))
+            SCE_NGS_VOICE_GET_STATE_DATA => first(self, (nid, a0, a1, [a3, 0]))
                 .then(|| format!("state {} module {a1} size {a3:#x}", label(self, a0))),
             SCE_NGS_SYSTEM_UPDATE => {
-                first(self, (nid, a0, 0, 0)).then(|| format!("update {a0:#x}"))
+                first(self, (nid, a0, 0, [0; 2])).then(|| format!("update {a0:#x}"))
             }
-            SCE_NGS_VOICE_SET_MODULE_CALLBACK => first(self, (nid, a0, a1, a2)).then(|| {
+            SCE_NGS_VOICE_SET_MODULE_CALLBACK => first(self, (nid, a0, a1, [a2, a3])).then(|| {
                 format!(
                     "callback {} module {a1} function {a2:#x} data {a3:#x}",
                     label(self, a0)
                 )
             }),
-            SCE_NGS_VOICE_BYPASS_MODULE => first(self, (nid, a0, a1, a2))
+            SCE_NGS_VOICE_BYPASS_MODULE => first(self, (nid, a0, a1, [a2, 0]))
                 .then(|| format!("bypass {} module {a1} flag {a2}", label(self, a0))),
             SCE_NGS_VOICE_PLAY
             | SCE_NGS_VOICE_PAUSE
@@ -333,6 +341,9 @@ impl Kernel {
                     label(self, s[3]),
                     s[4]
                 ))
+            }
+            SCE_NGS_VOICE_PATCH_SET_VOLUMES_MATRIX if result != 0 => {
+                Some(format!("matrix {a0:#x}"))
             }
             SCE_NGS_VOICE_PATCH_SET_VOLUMES_MATRIX => {
                 let m = words(a1, 4);

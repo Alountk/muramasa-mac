@@ -423,3 +423,87 @@ fn a_refused_rack_is_traced_with_its_error() {
         vec![format!("rack for system {system:#x} -> 0x804a0002")]
     );
 }
+
+#[test]
+fn a_failed_call_does_not_hide_the_same_call_succeeding_later() {
+    let mut r = Rig::new();
+    r.kernel.trace_ngs(true);
+    // The handle the first voice will get: system, rack, then its voice.
+    let voice = 0x6010_1080;
+    assert_eq!(
+        r.call(SCE_NGS_VOICE_GET_STATE_DATA, [voice, 1, OUT, 0x20]),
+        ERR_INVALID_HANDLE
+    );
+    let system = r.system();
+    let rack = r.rack(system, 1);
+    assert_eq!(r.voice(rack, 0), voice);
+    r.kernel.take_ngs_trace();
+    assert_eq!(
+        r.call(SCE_NGS_VOICE_GET_STATE_DATA, [voice, 1, OUT, 0x20]),
+        0
+    );
+    assert_eq!(
+        r.kernel.take_ngs_trace(),
+        vec![format!("state {voice:#x} ? module 1 size 0x20")]
+    );
+}
+
+#[test]
+fn a_callback_with_new_data_is_traced_again() {
+    let mut r = Rig::new();
+    r.kernel.trace_ngs(true);
+    let system = r.system();
+    let rack = r.rack(system, 1);
+    let voice = r.voice(rack, 0);
+    r.kernel.take_ngs_trace();
+    for data in [0x10, 0x20] {
+        assert_eq!(
+            r.call(
+                SCE_NGS_VOICE_SET_MODULE_CALLBACK,
+                [voice, 0, 0x8100_0001, data]
+            ),
+            0
+        );
+    }
+    assert_eq!(r.kernel.take_ngs_trace().len(), 2);
+}
+
+#[test]
+fn a_patch_made_again_on_a_recycled_handle_has_its_gains_traced_again() {
+    let mut r = Rig::new();
+    r.kernel.trace_ngs(true);
+    let system = r.system();
+    let rack = r.rack(system, 2);
+    let (a, b) = (r.voice(rack, 0), r.voice(rack, 1));
+    for (i, w) in [a, 0, 0, b, 0].iter().enumerate() {
+        r.memory.write_u32(P + 0x40 + 4 * i as u32, *w).unwrap();
+    }
+    for (i, g) in [1.0f32, 0.0, 0.0, 1.0].iter().enumerate() {
+        r.memory
+            .write_u32(P + 0x80 + 4 * i as u32, g.to_bits())
+            .unwrap();
+    }
+    let mut patches = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(
+            r.call(SCE_NGS_PATCH_CREATE_ROUTING, [P + 0x40, OUT, 0, 0]),
+            0
+        );
+        let patch = r.memory.read_u32(OUT).unwrap();
+        r.kernel.take_ngs_trace();
+        assert_eq!(
+            r.call(
+                SCE_NGS_VOICE_PATCH_SET_VOLUMES_MATRIX,
+                [patch, P + 0x80, 0, 0]
+            ),
+            0
+        );
+        assert_eq!(
+            r.kernel.take_ngs_trace(),
+            vec![format!("matrix {patch:#x}: 1 0 0 1")]
+        );
+        assert_eq!(r.call(SCE_NGS_PATCH_REMOVE_ROUTING, [patch, 0, 0, 0]), 0);
+        patches.push(patch);
+    }
+    assert_eq!(patches[0], patches[1], "the handle is recycled");
+}
