@@ -3,8 +3,9 @@
 //!
 //! The parameter layouts were measured from the game (`docs/ngs.md`). Each buffer is an address, a size in bytes and
 //! a word of two 16-bit halves, the loop count then the next buffer to play (-1 for none); the ATRAC9 player adds a
-//! word of the samples to skip at the start and at the end. After the buffers come the playback frequency (f32);
-//! the ATRAC9 player ends with its configuration word.
+//! word of the samples to skip at the start and at the end. After the buffers come the playback frequency (f32) and
+//! a scale of it (f32: 1.0 for the music, about 0.5 to 0.7 for sound effects, which are pitched this way); the
+//! ATRAC9 player ends with its configuration word.
 use loader::Memory;
 use std::collections::VecDeque;
 
@@ -28,6 +29,7 @@ struct Buffer {
 struct Source {
     buffers: [Buffer; 4],
     frequency: f32,
+    pitch: f32,
     channels: usize,
     config: u32,
 }
@@ -63,6 +65,7 @@ impl Source {
         Some(Source {
             buffers,
             frequency: f32::from_bits(word(after)?),
+            pitch: f32::from_bits(word(after + 1)?),
             channels: usize::from(channels.clamp(1, 2)),
             config,
         })
@@ -122,11 +125,18 @@ impl Player {
             self.out_of_data = true;
             return;
         };
-        let step = if source.frequency.is_finite() && source.frequency > 0.0 && rate > 0 {
+        let positive = |v: f32| v.is_finite() && v > 0.0;
+        let frequency = if positive(source.frequency) && rate > 0 {
             f64::from(source.frequency) / f64::from(rate)
         } else {
             1.0
         };
+        let step = frequency
+            * if positive(source.pitch) {
+                f64::from(source.pitch)
+            } else {
+                1.0
+            };
         for frame in out.iter_mut() {
             let i = self.position.floor() as usize;
             while !self.out_of_data && self.pending.len() < i + 2 {

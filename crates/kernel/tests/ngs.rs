@@ -837,3 +837,45 @@ fn an_atrac9_voice_plays_its_stream_after_the_start_skip() {
     assert_eq!(m.update(), vec![[0, 0]; 256]);
     assert_eq!(m.state(voice), 0);
 }
+
+#[test]
+fn the_word_after_the_frequency_scales_the_playback_rate() {
+    let mut m = Mix::new();
+    let frames: Vec<[i16; 2]> = (0..256).map(|i| [i * 100, 0]).collect();
+    m.samples(DATA, &frames);
+    let voice = m.pcm(&[(DATA, 0x400, -1)], 48000.0);
+    // As the game sets its sound effects: 48000 Hz, scaled by about a half.
+    m.params(voice, 0, &{
+        let mut words = vec![0u32; 21];
+        words[..5].copy_from_slice(&[0x0101_5ce6, 0x54, DATA, 0x400, 0xffff_0000]);
+        words[14] = 48000.0f32.to_bits();
+        words[15] = 0.5f32.to_bits();
+        words[19] = 0x0001_0002;
+        words
+    });
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    let out = m.update();
+    assert_eq!(&out[..5], &[[0, 0], [50, 0], [100, 0], [150, 0], [200, 0]]);
+}
+
+#[test]
+fn a_mono_voice_plays_its_samples_on_both_channels() {
+    let mut m = Mix::new();
+    let samples: Vec<[i16; 2]> = (0..128).map(|i| [2 * i, 2 * i + 1]).collect();
+    m.samples(DATA, &samples);
+    let voice = m.pcm(&[(DATA, 0x200, -1)], 48000.0);
+    m.params(voice, 0, &{
+        let mut words = vec![0u32; 21];
+        words[..5].copy_from_slice(&[0x0101_5ce6, 0x54, DATA, 0x200, 0xffff_0000]);
+        words[14] = 48000.0f32.to_bits();
+        words[15] = 1.0f32.to_bits();
+        words[19] = 0x0100_0001;
+        words
+    });
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    let out = m.update();
+    let want: Vec<[i16; 2]> = (0..256).map(|i| [i, i]).collect();
+    assert_eq!(out, want);
+}

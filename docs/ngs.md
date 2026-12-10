@@ -76,7 +76,7 @@ Since voices report themselves active and play their buffers (2026-12-10), a voi
   - The ATRAC9 player skips the buffer's start skip each time it enters the buffer.
   - It starts each superframe at its boundary.
   - A frame that does not decode ends the voice.
-- **Playback at another rate:** a frequency other than the system's rate is resampled linearly.
+- **Playback at another rate:** the rate is the frequency times the word after it, resampled linearly. The word after it is 1.0 for the music and between about 0.5 and 0.7 for the template 1 sound effects, which are mono (`01000001` in place of `00010002`).
 - **Patches:** each patch adds its source's output, through its `matrix[out][in]` gains, to its destination's input. A patch whose gains were never set carries nothing.
 - **The master bus:** its input, clamped to 16 bits, is its module 1 state data.
 - **The effect busses give nothing yet.**
