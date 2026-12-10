@@ -21,7 +21,7 @@ const MAX_QUEUED: f32 = 0.2;
 
 /// What a queue holds before it starts playing, in seconds: the longest stall it bridges, and how much the sound lags
 /// the picture.
-const LEAD: f32 = 0.1;
+pub const LEAD: f32 = 0.1;
 
 /// Converts the game's blocks to stereo floats at one rate, by linear interpolation. Its position between two input
 /// frames carries over from one block to the next, so consecutive blocks join without a click.
