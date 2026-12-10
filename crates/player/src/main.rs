@@ -801,6 +801,11 @@ fn emulate(
         // Every scene that ended since the last look is prepared here, while the game's memory still holds what the
         // scene drew with, and drawn by the render thread onto its colour buffer's present contents: the game's
         // buffers keep what they hold from one scene to the next.
+        if speaker.as_ref().is_some_and(|s| s.failed()) {
+            // The device stopped (unplugged, or its stream failed): go on without sound, as when it never opened.
+            eprintln!("-- no sound from here on: the audio device stopped");
+            speaker = None;
+        }
         if let Some(speaker) = &mut speaker {
             let blocks = system.kernel.take_audio();
             if !blocks.is_empty() {

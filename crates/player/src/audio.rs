@@ -4,13 +4,17 @@
 //! The emulator runs on the game's virtual clock, held to the wall clock (the player paces it whenever audio is
 //! handed over), so each queue stays short and the ports' queues stay in step: what two ports output at the same
 //! virtual time plays at the same time. When the clock is not held (the game stalls, or runs unpaced), each queue is
-//! held between two bounds: past `MAX_QUEUED` the oldest frames are dropped, and an empty queue plays silence.
+//! held between two bounds: what was queued before a batch is cut to `MAX_QUEUED` (oldest frames first; a single
+//! batch longer than that, a port buffer of up to a second, is kept whole, as the game waits that long for it), and an
+//! empty queue plays silence.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use kernel::AudioBlock;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// The most audio the queue holds before it drops the oldest, in seconds: what the sound may lag the picture.
+/// The most audio kept queued ahead of a new batch, in seconds: what the sound may lag the picture, beyond the
+/// length of the batch itself.
 const MAX_QUEUED: f32 = 0.2;
 
 /// Converts the game's blocks to stereo floats at one rate, by linear interpolation. Its position between two input
@@ -23,6 +27,8 @@ pub struct Converter {
     last: [f32; 2],
     phase: f64,
     started: bool,
+    /// The input rate of the last block: a block at another rate starts the conversion afresh.
+    freq: u32,
 }
 
 impl Converter {
@@ -32,6 +38,7 @@ impl Converter {
             last: [0.0; 2],
             phase: 0.0,
             started: false,
+            freq: 0,
         }
     }
 
@@ -49,6 +56,10 @@ impl Converter {
             .collect();
         if frames.is_empty() {
             return;
+        }
+        if block.freq != self.freq {
+            self.started = false;
+            self.freq = block.freq;
         }
         if !self.started {
             // The first frame is played as it is, not faded in from silence.
@@ -191,6 +202,8 @@ impl Mixer {
 /// The host's output device, playing what [`Speaker::play`] is given.
 pub struct Speaker {
     mixer: Arc<Mutex<Mixer>>,
+    /// Set when the stream reports an error: the device no longer plays what is queued.
+    failed: Arc<AtomicBool>,
     // Kept alive: dropping it stops the sound.
     _stream: cpal::Stream,
 }
@@ -219,6 +232,7 @@ impl Speaker {
             (MAX_QUEUED * rate as f32) as usize * 2,
         )));
         let from = mixer.clone();
+        let failed = Arc::new(AtomicBool::new(false));
         let mut stereo = Vec::new();
         let stream = device
             .build_output_stream::<f32, _, _>(
@@ -242,13 +256,20 @@ impl Speaker {
                         }
                     }
                 },
-                |e| eprintln!("-- audio: {e}"),
+                {
+                    let failed = failed.clone();
+                    move |e| {
+                        eprintln!("-- audio: {e}");
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                },
                 None,
             )
             .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
         Ok(Speaker {
             mixer,
+            failed,
             _stream: stream,
         })
     }
@@ -258,6 +279,11 @@ impl Speaker {
         if let Ok(mut m) = self.mixer.lock() {
             m.push(blocks);
         }
+    }
+
+    /// Whether the stream has reported an error since it opened; the caller then plays nothing more on it.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 
     /// Seconds of audio dropped so far (see [`Mixer::dropped_s`]).
@@ -371,5 +397,17 @@ mod tests {
         let mut out = [0.0; 4];
         m.fill(&mut out);
         assert_eq!(out, [1.0, 1.0, -0.25, -0.25]);
+    }
+
+    #[test]
+    fn a_new_input_rate_starts_the_conversion_afresh() {
+        // A released handle may be opened again at another rate: the new frames play as they are, not from the
+        // half-frame position the old rate left.
+        let mut c = Converter::new(48000);
+        let mut out = Vec::new();
+        c.convert(&block(24000, 1, &[16384, 16384]), &mut out);
+        out.clear();
+        c.convert(&block(48000, 1, &[-16384, 16384]), &mut out);
+        assert_eq!(out, vec![-0.5, -0.5, 0.5, 0.5]);
     }
 }
