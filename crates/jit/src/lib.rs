@@ -257,6 +257,66 @@ extern "C" fn store(
 /// Bit of `words`'s `count_store` argument that makes it a store.
 const STORE_WORDS: u32 = 1 << 8;
 
+/// `registers`' flag for a store; the low 16 bits are the register list.
+const STORE_REGISTERS: u32 = 1 << 16;
+/// What `registers` returns when a load of the pc would leave Thumb state: nothing has been changed, and the
+/// interpreter takes the instruction.
+const NOT_THUMB: u64 = 3 << 32;
+
+/// `ldm`/`stm`/`push`/`pop` as the interpreter does them: the listed core registers in ascending order at ascending
+/// addresses from `address`; a failed load changes no register, stores go in order; core register `base` (16: none)
+/// gets `written_back` once every access was done. A loaded pc is returned in the low 32 bits.
+extern "C" fn registers(
+    mem: *mut Memory,
+    address: u32,
+    regs: *mut u32,
+    list_store: u32,
+    shared: *mut Shared,
+    pc: u32,
+    base: u32,
+    written_back: u32,
+) -> u64 {
+    let (list, store) = (list_store & 0xffff, list_store & STORE_REGISTERS != 0);
+    // SAFETY: as for `store`; `regs` points at the CPU's 16 core registers, which the block owns while it runs.
+    let (mem, shared, regs) = unsafe {
+        (
+            &mut *mem,
+            &mut *shared,
+            std::slice::from_raw_parts_mut(regs, 16),
+        )
+    };
+    let mut loaded = [0u32; 16];
+    let mut at = address;
+    for n in (0..16).filter(|n| list >> n & 1 != 0) {
+        let done = if store {
+            mem.write_u32(at, regs[n])
+        } else {
+            mem.read_u32(at).map(|v| loaded[n] = v)
+        };
+        if done.is_err() {
+            shared.error = Some(cpu::Error::Access { pc, address: at });
+            return 1 << 32;
+        }
+        at = at.wrapping_add(4);
+    }
+    if !store {
+        if list >> 15 & 1 != 0 && loaded[15] & 1 == 0 {
+            return NOT_THUMB;
+        }
+        for n in (0..15).filter(|n| list >> n & 1 != 0) {
+            regs[n] = loaded[n];
+        }
+    }
+    if let Some(slot) = regs.get_mut(base as usize) {
+        *slot = written_back;
+    }
+    if store && mem.code_written() {
+        2 << 32
+    } else {
+        u64::from(loaded[15])
+    }
+}
+
 /// Moves `count` words (the low byte of `count_store`) between memory at `address` and `regs` (VFP registers in the
 /// CPU), loading unless `STORE_WORDS` is set: `vldr`, `vstr`, `vldm`, `vstm`. A load changes no register unless every
 /// word was read; a store writes the words in order and stops at the first that fails. When the instruction completes,
@@ -727,6 +787,34 @@ impl Compiler<'_> {
                 self.leave(target, self.k + 1);
                 Form::Last
             }
+            // push {list, lr?}
+            0b10110 if op >> 9 & 3 == 2 => {
+                let list = op & 0xff | (op >> 8 & 1) << 14;
+                let delta = 4 * list.count_ones();
+                self.registers_op(
+                    true,
+                    list,
+                    Address::OffsetDown(13, delta),
+                    Some((13, delta, false)),
+                )
+            }
+            // pop {list, pc?}
+            0b10111 if op >> 9 & 3 == 2 => {
+                let list = op & 0xff | (op >> 8 & 1) << 15;
+                let delta = 4 * list.count_ones();
+                self.registers_op(false, list, Address::Offset(13, 0), Some((13, delta, true)))
+            }
+            // stmia / ldmia rn!, {list}: a load with the base in its list does not write it back.
+            0b11000 | 0b11001 => {
+                let (rn, list, load) = (op >> 8 & 7, op & 0xff, op >> 11 & 1 != 0);
+                let write_back = !(load && list >> rn & 1 != 0);
+                self.registers_op(
+                    !load,
+                    list,
+                    Address::Offset(rn, 0),
+                    write_back.then_some((rn, 4 * list.count_ones(), true)),
+                )
+            }
             _ => Form::Interpret,
         }
     }
@@ -755,6 +843,76 @@ impl Compiler<'_> {
         self.asm.mov64(X16, store as *const () as usize as u64);
         self.asm.emit(blr(X16));
         self.after_access();
+    }
+
+    /// `ldm`/`stm`/`push`/`pop` through `registers`; `write_back` is the base register, the distance and whether it
+    /// grows. A load of the pc ends the block, at the loaded address when it is a Thumb one; otherwise the block
+    /// leaves before the instruction, which the interpreter then takes.
+    fn registers_op(
+        &mut self,
+        store: bool,
+        list: u32,
+        address: Address,
+        write_back: Option<(u32, u32, bool)>,
+    ) -> Form {
+        match write_back {
+            Some((rn, delta, up)) => {
+                self.load(7, rn);
+                self.asm.emit(if up {
+                    adds_imm_nf(7, 7, delta)
+                } else {
+                    sub_imm(7, 7, delta)
+                });
+                self.asm.mov32(6, rn);
+            }
+            None => self.asm.mov32(6, 16),
+        }
+        self.address(address);
+        self.asm.mov_x_from(0, X20);
+        self.asm.emit(add_x_imm(2, X19, R));
+        self.asm
+            .mov32(3, list | if store { STORE_REGISTERS } else { 0 });
+        self.asm.mov64(4, self.shared as usize as u64);
+        self.asm.mov32(5, self.pc);
+        self.asm.mov64(X16, registers as *const () as usize as u64);
+        self.asm.emit(blr(X16));
+        if store || list >> 15 & 1 == 0 {
+            self.after_access();
+            return Form::Native;
+        }
+        self.asm.emit(lsr_x32(9, 0));
+        self.asm.emit(subs_imm(31, 9, (NOT_THUMB >> 32) as u32));
+        let thumb = self.asm.label();
+        self.asm.branch(Kind::Cond(NE), thumb, 0);
+        self.leave(self.pc, self.k);
+        self.asm.bind(thumb);
+        self.after_access();
+        self.asm.mov32(9, !1);
+        self.asm.emit(and_reg(8, 0, 9));
+        self.asm.emit(str(8, X19, PC));
+        self.asm.mov32(0, self.k + 1);
+        self.asm.branch(Kind::B, self.exit, 0);
+        Form::Last
+    }
+
+    /// `ldm`/`stm` (increment after, decrement before; `push.w`/`pop.w`), with the interpreter's limits.
+    fn multiple32(&mut self, h: u32, l: u32) -> Form {
+        let (rn, load, wback) = (h & 0xf, h >> 4 & 1 != 0, h >> 5 & 1 != 0);
+        let (p, u) = (h >> 8 & 1 != 0, h >> 7 & 1 != 0);
+        let count = l.count_ones();
+        let bad_list = count < 2
+            || l >> 13 & 1 != 0
+            || (l >> 15 & 1 != 0 && (!load || l >> 14 & 1 != 0))
+            || (wback && l >> rn & 1 != 0);
+        if p == u || rn == 15 || bad_list {
+            return Form::Interpret;
+        }
+        let address = if u {
+            Address::Offset(rn, 0)
+        } else {
+            Address::OffsetDown(rn, 4 * count)
+        };
+        self.registers_op(!load, l, address, wback.then_some((rn, 4 * count, u)))
     }
 
     /// Moves `count` words between `address` and the VFP registers from word `first` of `Cpu::s` on; with
@@ -1142,6 +1300,10 @@ impl Compiler<'_> {
                 self.store_op(kind, rt, address);
             }
             return Form::Native;
+        }
+        // ldm / stm (the 0xe8xx/0xe9xx forms with bit 6 clear; srs and rfe are refused there as p == u)
+        if h & 0xfe40 == 0xe800 {
+            return self.multiple32(h32, l32);
         }
         // VFP data processing, and the transfers between core and VFP registers or FPSCR.
         if h & 0xff00 == 0xee00 && l & 0x0e10 == 0x0a00 {
@@ -1589,7 +1751,31 @@ mod tests {
                 (rng.below(8) as u16) << 12,
             );
             let (imm8, rd) = ((r & 0xff) as u16, (rng.below(16) as u16) << 8);
-            return match rng.below(14) {
+            return match rng.below(17) {
+                14 => {
+                    // push / pop, sometimes with lr / pc
+                    let list = rng.below(512) as u16;
+                    vec![if rng.below(2) == 0 { 0xb400 } else { 0xbc00 } | list]
+                }
+                15 => {
+                    // stmia / ldmia rn!, {list}, the base sometimes in the list
+                    let list = rng.below(256) as u16;
+                    vec![0xc000 | (rng.below(2) as u16) << 11 | (rng.below(4) as u16) << 8 | list]
+                }
+                16 => {
+                    // ldm / stm: every P/U/W, a base that points at data (or not), lists with pc, lr, sp
+                    let rn = [0u16, 1, 2, 3, 13, 14, 15, 5][rng.below(8) as usize];
+                    let list = rng.next() as u16 & if rng.below(2) == 0 { 0x40ff } else { 0xffff };
+                    vec![
+                        0xe800
+                            | (rng.below(2) as u16) << 8
+                            | (rng.below(2) as u16) << 7
+                            | (rng.below(2) as u16) << 5
+                            | (rng.below(2) as u16) << 4
+                            | rn,
+                        list,
+                    ]
+                }
                 10..=12 => {
                     // VFP data processing: every opc1, and opc2 for the "other" group
                     let (p, q, r) = (
