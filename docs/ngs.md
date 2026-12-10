@@ -60,9 +60,27 @@ These are four groups of four words: `0, 24.0, 1.0, 1.5` at rest. Values of 2350
 
 This module is bypassed (flag 2) and later unbypassed (flag 0). Its block is mostly 0 and 1.0 values, then `4 3 3` in its last three words. Its meaning is unknown.
 
-## What the null device makes the game do
+## What the null device made the game do
 
-Each of the 11 `sceNgsVoicePlay` calls on an ATRAC9 voice is followed at once by `sceNgsVoiceKill`, twice. Its buffers are then cleared and set again, and it is played again. The voice that answers as idle is the likely cause: the engine sees it end and starts over. A device whose played voices report themselves active until their buffers run out should break that loop.
+Under the null device, each of the 11 `sceNgsVoicePlay` calls on an ATRAC9 voice was followed at once by `sceNgsVoiceKill`, twice. The voice's buffers were then cleared and set again, and it was played again. The device reported every voice as idle in `sceNgsVoiceGetInfo`.
+
+Since voices report themselves active and play their buffers (2026-12-10), a voice stays playing until the engine stops it. In a 70-second session, four ATRAC9 voices played at once by the title, each with the module 0 callback set. The engine stops and replays them later, and clears the callback first. The device still never calls the callback, so a stream's two buffers are never refilled and play round and round.
+
+## How the device mixes (2026-12-10)
+
+- **Each `sceNgsSystemUpdate` mixes one grain:** the system's grain (third word of `SceNgsSystemInitParams`) at its rate (fourth word).
+- **The players read their buffers:**
+  - A played ATRAC9 or template 1 voice reads the buffers that its module 0 block lists, in the layouts above, from buffer 0.
+  - A buffer's last word half names the next buffer; a negative or out-of-range index, or a buffer with no address or size, ends the voice.
+  - Its loop count replays the buffer that many times.
+  - The ATRAC9 player skips the buffer's start skip each time it enters the buffer.
+  - It starts each superframe at its boundary.
+  - A frame that does not decode ends the voice.
+- **Playback at another rate:** a frequency other than the system's rate is resampled linearly.
+- **Patches:** each patch adds its source's output, through its `matrix[out][in]` gains, to its destination's input. A patch whose gains were never set carries nothing.
+- **The master bus:** its input, clamped to 16 bits, is its module 1 state data.
+- **The effect busses give nothing yet.**
+- **`sceNgsVoiceGetInfo`:** a played voice is `ACTIVE`, with `PAUSED` added while paused. Kill and key-off end it at once, since there is no envelope.
 
 ## Sources
 

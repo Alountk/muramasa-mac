@@ -25,7 +25,8 @@
 //! its updates) repeat and inspect a session. `MURAMASA_PLAYER_EVERY=N` (default 1) prepares every Nth presented
 //! frame. The game's clock is held to the wall clock; `MURAMASA_PLAYER_UNPACED=1` lets it run free and
 //! `MURAMASA_TRACE_NGS=1` prints what the game asks of the audio device (`sceNgs`), one line per new thing.
-//! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds. The game's sound plays on the
+//! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds, and the loudest sample the game
+//! output in them. The game's sound plays on the
 //! default output device; `MURAMASA_PLAYER_MUTE=1` turns it off.
 //!
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
@@ -707,6 +708,8 @@ fn emulate(
         .kernel
         .trace_ngs(std::env::var_os("MURAMASA_TRACE_NGS").is_some());
     // The game's sound on the default output device, unless `MURAMASA_PLAYER_MUTE` is set or there is none.
+    // The loudest sample handed to the speaker since the last stats line.
+    let mut loudest: u16 = 0;
     let mut speaker = if std::env::var_os("MURAMASA_PLAYER_MUTE").is_some() {
         None
     } else {
@@ -789,7 +792,11 @@ fn emulate(
                     eprintln!("-- {jit}");
                 }
                 if let Some(speaker) = &speaker {
-                    eprintln!("-- audio: {:.2} s dropped", speaker.dropped_s());
+                    eprintln!(
+                        "-- audio: {:.2} s dropped, loudest sample {loudest}",
+                        speaker.dropped_s()
+                    );
+                    loudest = 0;
                 }
             }
             if paced {
@@ -818,6 +825,12 @@ fn emulate(
         if let Some(speaker) = &mut speaker {
             let blocks = system.kernel.take_audio();
             if !blocks.is_empty() {
+                let peak = blocks
+                    .iter()
+                    .flat_map(|b| &b.samples)
+                    .map(|s| s.unsigned_abs())
+                    .max();
+                loudest = loudest.max(peak.unwrap_or(0));
                 speaker.play(&blocks);
                 // The audio thread's waits may run the virtual clock ahead between two periodic paces, and the
                 // device plays in wall time: line the two up as each block is handed over, so blocks reach the

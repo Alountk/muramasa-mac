@@ -507,3 +507,333 @@ fn a_patch_made_again_on_a_recycled_handle_has_its_gains_traced_again() {
     }
     assert_eq!(patches[0], patches[1], "the handle is recycled");
 }
+
+// ---- Voices that play: the parameter layouts are those measured in docs/ngs.md. ----
+
+/// Guest memory for sample data.
+const DATA: u32 = 0x7100_0000;
+const STATE_ACTIVE: u32 = 1;
+const STATE_PAUSED: u32 = 0x20;
+
+struct Mix {
+    r: Rig,
+    system: u32,
+    master: u32,
+}
+
+impl Mix {
+    /// A system with a master bus.
+    fn new() -> Mix {
+        let mut r = Rig::new();
+        r.memory.map(DATA, 0x2_0000).unwrap();
+        let system = r.system();
+        let master = Mix::first_voice(&mut r, system, SCE_NGS_VOICE_DEF_GET_MASTER_BUSS);
+        Mix { r, system, master }
+    }
+
+    fn first_voice(r: &mut Rig, system: u32, definition: u32) -> u32 {
+        let definition = r.call(definition, [0; 4]);
+        r.memory.write_u32(P, definition).unwrap();
+        let rack = r.rack(system, 1);
+        r.voice(rack, 0)
+    }
+
+    fn voice(&mut self, definition: u32) -> u32 {
+        Mix::first_voice(&mut self.r, self.system, definition)
+    }
+
+    /// Writes a voice module's parameter words, the way the game does: lock, write, unlock.
+    fn params(&mut self, voice: u32, module: u32, words: &[u32]) {
+        assert_eq!(
+            self.r
+                .call(SCE_NGS_VOICE_LOCK_PARAMS, [voice, module, words[0], OUT]),
+            0
+        );
+        let at = self.r.memory.read_u32(OUT).unwrap();
+        for (i, w) in words.iter().enumerate() {
+            self.r.memory.write_u32(at + 4 * i as u32, *w).unwrap();
+        }
+        assert_eq!(
+            self.r.call(SCE_NGS_VOICE_UNLOCK_PARAMS, [voice, 0, 0, 0]),
+            0
+        );
+    }
+
+    /// A PCM voice (template 1) playing stereo 16-bit `buffers` of (address, bytes, next buffer) at `frequency`.
+    fn pcm(&mut self, buffers: &[(u32, u32, i16)], frequency: f32) -> u32 {
+        let voice = self.voice(SCE_NGS_VOICE_DEF_GET_TEMPLATE1);
+        let mut words = vec![0u32; 21];
+        words[0] = 0x0101_5ce6;
+        words[1] = 0x54;
+        for (i, &(address, size, next)) in buffers.iter().enumerate() {
+            words[2 + 3 * i] = address;
+            words[3 + 3 * i] = size;
+            words[4 + 3 * i] = (next as u16 as u32) << 16;
+        }
+        words[14] = frequency.to_bits();
+        words[15] = 1.0f32.to_bits();
+        words[19] = 0x0001_0002;
+        self.params(voice, 0, &words);
+        voice
+    }
+
+    /// A patch from `voice` to the master bus with `gains` (`matrix[out][in]`, row by row).
+    fn patch(&mut self, voice: u32, gains: Option<[f32; 4]>) -> u32 {
+        for (i, w) in [voice, 0, 0, self.master, 0].iter().enumerate() {
+            self.r
+                .memory
+                .write_u32(P + 0x40 + 4 * i as u32, *w)
+                .unwrap();
+        }
+        assert_eq!(
+            self.r
+                .call(SCE_NGS_PATCH_CREATE_ROUTING, [P + 0x40, OUT, 0, 0]),
+            0
+        );
+        let patch = self.r.memory.read_u32(OUT).unwrap();
+        if let Some(gains) = gains {
+            for (i, g) in gains.iter().enumerate() {
+                self.r
+                    .memory
+                    .write_u32(P + 0x80 + 4 * i as u32, g.to_bits())
+                    .unwrap();
+            }
+            assert_eq!(
+                self.r.call(
+                    SCE_NGS_VOICE_PATCH_SET_VOLUMES_MATRIX,
+                    [patch, P + 0x80, 0, 0]
+                ),
+                0
+            );
+        }
+        patch
+    }
+
+    fn play(&mut self, voice: u32) {
+        assert_eq!(self.r.call(SCE_NGS_VOICE_PLAY, [voice, 0, 0, 0]), 0);
+    }
+
+    /// One grain, and the master bus's output for it: 256 stereo frames.
+    fn update(&mut self) -> Vec<[i16; 2]> {
+        assert_eq!(
+            self.r.call(SCE_NGS_SYSTEM_UPDATE, [self.system, 0, 0, 0]),
+            0
+        );
+        assert_eq!(
+            self.r.call(
+                SCE_NGS_VOICE_GET_STATE_DATA,
+                [self.master, 1, DATA + 0x1_f000, 0x400]
+            ),
+            0
+        );
+        let bytes = self.r.memory.read(DATA + 0x1_f000, 0x400).unwrap();
+        bytes
+            .chunks(4)
+            .map(|f| {
+                [
+                    i16::from_le_bytes([f[0], f[1]]),
+                    i16::from_le_bytes([f[2], f[3]]),
+                ]
+            })
+            .collect()
+    }
+
+    fn state(&mut self, voice: u32) -> u32 {
+        assert_eq!(self.r.call(SCE_NGS_VOICE_GET_INFO, [voice, OUT, 0, 0]), 0);
+        self.r.memory.read_u32(OUT).unwrap()
+    }
+
+    /// Stereo 16-bit frames at `address`.
+    fn samples(&mut self, address: u32, frames: &[[i16; 2]]) {
+        for (i, f) in frames.iter().enumerate() {
+            let at = address + 4 * i as u32;
+            self.r.memory.write_u16(at, f[0] as u16).unwrap();
+            self.r.memory.write_u16(at + 2, f[1] as u16).unwrap();
+        }
+    }
+}
+
+/// 256 frames whose left channel counts up from `from` and whose right channel is the negative.
+fn ramp(from: i16) -> Vec<[i16; 2]> {
+    (0..256).map(|i| [from + i, -(from + i)]).collect()
+}
+
+#[test]
+fn a_played_voice_is_active_until_it_is_killed() {
+    let mut m = Mix::new();
+    let voice = m.pcm(&[], 48000.0);
+    assert_eq!(m.state(voice), 0);
+    m.play(voice);
+    assert_eq!(m.state(voice), STATE_ACTIVE);
+    assert_eq!(m.r.call(SCE_NGS_VOICE_PAUSE, [voice, 0, 0, 0]), 0);
+    assert_eq!(m.state(voice), STATE_ACTIVE | STATE_PAUSED);
+    assert_eq!(m.r.call(SCE_NGS_VOICE_RESUME, [voice, 0, 0, 0]), 0);
+    assert_eq!(m.state(voice), STATE_ACTIVE);
+    assert_eq!(m.r.call(SCE_NGS_VOICE_KILL, [voice, 0, 0, 0]), 0);
+    assert_eq!(m.state(voice), 0);
+}
+
+#[test]
+fn a_pcm_voice_reaches_the_master_bus_through_its_patch_gains() {
+    let mut m = Mix::new();
+    m.samples(DATA, &ramp(100));
+    let voice = m.pcm(&[(DATA, 0x400, -1)], 48000.0);
+    m.patch(voice, Some([0.5, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    let out = m.update();
+    let want: Vec<[i16; 2]> = ramp(100).iter().map(|f| [f[0] / 2, f[1]]).collect();
+    assert_eq!(out, want);
+}
+
+#[test]
+fn a_patch_whose_gains_were_never_set_carries_nothing() {
+    let mut m = Mix::new();
+    m.samples(DATA, &ramp(100));
+    let voice = m.pcm(&[(DATA, 0x400, -1)], 48000.0);
+    m.patch(voice, None);
+    m.play(voice);
+    assert_eq!(m.update(), vec![[0, 0]; 256]);
+}
+
+#[test]
+fn a_voice_plays_its_buffers_in_turn_and_ends_after_the_last() {
+    let mut m = Mix::new();
+    m.samples(DATA, &ramp(1));
+    m.samples(DATA + 0x400, &ramp(1000));
+    let voice = m.pcm(&[(DATA, 0x400, 1), (DATA + 0x400, 0x400, -1)], 48000.0);
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    assert_eq!(m.update(), ramp(1));
+    assert_eq!(m.state(voice), STATE_ACTIVE);
+    assert_eq!(m.update(), ramp(1000));
+    assert_eq!(m.update(), vec![[0, 0]; 256]);
+    assert_eq!(
+        m.state(voice),
+        0,
+        "a voice that ran out of buffers is available again"
+    );
+}
+
+#[test]
+fn a_buffer_whose_next_is_an_earlier_one_plays_round_again() {
+    let mut m = Mix::new();
+    m.samples(DATA, &ramp(1));
+    m.samples(DATA + 0x400, &ramp(1000));
+    let voice = m.pcm(&[(DATA, 0x400, 1), (DATA + 0x400, 0x400, 0)], 48000.0);
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    for want in [ramp(1), ramp(1000), ramp(1)] {
+        assert_eq!(m.update(), want);
+    }
+}
+
+#[test]
+fn a_paused_voice_holds_its_place() {
+    let mut m = Mix::new();
+    m.samples(DATA, &ramp(1));
+    m.samples(DATA + 0x400, &ramp(1000));
+    let voice = m.pcm(&[(DATA, 0x400, 1), (DATA + 0x400, 0x400, -1)], 48000.0);
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    assert_eq!(m.update(), ramp(1));
+    assert_eq!(m.r.call(SCE_NGS_VOICE_PAUSE, [voice, 0, 0, 0]), 0);
+    assert_eq!(m.update(), vec![[0, 0]; 256]);
+    assert_eq!(m.r.call(SCE_NGS_VOICE_RESUME, [voice, 0, 0, 0]), 0);
+    assert_eq!(m.update(), ramp(1000));
+}
+
+#[test]
+fn a_voice_at_half_the_systems_rate_plays_at_half_speed() {
+    let mut m = Mix::new();
+    let frames: Vec<[i16; 2]> = (0..256).map(|i| [i * 100, 0]).collect();
+    m.samples(DATA, &frames);
+    let voice = m.pcm(&[(DATA, 0x400, -1)], 24000.0);
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    let out = m.update();
+    assert_eq!(&out[..5], &[[0, 0], [50, 0], [100, 0], [150, 0], [200, 0]]);
+}
+
+#[test]
+fn voices_patched_to_the_master_bus_are_summed() {
+    let mut m = Mix::new();
+    m.samples(DATA, &ramp(100));
+    m.samples(DATA + 0x400, &ramp(1000));
+    for at in [DATA, DATA + 0x400] {
+        let voice = m.pcm(&[(at, 0x400, -1)], 48000.0);
+        m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+        m.play(voice);
+    }
+    let want: Vec<[i16; 2]> = (0..256).map(|i| [1100 + 2 * i, -(1100 + 2 * i)]).collect();
+    assert_eq!(m.update(), want);
+}
+
+#[test]
+fn an_atrac9_voice_whose_data_does_not_decode_ends() {
+    let mut m = Mix::new();
+    let voice = m.voice(SCE_NGS_VOICE_DEF_GET_ATRAC9_VOICE);
+    m.r.memory.fill(DATA, 0, 0x600).unwrap();
+    let mut words = vec![0u32; 24];
+    words[0] = 0x0101_5caa;
+    words[1] = 0x60;
+    words[2] = DATA;
+    words[3] = 0x600;
+    words[4] = 0xffff_0000;
+    words[18] = 48000.0f32.to_bits();
+    words[19] = 1.0f32.to_bits();
+    words[22] = 0x0001_0002;
+    words[23] = 0xf00f_74fe;
+    m.params(voice, 0, &words);
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    assert_eq!(m.update(), vec![[0, 0]; 256]);
+    assert_eq!(m.state(voice), 0);
+}
+
+/// With `MURAMASA_AT9_DIR` naming the ATRAC9 reference files (see `crates/atrac9/tools/README.md`), an ATRAC9 voice
+/// plays a real stream: what the master bus gives is the decoder's output after the buffer's start skip.
+#[test]
+fn an_atrac9_voice_plays_its_stream_after_the_start_skip() {
+    let Ok(dir) = std::env::var("MURAMASA_AT9_DIR") else {
+        eprintln!("skipped: MURAMASA_AT9_DIR is not set");
+        return;
+    };
+    let bytes = std::fs::read(std::path::Path::new(&dir).join("0000.at9")).unwrap();
+    let data_at = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+    let fmt_at = bytes.windows(4).position(|w| w == b"fmt ").unwrap() + 8;
+    let config: [u8; 4] = bytes[fmt_at + 44..fmt_at + 48].try_into().unwrap();
+    let stream = &bytes[data_at..data_at + 0xc00];
+    let mut decoder = atrac9::Decoder::new(config).unwrap();
+    let mut want = Vec::new();
+    let mut at = 0;
+    let mut out = vec![0i16; 512];
+    while at < stream.len() {
+        at += decoder.decode_frame(&stream[at..], &mut out).unwrap();
+        want.extend(out.chunks(2).map(|f| [f[0], f[1]]));
+    }
+    let want = &want[256..];
+
+    let mut m = Mix::new();
+    let voice = m.voice(SCE_NGS_VOICE_DEF_GET_ATRAC9_VOICE);
+    m.r.memory.write(DATA, stream).unwrap();
+    let mut words = vec![0u32; 24];
+    words[0] = 0x0101_5caa;
+    words[1] = 0x60;
+    // Two buffers of three superframes each, as the game streams; the first skips the encoder's delay.
+    words[2..6].copy_from_slice(&[DATA, 0x600, 0x0001_0000, 0x0000_0100]);
+    words[6..10].copy_from_slice(&[DATA + 0x600, 0x600, 0xffff_0000, 0]);
+    words[18] = 48000.0f32.to_bits();
+    words[19] = 1.0f32.to_bits();
+    words[22] = 0x0001_0002;
+    words[23] = u32::from_le_bytes(config);
+    m.params(voice, 0, &words);
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    let mut got = Vec::new();
+    while got.len() < want.len() {
+        got.extend(m.update());
+    }
+    assert_eq!(&got[..want.len()], want);
+    assert_eq!(m.update(), vec![[0, 0]; 256]);
+    assert_eq!(m.state(voice), 0);
+}
