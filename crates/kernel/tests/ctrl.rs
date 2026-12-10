@@ -7,7 +7,11 @@ const DATA: u32 = 0x8100_2000;
 const STACK: u32 = 0x7000_0000;
 const RET: u32 = CODE + 0x700;
 const STUBS: u32 = 0x8200_0000;
-const NIDS: &[u32] = &[SCE_CTRL_PEEK_BUFFER_POSITIVE, SCE_CTRL_READ_BUFFER_POSITIVE];
+const NIDS: &[u32] = &[
+    SCE_CTRL_PEEK_BUFFER_POSITIVE,
+    SCE_CTRL_READ_BUFFER_POSITIVE,
+    SCE_DISPLAY_WAIT_VBLANK_START,
+];
 
 fn stub(nid: u32) -> u32 {
     STUBS + 16 * NIDS.iter().position(|&n| n == nid).unwrap() as u32
@@ -67,19 +71,39 @@ fn a_peek_reports_a_controller_with_nothing_pressed() {
 }
 
 #[test]
-fn a_read_waits_for_the_next_vertical_blank_and_stamps_the_time() {
+fn a_read_takes_the_new_sample_at_once_and_waits_for_the_next_blank_once_it_was_taken() {
     let mut r = Rig::new();
+    // The sample of the blank at time 0 has not been read: the first read answers at once.
     assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 4]), 1);
-    let now = r.system.kernel.now_us();
-    assert!(
-        (VBLANK_US..VBLANK_US + 1000).contains(&now),
-        "waited {now} us"
-    );
+    let first = r.system.kernel.now_us();
+    assert!(first < 1000, "answered at {first} us");
     let stamp = u64::from_le_bytes(r.system.memory.read(DATA, 8).unwrap().try_into().unwrap());
-    assert_eq!(stamp, now, "the time stamp is the time of the answer");
-    // The next read waits for the following blank, not another whole frame from now.
+    assert_eq!(stamp, first, "the time stamp is the time of the answer");
+    // That sample is taken: the next read waits for the following blank, not another whole frame from now.
     assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
-    assert!(r.system.kernel.now_us() < 2 * VBLANK_US + 1000);
+    let second = r.system.kernel.now_us();
+    assert!(
+        (VBLANK_US..VBLANK_US + 1000).contains(&second),
+        "waited until {second} us"
+    );
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert!((2 * VBLANK_US..2 * VBLANK_US + 1000).contains(&r.system.kernel.now_us()));
+}
+
+#[test]
+fn a_game_that_waits_for_a_blank_and_then_reads_the_pad_steps_once_per_blank() {
+    // The game's main loop: wait for the vertical blank, read the pad, work. Each step takes one blank, not two:
+    // a read that waited again for the next blank made the game run at half speed (postmortem 018).
+    let mut r = Rig::new();
+    for step in 1..=10u64 {
+        assert_eq!(r.invoke(SCE_DISPLAY_WAIT_VBLANK_START, [0, 0, 0]), 0);
+        assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+        let now = r.system.kernel.now_us();
+        assert!(
+            (step * VBLANK_US..step * VBLANK_US + 1000).contains(&now),
+            "step {step} ended at {now} us"
+        );
+    }
 }
 
 #[test]
@@ -128,7 +152,10 @@ fn scripted_buttons_are_held_only_inside_their_window() {
             buttons: button::START | button::UP,
         },
     ];
-    // The first read answers at the first blank, after the first window ended and inside the second.
+    // The first read answers at once, inside the first window; the next one at the first blank, after the first
+    // window ended and inside the second.
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(buttons(&r), button::CROSS);
     assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
     assert_eq!(buttons(&r), button::START | button::UP);
     // A peek answers at once, at the same time.

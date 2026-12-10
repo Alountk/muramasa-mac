@@ -3,7 +3,7 @@
 //!
 //! The structure layout and error codes come from the public vita-headers (`ctrl.h`); the choices the headers do
 //! not state are listed in docs/SOURCES.md.
-use crate::{Error, Kernel, Res};
+use crate::{Error, Kernel, Res, VBLANK_US};
 use loader::Memory;
 
 pub const SCE_CTRL_PEEK_BUFFER_POSITIVE: u32 = 0xa9c3_ced6;
@@ -272,11 +272,18 @@ impl Kernel {
             .read(data, DATA_SIZE as usize)
             .map_err(Error::Memory)?;
         if nid == SCE_CTRL_READ_BUFFER_POSITIVE {
-            // Until the next vertical blank; when the wait is over the call goes on to answer.
-            let waiting = self.wait_vblank();
-            if !matches!(waiting, Res::Ret(_)) {
-                return Ok(Some(waiting));
+            // The controller is sampled at every vertical blank and a read takes the samples it has not taken yet:
+            // it answers at once when the latest blank's sample is new, and waits for the next blank only when it
+            // was read already. (Waiting at every read made a game that waits for a blank and then reads the pad
+            // spend two blanks on each step: half speed.)
+            let blank = self.now_us() / VBLANK_US;
+            if self.ctrl_read_blank == Some(blank) {
+                let waiting = self.wait_vblank();
+                if !matches!(waiting, Res::Ret(_)) {
+                    return Ok(Some(waiting));
+                }
             }
+            self.ctrl_read_blank = Some(self.now_us() / VBLANK_US);
         }
         let mut buffer = [0u8; DATA_SIZE as usize];
         let now = self.now_us();

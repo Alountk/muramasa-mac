@@ -24,3 +24,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [015 Virtual clock too slow](015-virtual-clock-too-slow.md) | Loading hitched because the virtual clock ran the game at 44 % of the console's speed |
 | [016 Loading too long in game time](016-clock-faster.md) | Loading and heavy frames stayed over 50 ms at a clock of 450; 700 gives most of the gain |
 | [017 Saving closed the game](017-save-game-closed-the-game.md) | An unimplemented save import stopped the program when the game saved |
+| [018 Half speed](018-half-speed-pad-read.md) | Every pad read waited for another vertical blank, so each step of the game took two |
