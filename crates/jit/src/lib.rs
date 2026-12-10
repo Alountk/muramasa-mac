@@ -787,6 +787,15 @@ impl Compiler<'_> {
                 self.leave(target, self.k + 1);
                 Form::Last
             }
+            // sxth, sxtb, uxth, uxtb rd, rm
+            0b10110 if op >> 8 & 0xf == 2 => {
+                let extend =
+                    [0x1300_3c00, 0x1300_1c00, 0x5300_3c00, 0x5300_1c00][(op >> 6 & 3) as usize];
+                self.load(8, rm3);
+                self.asm.emit(extend | 8 << 5 | 8);
+                self.store(8, rd);
+                Form::Native
+            }
             // push {list, lr?}
             0b10110 if op >> 9 & 3 == 2 => {
                 let list = op & 0xff | (op >> 8 & 1) << 14;
@@ -822,6 +831,18 @@ impl Compiler<'_> {
     /// A load of `kind` from `[base register + offset]` into `rt` (`base` is a guest register, or `None` for the
     /// constant address `constant`).
     fn load_op(&mut self, kind: u32, rt: u32, address: Address) {
+        self.load_op_back(kind, rt, address, None);
+    }
+
+    /// A load, and when `write_back` is given its base register `rn` moved by `delta` (up or down) once the load
+    /// succeeded; the loaded register is written last, so it wins when it is the base as well.
+    fn load_op_back(
+        &mut self,
+        kind: u32,
+        rt: u32,
+        address: Address,
+        write_back: Option<(u32, u32, bool)>,
+    ) {
         self.address(address);
         self.asm.mov_x_from(0, X20);
         self.asm.mov32(2, kind);
@@ -830,10 +851,25 @@ impl Compiler<'_> {
         self.asm.mov64(X16, load as *const () as usize as u64);
         self.asm.emit(blr(X16));
         self.after_access();
+        if let Some((rn, delta, up)) = write_back {
+            self.move_base(rn, delta, up);
+        }
         self.store(0, rt);
     }
 
     fn store_op(&mut self, kind: u32, rt: u32, address: Address) {
+        self.store_op_back(kind, rt, address, None);
+    }
+
+    /// A store, and when `write_back` is given its base moved once the store succeeded: before a store into the
+    /// block's own code ends the block, so that exit sees it too.
+    fn store_op_back(
+        &mut self,
+        kind: u32,
+        rt: u32,
+        address: Address,
+        write_back: Option<(u32, u32, bool)>,
+    ) {
         self.address(address);
         self.load(2, rt);
         self.asm.mov_x_from(0, X20);
@@ -842,7 +878,26 @@ impl Compiler<'_> {
         self.asm.mov32(5, self.pc);
         self.asm.mov64(X16, store as *const () as usize as u64);
         self.asm.emit(blr(X16));
+        if let Some((rn, delta, up)) = write_back {
+            let failed = self.asm.label();
+            self.asm.emit(lsr_x32(9, 0));
+            self.asm.emit(subs_imm(31, 9, 1));
+            self.asm.branch(Kind::Cond(EQ), failed, 0);
+            self.move_base(rn, delta, up);
+            self.asm.bind(failed);
+        }
         self.after_access();
+    }
+
+    /// Guest register `rn` plus or minus `delta`; uses `w8`.
+    fn move_base(&mut self, rn: u32, delta: u32, up: bool) {
+        self.load(8, rn);
+        self.asm.emit(if up {
+            adds_imm_nf(8, 8, delta)
+        } else {
+            sub_imm(8, 8, delta)
+        });
+        self.store(8, rn);
     }
 
     /// `ldm`/`stm`/`push`/`pop` through `registers`; `write_back` is the base register, the distance and whether it
@@ -1391,6 +1446,7 @@ impl Compiler<'_> {
             if size == 3 || (signed && (!load || size == 2)) || rt == 15 {
                 return Form::Interpret;
             }
+            let mut write_back = None;
             let address = if rn == 15 {
                 // Only the literal loads; the interpreter refuses a store relative to the pc.
                 if !load {
@@ -1407,6 +1463,21 @@ impl Compiler<'_> {
                 Address::Offset(rn, l32 & 0xfff)
             } else if l >> 6 & 0x3f == 0 && !matches!(l & 0xf, 13 | 15) {
                 Address::Register(rn, l32 & 0xf, l32 >> 4 & 3)
+            } else if l >> 11 & 1 != 0 {
+                // An 8-bit offset, before (P) or after the access, added (U) or taken away, written back (W).
+                let (p, u, w) = (l >> 10 & 1 != 0, l >> 9 & 1 != 0, l >> 8 & 1 != 0);
+                if !w && (u || !p) {
+                    return Form::Interpret; // unprivileged form, or another instruction
+                }
+                let imm8 = l32 & 0xff;
+                if w {
+                    write_back = Some((rn, imm8, u));
+                }
+                match (p, u) {
+                    (false, _) => Address::Offset(rn, 0),
+                    (true, true) => Address::Offset(rn, imm8),
+                    (true, false) => Address::OffsetDown(rn, imm8),
+                }
             } else {
                 return Form::Interpret;
             };
@@ -1418,9 +1489,9 @@ impl Compiler<'_> {
                 _ => WORD,
             };
             if load {
-                self.load_op(kind, rt, address);
+                self.load_op_back(kind, rt, address, write_back);
             } else {
-                self.store_op(kind, rt, address);
+                self.store_op_back(kind, rt, address, write_back);
             }
             return Form::Native;
         }
@@ -2047,6 +2118,15 @@ mod tests {
                     );
                     let rt = (rng.below(16) as u16) << 12;
                     if rng.below(3) == 0 {
+                        // an 8-bit offset, indexed before or after, written back or not; the base is a register
+                        // that points at data, or lr (at the code)
+                        let rn = [0u16, 1, 2, 3, 13, 14][rng.below(6) as usize];
+                        return vec![
+                            0xf800 | signed << 8 | size << 5 | load << 4 | rn,
+                            rt | 0x0800 | (rng.below(8) as u16) << 8 | (r & 0xff),
+                        ];
+                    }
+                    if rng.below(3) == 0 {
                         vec![
                             0xf800 | signed << 8 | size << 5 | load << 4 | rn,
                             rt | (rng.below(4) as u16) << 4 | rng.below(16) as u16,
@@ -2072,13 +2152,14 @@ mod tests {
                 _ => vec![[0x4700u16, 0x4780][rng.below(2) as usize] | (rng.below(16) as u16) << 3],
             };
         }
-        let op = match rng.below(23) {
+        let op = match rng.below(24) {
+            23 => 0xb200 | r & 0x00ff, // sxth, sxtb, uxth, uxtb
             0..=2 => r & 0x07ff | (rng.below(3) as u16) << 11, // shifts by immediate
-            3 | 4 => 0x1800 | r & 0x07ff,                      // adds/subs
-            5..=7 => 0x2000 | r & 0x1fff,                      // mov/cmp/add/sub imm8
-            8 | 9 => 0x4000 | r & 0x03ff,                      // register ALU group
-            10 => 0x4400 | r & 0x02ff,                         // high registers (some are the pc)
-            11 => 0x6000 | r & 0x1fff,                         // ldr/str, imm5
+            3 | 4 => 0x1800 | r & 0x07ff, // adds/subs
+            5..=7 => 0x2000 | r & 0x1fff, // mov/cmp/add/sub imm8
+            8 | 9 => 0x4000 | r & 0x03ff, // register ALU group
+            10 => 0x4400 | r & 0x02ff, // high registers (some are the pc)
+            11 => 0x6000 | r & 0x1fff, // ldr/str, imm5
             12 => 0xb000 | r & 0x0fff, // misc: sp adjust, cbz, push/pop, it ...
             13 => return vec![0xf240 | r & 0xf, r & 0x0fff], // movw
             14 => 0xd000 | (r & 0x00ff) | (rng.below(14) as u16) << 8, // b<cond>
@@ -2218,6 +2299,17 @@ mod tests {
                 assert_eq!(m.0.s[0] as i32, want, "{second:04x} of {value}");
             }
         }
+    }
+
+    #[test]
+    fn a_load_into_its_own_written_back_base_leaves_the_loaded_value() {
+        let mut jit = Jit::new().unwrap();
+        // ldr.w r0, [r0, #4]! ; b .
+        let mut m = machine(&mut Rng(5), &[0xf850, 0x0f04, 0xe7fe]);
+        m.0.r[0] = DATA + 0x100;
+        let loaded = m.1.read_u32(DATA + 0x104).unwrap();
+        assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|_| false).0, 2);
+        assert_eq!(m.0.r[0], loaded);
     }
 
     #[test]
