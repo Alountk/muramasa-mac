@@ -26,3 +26,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [017 Saving closed the game](017-save-game-closed-the-game.md) | An unimplemented save import stopped the program when the game saved |
 | [018 Half speed](018-half-speed-pad-read.md) | Every pad read waited for another vertical blank, so each step of the game took two |
 | [019 Save menu at half speed](019-save-menu-texture-uploads.md) | Every texture was copied and uploaded again in every scene |
+| [020 One core for three](020-one-core-for-three.md) | The picture froze during loading because the decompression thread held the only emulated core |

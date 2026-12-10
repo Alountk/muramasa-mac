@@ -207,7 +207,7 @@ fn a_thread_runs_and_its_exit_status_reaches_the_waiter() {
 }
 
 #[test]
-fn the_highest_priority_thread_runs_first() {
+fn a_thread_that_outranks_the_running_one_runs_at_once() {
     let mut h = Harness::new();
     for k in 0..3 {
         counter_routine(&mut h, CODE + 0x20 * k);
@@ -216,11 +216,15 @@ fn the_highest_priority_thread_runs_first() {
     let a = h.spawn(CODE, 200, &[]);
     let b = h.spawn(CODE + 0x20, 100, &[]);
     let c = h.spawn(CODE + 0x40, 150, &[]);
-    // b and c outrank main, so they have run; a has not.
-    assert_eq!(h.state_of(a), "Ready");
+    // b and c outrank main, so they have run by the time it goes on, b first; a, on a free core of the console, may
+    // have run as well.
     assert_eq!(h.state_of(b), "Dead");
     assert_eq!(h.state_of(c), "Dead");
-    assert_eq!((h.join(b), h.join(c), h.join(a)), (1, 2, 3));
+    let (b, c, a) = (h.join(b), h.join(c), h.join(a));
+    assert!(b < c, "b {b}, c {c}");
+    let mut order = [a, b, c];
+    order.sort_unstable();
+    assert_eq!(order, [1, 2, 3]);
 }
 
 #[test]
