@@ -1833,3 +1833,84 @@ fn the_solid_fill_vertex_program_covers_the_whole_target_whatever_its_uniforms()
     assert_eq!(p.pixel(100, 100), [0, 0, 0, 0]);
     assert_eq!(p.pixel(900, 500), [0, 0, 0, 0]);
 }
+
+/// One copy pass of the opening's radial blur (vertex program 81429f38) as the game hands it: positions in clip space
+/// (x -0.704..0.531, the strip of pixels 142..735, all of the height), and in register 4 the coordinates of that strip
+/// in the 1024-texel buffer it copies (142/1024 .. 735/1024 and 544/1024). The uniforms hold a small rotation, below
+/// the pixel projection's scale, and `scale` at 16..18. The texture is 8 x 1 texels: the first blue, the others red
+/// (the strip's coordinates start past the first).
+fn blur_copy(scale: f32) -> (DrawCall, Memory) {
+    let mut m = memory();
+    let mut texels = vec![0u8, 0, 255, 255];
+    for _ in 1..8 {
+        texels.extend([255u8, 0, 0, 255]);
+    }
+    m.write(DATA, &texels).unwrap();
+    let words = [0, 3 << 29 | 0x0c << 24 | 7 << 12, DATA, 0];
+    let corners = [
+        ([-0.70416665f32, 1.0f32], [0.13867188f32, 0.0f32]),
+        ([0.53125, 1.0], [0.71777344, 0.0]),
+        ([0.53125, -1.0], [0.71777344, 0.53125]),
+        ([-0.70416665, -1.0], [0.13867188, 0.53125]),
+    ];
+    let data: Vec<u8> = corners
+        .iter()
+        .flat_map(|(p, uv)| p.iter().chain(uv).flat_map(|f| f.to_le_bytes()))
+        .collect();
+    let mut f = [0.0f32; 22];
+    f[..6].copy_from_slice(&[
+        0.0016481049,
+        -0.0032310644,
+        0.0,
+        0.0,
+        -0.001830406,
+        -0.0029092631,
+    ]);
+    f[13..16].copy_from_slice(&[0.9971013, 0.334, 1.0]);
+    f[16..18].copy_from_slice(&[scale, scale]);
+    f[18..22].copy_from_slice(&[1.0; 4]);
+    let uniforms = f.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut d = draw(FAN, &[0, 1, 2, 3], data, uniforms, Some(words));
+    let attribute = |offset, reg_index| VertexAttribute {
+        stream_index: 0,
+        offset,
+        format: 9,
+        component_count: 2,
+        reg_index,
+    };
+    d.vertex_layout = VertexLayout {
+        attributes: vec![attribute(0, 0), attribute(8, 4)],
+        streams: vec![VertexStream {
+            stride: 16,
+            index_source: 0,
+        }],
+    };
+    (d, m)
+}
+
+/// The strip the copy covers shows the red texels from top to bottom; nothing is drawn outside it.
+fn assert_strip(p: &Picture) {
+    for (x, y) in [(150, 2), (440, 272), (725, 540)] {
+        assert_eq!(p.pixel(x, y), [255, 0, 0, 255], "({x}, {y})");
+    }
+    for (x, y) in [(130, 272), (750, 272)] {
+        assert_eq!(p.pixel(x, y), [0, 0, 0, 255], "({x}, {y})");
+    }
+}
+
+#[test]
+fn a_clip_space_copy_with_its_coordinates_in_register_4_lands_where_its_positions_say() {
+    // Taken through the matrix of its uniforms, the quad was three pixels wide and its coordinates were read as a
+    // colour: the work buffer kept old pictures, and the sweep showed repeated blocks.
+    let (d, m) = blur_copy(1.0 / 512.0);
+    assert_strip(&render_scene(&[d], &m));
+}
+
+#[test]
+fn a_copy_with_its_coordinates_in_register_4_samples_whatever_its_scale_words_hold() {
+    // In some frames of the sweep (the pass over the top 339 rows) the words at 16..18 are zero. They are no scale
+    // for this program, whose coordinates are already 0..1: read as "does not sample", the pass drew white into the
+    // work buffer and the screen showed a grey band over its top.
+    let (d, m) = blur_copy(0.0);
+    assert_strip(&render_scene(&[d], &m));
+}
