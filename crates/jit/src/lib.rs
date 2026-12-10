@@ -1884,8 +1884,8 @@ impl Jit {
         }
     }
 
-    /// Runs blocks one after another, as [`Jit::run`] runs one, while at most `budget` instructions have run and
-    /// another whole block still fits in what is left, so a caller that keeps time slices by instruction counts sees
+    /// Runs blocks one after another, as [`Jit::run`] runs one, never more than `budget` instructions: a block
+    /// starts only while a whole one still fits in what is left (none when `budget` is under [`MAX_BLOCK`]), so a caller that keeps time slices by instruction counts sees
     /// the same boundaries. Stops at an error, at an address to avoid, out of Thumb state or inside an IT block, and
     /// where no block can be made. Returns the instructions run and the error of the one that failed.
     pub fn run_chain(
@@ -1897,6 +1897,9 @@ impl Jit {
         budget: u64,
     ) -> (u64, Option<cpu::Error>) {
         let mut total = 0u64;
+        if budget < MAX_BLOCK as u64 {
+            return (0, None); // not even one whole block fits: the caller runs the interpreter
+        }
         loop {
             let (n, failure) = self.run(cpu, memory, epoch, avoid);
             total += u64::from(n);
@@ -2348,11 +2351,9 @@ mod tests {
             let mut b = machine(&mut Rng(9), &program);
             let (n, failure) = jit.run_chain(&mut b.0, &mut b.1, 0, &|_| false, budget);
             assert!(failure.is_none());
-            // At least one block runs; no block starts unless a whole one fits in what is left.
-            assert!(
-                n >= 1 && (n <= budget || n <= MAX_BLOCK as u64),
-                "{n} of {budget}"
-            );
+            // Never past the budget: under one whole block, nothing runs.
+            assert!(n <= budget, "{n} of {budget}");
+            assert_eq!(n == 0, budget < MAX_BLOCK as u64, "{n} of {budget}");
             for _ in 0..n {
                 a.0.step(&mut a.1).unwrap();
             }
