@@ -25,8 +25,8 @@ The audio is the CRI Atom middleware on top of NGS. The port output is a plain P
    (`Kernel::listen_audio`, `take_audio`), and the player converts it to the device's rate and plays it through `cpal`
    (`crates/player/src/audio.rs`). Until the NGS mixer renders voices, what the game outputs is silence.
 2. An NGS mixer: voices, racks, patches with a volume matrix, a master bus and a reverb bus.
-3. An **ATRAC9 decoder** for the ATRAC9 voice. It is a proprietary codec; any decoder has to be written from public
-   documentation or taken from a permissively licensed implementation, with the licence recorded here first.
+3. An **ATRAC9 decoder** for the ATRAC9 voice. Done: `crates/atrac9`, a port of LibAtrac9 (MIT, recorded in
+   `docs/SOURCES.md`), bit-exact against it on every ATRAC9 file of `NinPri.cpk`.
 4. Until then, the import stubs answer without making sound (what the kernel does today), and the audio thread must
    not run faster than real time, or the game's own clock runs away.
 

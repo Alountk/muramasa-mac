@@ -1,0 +1,9 @@
+[package]
+name = "atrac9"
+version = "0.0.1"
+description = "An ATRAC9 decoder, ported from LibAtrac9 (MIT) by Alex Barney"
+edition.workspace = true
+license = "MIT"
+authors.workspace = true
+
+[dependencies]
