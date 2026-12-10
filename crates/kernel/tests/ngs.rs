@@ -790,35 +790,43 @@ fn an_atrac9_voice_whose_data_does_not_decode_ends() {
     assert_eq!(m.state(voice), 0);
 }
 
-/// With `MURAMASA_AT9_DIR` naming the ATRAC9 reference files (see `crates/atrac9/tools/README.md`; the first stereo one
-/// is used, and its first 0xc00 bytes), an ATRAC9 voice
-/// plays a real stream: what the master bus gives is the decoder's output after the buffer's start skip.
-#[test]
-fn an_atrac9_voice_plays_its_stream_after_the_start_skip() {
-    let Ok(dir) = std::env::var("MURAMASA_AT9_DIR") else {
-        eprintln!("skipped: MURAMASA_AT9_DIR is not set");
-        return;
-    };
-    // The first stereo stream, by name, of those `crates/atrac9/tools/extract.py` writes (`2ch_NN.at9`).
-    let mut names: Vec<_> = std::fs::read_dir(&dir)
+/// The config and the data of the first stream in `dir`, by name (`crates/atrac9/tools/extract.py` writes
+/// `2ch_NN.at9`), that is stereo, has 256-sample frames in 512-byte superframes (as the game's music, `f00f74fe`) and
+/// holds at least 0xc00 bytes.
+fn reference_stream(dir: &std::ffi::OsStr) -> Option<([u8; 4], Vec<u8>)> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "at9"))
         .collect();
     names.sort();
-    let stereo = |bytes: &[u8]| {
+    names.iter().find_map(|p| {
+        let bytes = std::fs::read(p).ok()?;
         let fmt_at = bytes.windows(4).position(|w| w == b"fmt ")? + 8;
-        Some(u16::from_le_bytes([bytes[fmt_at + 2], bytes[fmt_at + 3]]) == 2)
+        let data_at = bytes.windows(4).position(|w| w == b"data")? + 8;
+        let config: [u8; 4] = bytes.get(fmt_at + 44..fmt_at + 48)?.try_into().ok()?;
+        let info = atrac9::Decoder::new(config).ok()?.info();
+        let fits = info.channels == 2
+            && info.frame_samples == 256
+            && info.superframe_bytes == 512
+            && bytes.len() >= data_at + 0xc00;
+        fits.then(|| (config, bytes[data_at..].to_vec()))
+    })
+}
+
+/// With `MURAMASA_AT9_DIR` naming the ATRAC9 reference files (see `crates/atrac9/tools/README.md`; the first that
+/// [`reference_stream`] takes is used, and its first 0xc00 bytes), an ATRAC9 voice
+/// plays a real stream: what the master bus gives is the decoder's output after the buffer's start skip.
+#[test]
+fn an_atrac9_voice_plays_its_stream_after_the_start_skip() {
+    let Some(dir) = std::env::var_os("MURAMASA_AT9_DIR") else {
+        eprintln!("skipped: MURAMASA_AT9_DIR is not set");
+        return;
     };
-    let bytes = names
-        .iter()
-        .map(|p| std::fs::read(p).unwrap())
-        .find(|b| stereo(b) == Some(true))
-        .expect("MURAMASA_AT9_DIR holds no stereo .at9 file");
-    let data_at = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
-    let fmt_at = bytes.windows(4).position(|w| w == b"fmt ").unwrap() + 8;
-    let config: [u8; 4] = bytes[fmt_at + 44..fmt_at + 48].try_into().unwrap();
-    let stream = &bytes[data_at..data_at + 0xc00];
+    let Some((config, stream)) = reference_stream(&dir) else {
+        panic!("MURAMASA_AT9_DIR holds no stereo .at9 file of 256-sample frames, 512-byte superframes and 0xc00 bytes");
+    };
+    let stream = &stream[..0xc00];
     let mut decoder = atrac9::Decoder::new(config).unwrap();
     let mut want = Vec::new();
     let mut at = 0;
@@ -1027,4 +1035,38 @@ fn a_buffer_that_loops_without_end_plays_on() {
         assert_eq!(m.update()[255], [7, -7]);
     }
     assert_eq!(m.state(voice), STATE_ACTIVE);
+}
+
+/// With `MURAMASA_AT9_DIR` set: a voice whose config changes mid-superframe to one of shorter superframes starts a new
+/// superframe where it stands, instead of reading back from the old one's start; the stream then plays on if it
+/// decodes under the new config, and ends if not (this one does not), but the update returns either way.
+#[test]
+fn an_atrac9_voice_whose_config_changes_mid_superframe_starts_a_new_superframe() {
+    let Some(dir) = std::env::var_os("MURAMASA_AT9_DIR") else {
+        eprintln!("skipped: MURAMASA_AT9_DIR is not set");
+        return;
+    };
+    let (config, stream) = reference_stream(&dir).expect("no fitting stream in MURAMASA_AT9_DIR");
+    let mut m = Mix::new();
+    let voice = m.voice(SCE_NGS_VOICE_DEF_GET_ATRAC9_VOICE);
+    m.r.memory.write(DATA, &stream[..0xc00]).unwrap();
+    let mut words = vec![0u32; 24];
+    words[0] = 0x0101_5caa;
+    words[1] = 0x60;
+    words[2] = DATA;
+    words[3] = 0xc00;
+    words[4] = 0xffff_0000;
+    words[18] = 48000.0f32.to_bits();
+    words[19] = 1.0f32.to_bits();
+    words[22] = 0x0001_0002;
+    words[23] = u32::from_le_bytes(config);
+    m.params(voice, 0, &words);
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    m.update();
+    // One frame a superframe now (the superframe index, bits 3-4 of the last byte, cleared): 128 bytes.
+    words[23] = u32::from_le_bytes(config) & !(0x18 << 24);
+    m.params(voice, 0, &words);
+    m.update();
+    assert_eq!(m.state(voice), 0);
 }

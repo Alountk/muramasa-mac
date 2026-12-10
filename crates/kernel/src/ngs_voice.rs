@@ -239,7 +239,11 @@ impl Player {
     fn decode(&mut self, memory: &Memory, source: &Source, b: Buffer) -> bool {
         if self.decoder.as_ref().map(|d| d.0) != Some(source.config) {
             match atrac9::Decoder::new(source.config.to_le_bytes()) {
-                Ok(d) => self.decoder = Some((source.config, d)),
+                // A new config starts a new superframe where the stream stands.
+                Ok(d) => {
+                    self.decoder = Some((source.config, d));
+                    self.frame_in_superframe = 0;
+                }
                 Err(_) => return false,
             }
         }

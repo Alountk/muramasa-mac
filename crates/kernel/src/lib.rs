@@ -575,6 +575,17 @@ impl Kernel {
         Ok(Flow::Done)
     }
 
+    /// How many guest calls ([`Res::CallGuest`]) are waiting for their function to return, all threads together.
+    pub fn guest_calls_pending(&self) -> usize {
+        self.guest_calls.values().map(Vec::len).sum()
+    }
+
+    /// A thread ended or was deleted: its guest calls will never return, and what they had left goes too.
+    pub(crate) fn drop_guest_calls(&mut self, uid: u32) {
+        self.guest_calls.remove(&uid);
+        self.resuming.remove(&uid);
+    }
+
     /// A guest function called by [`Res::CallGuest`] returned: the thread's registers come back as they were at the
     /// stub, so the kernel call runs again. False when the thread made no such call (a stray return to the sentinel).
     pub(crate) fn guest_call_returned(&mut self, cpu: &mut Cpu) -> bool {

@@ -104,6 +104,8 @@ pub struct Queue {
     started: bool,
     /// Samples of silence played since it first started because it had too little: the gaps heard.
     starved: u64,
+    /// Samples played as silence while the queue held something short of its lead.
+    waited: usize,
 }
 
 impl Queue {
@@ -116,6 +118,7 @@ impl Queue {
             playing: false,
             started: false,
             starved: 0,
+            waited: 0,
         }
     }
 
@@ -139,11 +142,18 @@ impl Queue {
 
     /// Fills `out` from the front of the queue, and with silence once it runs out or while it waits for its lead.
     pub fn fill(&mut self, out: &mut [f32]) {
-        if !self.playing && self.samples.len() >= self.lead.max(1) {
-            self.playing = true;
-            self.started = true;
-        }
         for o in out {
+            // A queue starts once it holds its lead, or once what it holds has waited as long as the lead would
+            // take to play (the last samples of a stream, which no more follow).
+            if !self.playing && !self.samples.is_empty() {
+                if self.samples.len() >= self.lead.max(1) || self.waited >= self.lead {
+                    self.playing = true;
+                    self.started = true;
+                    self.waited = 0;
+                } else {
+                    self.waited += 1;
+                }
+            }
             let next = if self.playing {
                 self.samples.pop_front()
             } else {
@@ -484,6 +494,18 @@ mod tests {
         q.push(&[7.0, 8.0]);
         q.fill(&mut two);
         assert_eq!(two, [5.0, 6.0]);
+    }
+
+    #[test]
+    fn a_tail_shorter_than_the_lead_plays_once_it_has_waited_as_long_as_the_lead() {
+        let mut q = Queue::new(16).with_lead(4);
+        q.push(&[1.0, 2.0]);
+        let mut wait = [9.0; 4];
+        q.fill(&mut wait);
+        assert_eq!(wait, [0.0; 4]);
+        let mut tail = [9.0; 3];
+        q.fill(&mut tail);
+        assert_eq!(tail, [1.0, 2.0, 0.0]);
     }
 
     #[test]

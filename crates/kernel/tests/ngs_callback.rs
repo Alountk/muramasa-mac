@@ -269,3 +269,21 @@ fn a_queued_callback_is_not_called_once_its_registration_changed() {
         "the update returned without calling the cleared callback"
     );
 }
+
+#[test]
+fn a_thread_that_exits_inside_a_callback_leaves_nothing_behind() {
+    let mut r = Rig::new();
+    let voice = r.ring();
+    assert_eq!(
+        r.kcall(
+            SCE_NGS_VOICE_SET_MODULE_CALLBACK,
+            [voice, 0, CALLBACK | 1, SEEN]
+        ),
+        0
+    );
+    assert_eq!(r.kcall(SCE_NGS_VOICE_PLAY, [voice, 0, 0, 0]), 0);
+    assert_eq!(r.start_update().r[15], CALLBACK);
+    assert_eq!(r.system.kernel.guest_calls_pending(), 1);
+    r.kcall(SCE_KERNEL_EXIT_THREAD, [0, 0, 0, 0]);
+    assert_eq!(r.system.kernel.guest_calls_pending(), 0);
+}

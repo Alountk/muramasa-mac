@@ -337,6 +337,7 @@ impl Kernel {
     /// Ends the running thread with `status` and wakes whoever waits for it.
     pub(crate) fn exit_current(&mut self, status: i32, delete: bool) {
         let uid = self.cur_uid();
+        self.drop_guest_calls(uid);
         let t = self.cur();
         t.state = State::Dead;
         t.exit_status = status;
@@ -438,6 +439,7 @@ impl Kernel {
     /// Drops a thread's record and queues its stack and thread-local areas to be released.
     pub(crate) fn remove_thread(&mut self, index: usize) {
         let thread = self.threads.remove(index);
+        self.drop_guest_calls(thread.uid);
         if index < self.current {
             self.current -= 1;
         }
