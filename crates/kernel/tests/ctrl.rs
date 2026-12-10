@@ -7,7 +7,12 @@ const DATA: u32 = 0x8100_2000;
 const STACK: u32 = 0x7000_0000;
 const RET: u32 = CODE + 0x700;
 const STUBS: u32 = 0x8200_0000;
-const NIDS: &[u32] = &[SCE_CTRL_PEEK_BUFFER_POSITIVE, SCE_CTRL_READ_BUFFER_POSITIVE];
+const NIDS: &[u32] = &[
+    SCE_CTRL_PEEK_BUFFER_POSITIVE,
+    SCE_CTRL_READ_BUFFER_POSITIVE,
+    SCE_DISPLAY_WAIT_VBLANK_START,
+    SCE_KERNEL_DELAY_THREAD,
+];
 
 fn stub(nid: u32) -> u32 {
     STUBS + 16 * NIDS.iter().position(|&n| n == nid).unwrap() as u32
@@ -67,19 +72,39 @@ fn a_peek_reports_a_controller_with_nothing_pressed() {
 }
 
 #[test]
-fn a_read_waits_for_the_next_vertical_blank_and_stamps_the_time() {
+fn a_read_takes_the_new_sample_at_once_and_waits_for_the_next_blank_once_it_was_taken() {
     let mut r = Rig::new();
+    // The sample of the blank at time 0 has not been read: the first read answers at once.
     assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 4]), 1);
-    let now = r.system.kernel.now_us();
-    assert!(
-        (VBLANK_US..VBLANK_US + 1000).contains(&now),
-        "waited {now} us"
-    );
+    let first = r.system.kernel.now_us();
+    assert!(first < 1000, "answered at {first} us");
     let stamp = u64::from_le_bytes(r.system.memory.read(DATA, 8).unwrap().try_into().unwrap());
-    assert_eq!(stamp, now, "the time stamp is the time of the answer");
-    // The next read waits for the following blank, not another whole frame from now.
+    assert_eq!(stamp, first, "the time stamp is the time of the answer");
+    // That sample is taken: the next read waits for the following blank, not another whole frame from now.
     assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
-    assert!(r.system.kernel.now_us() < 2 * VBLANK_US + 1000);
+    let second = r.system.kernel.now_us();
+    assert!(
+        (VBLANK_US..VBLANK_US + 1000).contains(&second),
+        "waited until {second} us"
+    );
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert!((2 * VBLANK_US..2 * VBLANK_US + 1000).contains(&r.system.kernel.now_us()));
+}
+
+#[test]
+fn a_game_that_waits_for_a_blank_and_then_reads_the_pad_steps_once_per_blank() {
+    // The game's main loop: wait for the vertical blank, read the pad, work. Each step takes one blank, not two:
+    // a read that waited again for the next blank made the game run at half speed (postmortem 018).
+    let mut r = Rig::new();
+    for step in 1..=10u64 {
+        assert_eq!(r.invoke(SCE_DISPLAY_WAIT_VBLANK_START, [0, 0, 0]), 0);
+        assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+        let now = r.system.kernel.now_us();
+        assert!(
+            (step * VBLANK_US..step * VBLANK_US + 1000).contains(&now),
+            "step {step} ended at {now} us"
+        );
+    }
 }
 
 #[test]
@@ -128,7 +153,10 @@ fn scripted_buttons_are_held_only_inside_their_window() {
             buttons: button::START | button::UP,
         },
     ];
-    // The first read answers at the first blank, after the first window ended and inside the second.
+    // The first read answers at once, inside the first window; the next one at the first blank, after the first
+    // window ended and inside the second.
+    assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(buttons(&r), button::CROSS);
     assert_eq!(r.invoke(SCE_CTRL_READ_BUFFER_POSITIVE, [0, DATA, 1]), 1);
     assert_eq!(buttons(&r), button::START | button::UP);
     // A peek answers at once, at the same time.
@@ -361,4 +389,54 @@ fn a_recording_leaves_a_sibling_file_alone_and_writes_again_after_a_failure() {
         assert_eq!(mode & 0o077, 0, "not readable by others");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn every_reading_thread_takes_each_blanks_sample_once() {
+    // Three threads read twice from time 0: each takes the sample of blank 0 at once and that of blank 1 when it
+    // comes. No reader takes a sample from another, so none is starved by one that reads at every blank.
+    let mut r = Rig::new();
+    // push {r4, r5, r6, lr}; mov r4, r0; mov r5, r1; mov r6, r2; blx r3; adds r1, r5, #8 (second record after the
+    // first); mov r0, r4; mov r2, r6; blx r3; pop {r4, r5, r6, pc}
+    let halfwords = [
+        0xb570u16, 0x1c04, 0x1c0d, 0x1c16, 0x4798, 0x1c29, 0x3108, 0x1c20, 0x1c32, 0x4798, 0xbd70,
+    ];
+    let code: Vec<u8> = halfwords.iter().flat_map(|h| h.to_le_bytes()).collect();
+    r.system.memory.write(CODE, &code).unwrap();
+    let read = stub(SCE_CTRL_READ_BUFFER_POSITIVE);
+    let buffers = [DATA, DATA + 0x100, DATA + 0x200];
+    for &at in &buffers {
+        r.system
+            .kernel
+            .spawn_thread(CODE | 1, &[0, at, 1, read], &mut r.system.memory)
+            .unwrap();
+    }
+    // The thread run here only sleeps past the readers: push {r4, lr}; blx r3; pop {r4, pc}.
+    let sleep: Vec<u8> = [0xb510u16, 0x4798, 0xbd10]
+        .iter()
+        .flat_map(|h| h.to_le_bytes())
+        .collect();
+    r.system.memory.write(CODE + 0x100, &sleep).unwrap();
+    let delay = stub(SCE_KERNEL_DELAY_THREAD);
+    let mut cpu = Cpu::new(CODE);
+    r.system
+        .run_thread(
+            &mut cpu,
+            (CODE + 0x100) | 1,
+            &[3 * VBLANK_US as u32, 0, 0, delay],
+            10_000_000,
+            |_, _| {},
+        )
+        .unwrap();
+    let stamp =
+        |at: u32| u64::from_le_bytes(r.system.memory.read(at, 8).unwrap().try_into().unwrap());
+    for &at in &buffers {
+        // The second read wrote 8 bytes further: its own record, after the first's time stamp.
+        let (first, second) = (stamp(at), stamp(at + 8));
+        assert!(first < 1000, "{at:x}: first read at {first} us");
+        assert!(
+            (VBLANK_US..VBLANK_US + 1000).contains(&second),
+            "{at:x}: second read at {second} us"
+        );
+    }
 }

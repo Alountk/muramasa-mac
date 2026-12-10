@@ -391,6 +391,8 @@ impl Kernel {
             self.current -= 1;
         }
         self.to_free.extend(thread.stack_uid);
+        // A new thread gets a new uid: the old one's pad-read record would never be used again.
+        self.ctrl_read_blank.remove(&thread.uid);
         let keys: Vec<(u32, u32)> = self
             .tls
             .keys()
@@ -597,6 +599,16 @@ mod tests {
             Some(u64::MAX / STEPS_PER_US * STEPS_PER_US)
         );
         assert_eq!(steps_at(u64::MAX / STEPS_PER_US + 1), None);
+    }
+
+    #[test]
+    fn a_removed_thread_leaves_no_pad_read_record() {
+        let (mut kernel, mut memory) = (Kernel::new(), Memory::new());
+        let uid = kernel.spawn_thread(0x8100_0001, &[], &mut memory).unwrap();
+        kernel.ctrl_read_blank.insert(uid, 3);
+        let index = kernel.thread_index(uid).unwrap();
+        kernel.remove_thread(index);
+        assert!(!kernel.ctrl_read_blank.contains_key(&uid));
     }
 
     /// The clock is a measured compromise (postmortem 016): a change of it changes how long the game's loading and heavy
