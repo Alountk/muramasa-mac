@@ -123,6 +123,49 @@ pub fn bfi(rd: u32, rn: u32, lsb: u32, width: u32) -> u32 {
 pub fn tst_fpscr_modes(rn: u32) -> u32 {
     0x720a_0c1f | rn << 5
 }
+/// Loads and stores of a 128-bit vector register at an offset scaled by 16.
+pub fn ldr_q(rt: u32, rn: u32, offset: u32) -> u32 {
+    debug_assert!(offset.is_multiple_of(16) && offset / 16 < 4096);
+    0x3dc0_0000 | (offset / 16) << 10 | rn << 5 | rt
+}
+pub fn str_q(rt: u32, rn: u32, offset: u32) -> u32 {
+    debug_assert!(offset.is_multiple_of(16) && offset / 16 < 4096);
+    0x3d80_0000 | (offset / 16) << 10 | rn << 5 | rt
+}
+/// Vector operations on two registers, `op vd, vn, vm`: on the low 64 bits (`.2s`, `.8b`) or on all 128 (`quad`).
+pub const VFADD: u32 = 0x0e20_d400;
+pub const VFSUB: u32 = 0x0ea0_d400;
+pub const VFMUL: u32 = 0x2e20_dc00;
+pub const VAND: u32 = 0x0e20_1c00;
+pub const VBIC: u32 = 0x0e60_1c00;
+pub const VORR: u32 = 0x0ea0_1c00;
+pub const VORN: u32 = 0x0ee0_1c00;
+pub const VEOR: u32 = 0x2e20_1c00;
+pub const VBSL: u32 = 0x2e60_1c00;
+pub const VBIT: u32 = 0x2ea0_1c00;
+pub const VBIF: u32 = 0x2ee0_1c00;
+pub fn vec3(op: u32, quad: bool, rd: u32, rn: u32, rm: u32) -> u32 {
+    op | u32::from(quad) << 30 | rm << 16 | rn << 5 | rd
+}
+/// `fmul vd.4s, vn.4s, vm.s[index]` (or `.2s`).
+pub fn vfmul_element(quad: bool, rd: u32, rn: u32, rm: u32, index: u32) -> u32 {
+    debug_assert!(index < 4 && rm < 16);
+    0x0f80_9000
+        | u32::from(quad) << 30
+        | (index & 1) << 21
+        | (index >> 1) << 11
+        | rm << 16
+        | rn << 5
+        | rd
+}
+/// `mrs xt, fpcr` and `msr fpcr, xt`.
+pub fn mrs_fpcr(rt: u32) -> u32 {
+    0xd53b_4400 | rt
+}
+pub fn msr_fpcr(rt: u32) -> u32 {
+    0xd51b_4400 | rt
+}
+
 /// `add xd, xn, #imm` (64-bit, no flags).
 pub fn add_x_imm(rd: u32, rn: u32, imm: u32) -> u32 {
     debug_assert!(imm < 4096);

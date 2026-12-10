@@ -1170,6 +1170,125 @@ impl Compiler<'_> {
         Form::Native
     }
 
+    /// Loads guest doubleword `first` (and the next one when `quad`) into host vector register `v`; `x10` holds the
+    /// address of `Cpu::s`.
+    fn vector_load(&mut self, v: u32, first: u32, quad: bool) {
+        self.asm.emit(if quad {
+            ldr_q(v, 10, 8 * first)
+        } else {
+            ldr_d(v, 10, 8 * first)
+        });
+    }
+    fn vector_store(&mut self, v: u32, first: u32, quad: bool) {
+        self.asm.emit(if quad {
+            str_q(v, 10, 8 * first)
+        } else {
+            str_d(v, 10, 8 * first)
+        });
+    }
+
+    /// NEON data processing the host does the same way: single-precision `vadd`, `vsub`, `vmul`, `vmla`, `vmls`
+    /// (also by a scalar) and the bitwise operations. Floating point runs under the standard FPSCR value, as Advanced
+    /// SIMD does whatever FPSCR holds: the host's FPCR gets flush-to-zero and default NaN for the instruction (round
+    /// to nearest), then its own value back. Everything else is the interpreter's.
+    fn neon(&mut self, h: u32, l: u32) -> Form {
+        let (u, a, b, c) = (h >> 12 & 1, h >> 3 & 0x1f, l >> 8 & 0xf, l >> 4 & 0xf);
+        let quad = l >> 6 & 1 != 0;
+        let rd = (h >> 6 & 1) << 4 | l >> 12;
+        let rn = (l >> 7 & 1) << 4 | (h & 0xf);
+        let rm = (l >> 5 & 1) << 4 | (l & 0xf);
+        let misaligned = quad && (rd | rn | rm) & 1 != 0;
+        let size = h >> 4 & 3;
+        if a & 0b10110 == 0b10110 && c & 1 == 0 && u == 0 {
+            return Form::Interpret; // vext
+        }
+        if a & 0b10000 == 0 && b == 1 && c & 1 == 1 {
+            if misaligned {
+                return Form::Interpret;
+            }
+            let op =
+                [[VAND, VBIC, VORR, VORN], [VEOR, VBSL, VBIT, VBIF]][u as usize][size as usize];
+            self.asm.emit(add_x_imm(10, X19, S));
+            self.vector_load(1, rn, quad);
+            self.vector_load(2, rm, quad);
+            self.vector_load(0, rd, quad);
+            // vbsl, vbit, vbif read the destination as well; the host's bsl, bit, bif are the same selections.
+            self.asm.emit(vec3(op, quad, 0, 1, 2));
+            self.vector_store(0, rd, quad);
+            return Form::Native;
+        }
+        if a & 0b10111 == 0b10000 && c & 0b1001 == 1 {
+            return Form::Interpret; // modified immediate
+        }
+        if a & 0b10000 != 0 && a & 0b10110 != 0b10110 && c & 0b0101 == 0b0100 {
+            // By a scalar: the float forms (vmla, vmls, vmul .f32) only. The Q bit sits where U does elsewhere.
+            let quad = h >> 12 & 1 != 0;
+            let opcode = l >> 8 & 0xf;
+            let rn = (l >> 7 & 1) << 4 | (h & 0xf);
+            if quad && (rd | rn) & 1 != 0 || size != 2 || !matches!(opcode, 1 | 5 | 9) {
+                return Form::Interpret;
+            }
+            let (scalar, index) = (l & 0xf, l >> 5 & 1);
+            self.fpcr_standard();
+            self.vector_load(1, rn, quad);
+            self.vector_load(2, scalar, false);
+            self.asm.emit(vfmul_element(quad, 3, 1, 2, index));
+            match opcode >> 2 {
+                0 | 1 => {
+                    self.vector_load(0, rd, quad);
+                    let op = if opcode >> 2 == 0 { VFADD } else { VFSUB };
+                    self.asm.emit(vec3(op, quad, 0, 0, 3));
+                    self.vector_store(0, rd, quad);
+                }
+                _ => self.vector_store(3, rd, quad),
+            }
+            self.fpcr_restore();
+            return Form::Native;
+        }
+        // Three registers of the same length, single precision: vadd/vsub, vmla/vmls (U = 0), vmul (U = 1).
+        let sub = size >> 1 & 1 != 0;
+        let float = a & 0b10000 == 0 && b == 13 && size & 1 == 0 && (u == 0 || c & 1 == 1 && !sub);
+        if !float || misaligned {
+            return Form::Interpret;
+        }
+        self.fpcr_standard();
+        self.vector_load(1, rn, quad);
+        self.vector_load(2, rm, quad);
+        match (c & 1, u) {
+            (0, _) => {
+                self.asm
+                    .emit(vec3(if sub { VFSUB } else { VFADD }, quad, 0, 1, 2));
+                self.vector_store(0, rd, quad);
+            }
+            (_, 0) => {
+                // The product is rounded (and flushed) before the accumulation: not fused.
+                self.asm.emit(vec3(VFMUL, quad, 3, 1, 2));
+                self.vector_load(0, rd, quad);
+                self.asm
+                    .emit(vec3(if sub { VFSUB } else { VFADD }, quad, 0, 0, 3));
+                self.vector_store(0, rd, quad);
+            }
+            _ => {
+                self.asm.emit(vec3(VFMUL, quad, 0, 1, 2));
+                self.vector_store(0, rd, quad);
+            }
+        }
+        self.fpcr_restore();
+        Form::Native
+    }
+
+    /// Saves the host's FPCR in `x11` and sets the standard FPSCR value's modes (flush-to-zero, default NaN, round to
+    /// nearest); `x10` gets the address of `Cpu::s`.
+    fn fpcr_standard(&mut self) {
+        self.asm.emit(mrs_fpcr(11));
+        self.asm.mov32(12, 0x0300_0000);
+        self.asm.emit(msr_fpcr(12));
+        self.asm.emit(add_x_imm(10, X19, S));
+    }
+    fn fpcr_restore(&mut self) {
+        self.asm.emit(msr_fpcr(11));
+    }
+
     /// `vmov Sn, Rt`, `vmov Rt, Sn`, `vmsr fpscr, Rt`, `vmrs Rt, fpscr` and `vmrs APSR_nzcv, fpscr`; the lane
     /// moves and `vdup` are the interpreter's.
     fn vfp_move(&mut self, h: u32, l: u32) -> Form {
@@ -1254,6 +1373,10 @@ impl Compiler<'_> {
     /// Translates the 32-bit instruction at `self.pc` (halfwords `h`, `l`), or says it cannot.
     fn native32(&mut self, h: u16, l: u16) -> Form {
         let (h32, l32) = (u32::from(h), u32::from(l));
+        // NEON data processing, as the interpreter routes it.
+        if h & 0xef00 == 0xef00 {
+            return self.neon(h32, l32);
+        }
         let (rn, rd) = (h32 & 0xf, l32 >> 8 & 0xf);
         // Load and store with a 12-bit offset or a register offset (the other forms, with write-back, are the
         // interpreter's).
@@ -1751,7 +1874,56 @@ mod tests {
                 (rng.below(8) as u16) << 12,
             );
             let (imm8, rd) = ((r & 0xff) as u16, (rng.below(16) as u16) << 8);
-            return match rng.below(17) {
+            let bit = |rng: &mut Rng| rng.below(2) as u16;
+            return match rng.below(21) {
+                17 | 18 => {
+                    // NEON three registers of the same length: float add/sub/mul/mla and their neighbours
+                    let b = [13u16, 13, 13, 1, 8, 9, 14, 15][rng.below(8) as usize];
+                    let (u, d, size, vn) =
+                        (bit(rng), bit(rng), rng.below(4) as u16, rng.below(8) as u16);
+                    let (vd, n, q, m, c, vm) = (
+                        rng.below(8) as u16,
+                        bit(rng),
+                        bit(rng),
+                        bit(rng),
+                        bit(rng),
+                        rng.below(8) as u16,
+                    );
+                    vec![
+                        0xef00 | u << 12 | d << 6 | size << 4 | vn,
+                        vd << 12 | b << 8 | n << 7 | q << 6 | m << 5 | c << 4 | vm,
+                    ]
+                }
+                19 => {
+                    // NEON by a scalar
+                    let opcode = [1u16, 5, 9, 0, 4, 8][rng.below(6) as usize];
+                    let size = [2u16, 2, 1, 0][rng.below(4) as usize];
+                    vec![
+                        0xef80 | bit(rng) << 12 | bit(rng) << 6 | size << 4 | rng.below(8) as u16,
+                        (rng.below(8) as u16) << 12
+                            | opcode << 8
+                            | bit(rng) << 7
+                            | 1 << 6
+                            | bit(rng) << 5
+                            | rng.below(16) as u16,
+                    ]
+                }
+                20 => {
+                    // NEON bitwise
+                    vec![
+                        0xef00
+                            | bit(rng) << 12
+                            | bit(rng) << 6
+                            | (rng.below(4) as u16) << 4
+                            | rng.below(8) as u16,
+                        (rng.below(8) as u16) << 12
+                            | 0x0110
+                            | bit(rng) << 7
+                            | bit(rng) << 6
+                            | bit(rng) << 5
+                            | rng.below(8) as u16,
+                    ]
+                }
                 14 => {
                     // push / pop, sometimes with lr / pc
                     let list = rng.below(512) as u16;
@@ -1950,9 +2122,13 @@ mod tests {
         cpu.r[13] = DATA + 0x800;
         cpu.r[14] = CODE | 1;
         for word in cpu.s.iter_mut() {
-            *word = match rng.below(5) {
+            *word = match rng.below(7) {
                 // ordinary floats and doubles, so the arithmetic is not all NaNs and denormals
                 0 | 1 => ((rng.below(4000) as f32 - 2000.0) / 8.0).to_bits(),
+                // denormals and the smallest normals, either sign: where flush-to-zero shows
+                2 => rng.below(0x0180_0000) | rng.below(2) << 31,
+                // just around one: times the smallest normals, products round across the boundary
+                3 => (0x3f7f_fff0 + rng.below(32)) | rng.below(2) << 31,
                 _ => rng.value(),
             };
         }
