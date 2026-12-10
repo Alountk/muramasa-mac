@@ -199,10 +199,21 @@ impl Mixer {
     }
 }
 
+/// Whether a stream error means the device plays no more: it is gone, or the stream must be rebuilt. Other errors
+/// are notices the stream survives (a reroute to a new default device, a glitch, no real-time priority).
+fn stops_the_stream(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::DeviceNotAvailable
+            | cpal::ErrorKind::StreamInvalidated
+            | cpal::ErrorKind::HostUnavailable
+    )
+}
+
 /// The host's output device, playing what [`Speaker::play`] is given.
 pub struct Speaker {
     mixer: Arc<Mutex<Mixer>>,
-    /// Set when the stream reports an error: the device no longer plays what is queued.
+    /// Set when the stream reports an error that stops it: the device no longer plays what is queued.
     failed: Arc<AtomicBool>,
     // Kept alive: dropping it stops the sound.
     _stream: cpal::Stream,
@@ -258,9 +269,11 @@ impl Speaker {
                 },
                 {
                     let failed = failed.clone();
-                    move |e| {
+                    move |e: cpal::Error| {
                         eprintln!("-- audio: {e}");
-                        failed.store(true, Ordering::Relaxed);
+                        if stops_the_stream(e.kind()) {
+                            failed.store(true, Ordering::Relaxed);
+                        }
                     }
                 },
                 None,
@@ -409,5 +422,17 @@ mod tests {
         out.clear();
         c.convert(&block(48000, 1, &[-16384, 16384]), &mut out);
         assert_eq!(out, vec![-0.5, -0.5, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn only_a_lost_device_or_stream_stops_the_sound() {
+        use cpal::ErrorKind::*;
+        for kind in [DeviceNotAvailable, StreamInvalidated, HostUnavailable] {
+            assert!(stops_the_stream(kind), "{kind:?}");
+        }
+        // Notices the stream survives: rerouted to a new default device, a glitch, no real-time priority, busy.
+        for kind in [DeviceChanged, Xrun, RealtimeDenied, DeviceBusy] {
+            assert!(!stops_the_stream(kind), "{kind:?}");
+        }
     }
 }
