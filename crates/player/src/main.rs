@@ -28,7 +28,7 @@
 //! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds, and the loudest sample the game
 //! output in them. The game's sound plays on the
 //! default output device; `MURAMASA_PLAYER_MUTE=1` turns it off. `MURAMASA_PLAYER_PCM=file` also writes the sound
-//! handed to the device to `file`, as raw 16-bit little-endian samples as the game output them (interleaved, at its
+//! handed to the device to `file` (when there is a device), as raw 16-bit little-endian samples as the game output them (interleaved, at its
 //! port's rate).
 //!
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
@@ -712,11 +712,6 @@ fn emulate(
     // The game's sound on the default output device, unless `MURAMASA_PLAYER_MUTE` is set or there is none.
     // The loudest sample handed to the speaker since the last stats line.
     let mut loudest: u16 = 0;
-    let mut pcm_file = std::env::var_os("MURAMASA_PLAYER_PCM").map(|path| {
-        std::io::BufWriter::new(
-            std::fs::File::create(&path).expect("MURAMASA_PLAYER_PCM: cannot create the file"),
-        )
-    });
     let mut speaker = if std::env::var_os("MURAMASA_PLAYER_MUTE").is_some() {
         None
     } else {
@@ -730,6 +725,22 @@ fn emulate(
                 None
             }
         }
+    };
+    // The file of `MURAMASA_PLAYER_PCM`, opened only when there is sound to write; unbuffered, so that what was
+    // written is there however the player ends. A file that cannot be created only turns the recording off.
+    let mut pcm_file = match (&speaker, std::env::var_os("MURAMASA_PLAYER_PCM")) {
+        (Some(_), Some(path)) => match std::fs::File::create(&path) {
+            Ok(file) => Some(file),
+            Err(e) => {
+                eprintln!("-- MURAMASA_PLAYER_PCM: cannot create the file ({e}); the sound is not recorded");
+                None
+            }
+        },
+        (None, Some(_)) => {
+            eprintln!("-- MURAMASA_PLAYER_PCM: there is no sound to record");
+            None
+        }
+        _ => None,
     };
     // `MURAMASA_PLAYER_SCENEINFO=5,40` prints what the 5th and the 40th scenes handed to the window are made of.
     let scene_info: Vec<u64> = std::env::var("MURAMASA_PLAYER_SCENEINFO")
@@ -841,14 +852,14 @@ fn emulate(
                 loudest = loudest.max(peak.unwrap_or(0));
                 if let Some(file) = &mut pcm_file {
                     use std::io::Write;
-                    for block in &blocks {
-                        let bytes: Vec<u8> =
-                            block.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-                        if file.write_all(&bytes).is_err() {
-                            eprintln!("-- MURAMASA_PLAYER_PCM: the file could not be written; no more is written");
-                            pcm_file = None;
-                            break;
-                        }
+                    let bytes: Vec<u8> = blocks
+                        .iter()
+                        .flat_map(|b| &b.samples)
+                        .flat_map(|s| s.to_le_bytes())
+                        .collect();
+                    if file.write_all(&bytes).is_err() {
+                        eprintln!("-- MURAMASA_PLAYER_PCM: the file could not be written; no more is written");
+                        pcm_file = None;
                     }
                 }
                 speaker.play(&blocks);

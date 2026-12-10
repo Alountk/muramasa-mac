@@ -160,6 +160,10 @@ impl Queue {
                 }
             }
         }
+        // Drained to the last sample: the next samples wait for the lead too.
+        if self.samples.is_empty() {
+            self.playing = false;
+        }
     }
 
     #[cfg(test)]
@@ -480,6 +484,19 @@ mod tests {
         q.push(&[7.0, 8.0]);
         q.fill(&mut two);
         assert_eq!(two, [5.0, 6.0]);
+    }
+
+    #[test]
+    fn a_queue_drained_to_the_last_sample_waits_for_its_lead_again() {
+        let mut q = Queue::new(16).with_lead(4);
+        q.push(&[1.0, 2.0, 3.0, 4.0]);
+        let mut four = [9.0; 4];
+        q.fill(&mut four);
+        assert_eq!(four, [1.0, 2.0, 3.0, 4.0]);
+        q.push(&[5.0, 6.0]);
+        let mut two = [9.0; 2];
+        q.fill(&mut two);
+        assert_eq!(two, [0.0, 0.0]);
     }
 
     #[test]

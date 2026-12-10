@@ -168,3 +168,104 @@ fn a_cleared_callback_is_not_called() {
     assert_eq!(r.update(), 0);
     assert_eq!(r.seen(), [0; 4]);
 }
+
+impl Rig {
+    /// A thread arriving at the update's stub, the call made, and where the thread then stands.
+    fn start_update(&mut self) -> Cpu {
+        let mut cpu = Cpu::new(UPDATE);
+        cpu.r[0] = self.ngs;
+        cpu.r[13] = STACK;
+        cpu.r[14] = 0x8100_0801;
+        self.system
+            .kernel
+            .call(SCE_NGS_SYSTEM_UPDATE, &mut cpu, &mut self.system.memory)
+            .unwrap();
+        cpu
+    }
+
+    /// The callback the thread stands in returns: its registers come back at the stub, and the update runs again.
+    fn return_from_callback(&mut self, cpu: &mut Cpu) {
+        cpu.r[15] = GUEST_RETURN_SENTINEL;
+        self.system.step(cpu).unwrap();
+        assert_eq!(cpu.r[15], UPDATE);
+        self.system.step(cpu).unwrap();
+    }
+}
+
+#[test]
+fn a_callback_return_keeps_a_reservation_cleared_meanwhile() {
+    let mut r = Rig::new();
+    let voice = r.ring();
+    assert_eq!(
+        r.kcall(
+            SCE_NGS_VOICE_SET_MODULE_CALLBACK,
+            [voice, 0, CALLBACK | 1, SEEN]
+        ),
+        0
+    );
+    assert_eq!(r.kcall(SCE_NGS_VOICE_PLAY, [voice, 0, 0, 0]), 0);
+    let mut cpu = Cpu::new(UPDATE);
+    cpu.r[0] = r.ngs;
+    cpu.r[13] = STACK;
+    cpu.r[14] = 0x8100_0801;
+    cpu.exclusive = Some(SEEN);
+    r.system
+        .kernel
+        .call(SCE_NGS_SYSTEM_UPDATE, &mut cpu, &mut r.system.memory)
+        .unwrap();
+    assert_eq!(cpu.r[15], CALLBACK);
+    // A thread switch while the callback runs clears the reservation.
+    cpu.exclusive = None;
+    cpu.r[15] = GUEST_RETURN_SENTINEL;
+    r.system.step(&mut cpu).unwrap();
+    assert_eq!((cpu.r[15], cpu.exclusive), (UPDATE, None));
+}
+
+#[test]
+fn a_competing_update_mixes_its_own_grain_while_a_callback_is_pending() {
+    let mut r = Rig::new();
+    let voice = r.ring();
+    assert_eq!(
+        r.kcall(
+            SCE_NGS_VOICE_SET_MODULE_CALLBACK,
+            [voice, 0, CALLBACK | 1, SEEN]
+        ),
+        0
+    );
+    assert_eq!(r.kcall(SCE_NGS_VOICE_PLAY, [voice, 0, 0, 0]), 0);
+    assert_eq!(r.start_update().r[15], CALLBACK, "buffer 0 done");
+    // Another update before that callback returns: it mixes the next grain, which finishes buffer 1.
+    let other = r.start_update();
+    assert_eq!(other.r[15], CALLBACK);
+    assert_eq!(r.system.memory.read_u32(other.r[0] + 16).unwrap(), 1);
+}
+
+#[test]
+fn a_queued_callback_is_not_called_once_its_registration_changed() {
+    let mut r = Rig::new();
+    let first = r.ring();
+    let second = r.ring();
+    for voice in [first, second] {
+        assert_eq!(
+            r.kcall(
+                SCE_NGS_VOICE_SET_MODULE_CALLBACK,
+                [voice, 0, CALLBACK | 1, SEEN]
+            ),
+            0
+        );
+        assert_eq!(r.kcall(SCE_NGS_VOICE_PLAY, [voice, 0, 0, 0]), 0);
+    }
+    let mut cpu = r.start_update();
+    assert_eq!(cpu.r[15], CALLBACK);
+    assert_eq!(r.system.memory.read_u32(cpu.r[0]).unwrap(), first);
+    // The first callback clears the second voice's.
+    assert_eq!(
+        r.kcall(SCE_NGS_VOICE_SET_MODULE_CALLBACK, [second, 0, 0, 0]),
+        0
+    );
+    r.return_from_callback(&mut cpu);
+    assert_eq!(
+        cpu.r[15], 0x8100_0800,
+        "the update returned without calling the cleared callback"
+    );
+}

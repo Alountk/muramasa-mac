@@ -12,6 +12,13 @@ use crate::ngs_hevag::{Hevag, FRAME_BYTES, FRAME_SAMPLES};
 use loader::Memory;
 use std::collections::VecDeque;
 
+/// The fastest a voice plays, as a multiple of the system's rate: far beyond any pitch the game sets (it sets 0.5 to
+/// 1), and a bound on the frames one grain decodes.
+const MAX_STEP: f64 = 16.0;
+/// Reads in a row that may give no frame (an ATRAC9 frame wholly inside the start skip, a skip being at most 65535
+/// samples), before a voice that gives nothing is ended.
+const MAX_IDLE_READS: u32 = 512;
+
 /// Which player a voice has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -139,17 +146,27 @@ impl Player {
         } else {
             1.0
         };
-        let step = frequency
+        let step = (frequency
             * if positive(source.pitch) {
                 f64::from(source.pitch)
             } else {
                 1.0
-            };
+            })
+        .min(MAX_STEP);
+        let mut idle = 0;
         for frame in out.iter_mut() {
             let i = self.position.floor() as usize;
             while !self.out_of_data && self.pending.len() < i + 2 {
+                let before = self.pending.len();
                 if !self.fill(memory, &source) {
                     self.out_of_data = true;
+                } else if self.pending.len() == before {
+                    idle += 1;
+                    if idle > MAX_IDLE_READS {
+                        self.out_of_data = true;
+                    }
+                } else {
+                    idle = 0;
                 }
             }
             let Some(&a) = self.pending.get(i) else {
@@ -165,8 +182,10 @@ impl Player {
         }
     }
 
-    /// Decodes or reads the next frames of the stream into `pending`; false when the buffers hold no more.
+    /// Decodes or reads the next frames of the stream into `pending`; false when the buffers hold no more, or when it
+    /// passes from buffer to buffer more often than there are buffers without finding anything to read in them.
     fn fill(&mut self, memory: &Memory, source: &Source) -> bool {
+        let mut passed = 0;
         loop {
             let b = source.buffers[self.buffer];
             if b.address == 0 || b.size == 0 {
@@ -177,14 +196,31 @@ impl Player {
                 self.skip = u32::from(b.start_skip);
                 self.frame_in_superframe = 0;
             }
+            // Less than one frame left is nothing to read.
+            let unit = match self.kind {
+                Kind::Pcm if source.hevag => (FRAME_BYTES * source.channels) as u32,
+                Kind::Pcm => 2 * source.channels as u32,
+                Kind::Atrac9 => 1,
+            };
+            if b.size - self.offset.min(b.size) < unit {
+                self.offset = b.size;
+            }
             if self.offset >= b.size {
-                self.finished.push(self.buffer as u32);
+                passed += 1;
+                if passed > source.buffers.len() + 1 {
+                    return false;
+                }
                 self.offset = 0;
                 self.entered = false;
-                if b.loops < 0 || self.loops_done < b.loops {
+                // A loop replays the buffer: the game hears of a buffer when the voice leaves it.
+                if b.loops < 0 {
+                    continue;
+                }
+                if self.loops_done < b.loops {
                     self.loops_done += 1;
                     continue;
                 }
+                self.finished.push(self.buffer as u32);
                 self.loops_done = 0;
                 match usize::try_from(b.next) {
                     Ok(next) if next < source.buffers.len() => self.buffer = next,

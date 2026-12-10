@@ -112,11 +112,30 @@ pub struct Ngs {
     master_output: HashMap<u32, Vec<i16>>,
     /// (voice, module) -> the module callback and its user data.
     callbacks: HashMap<(u32, u32), (u32, u32)>,
-    /// System -> the callbacks of its update still to call (function, `SceNgsCallbackInfo`). While a system has an
-    /// entry, its update is delivering them: the call runs again after each and mixes nothing more.
-    pending_callbacks: HashMap<u32, std::collections::VecDeque<(u32, Vec<u8>)>>,
+    /// Voice -> which play it is in (a number no other play has had), so that a callback queued in one play is not
+    /// called in another.
+    plays: HashMap<u32, u64>,
+    plays_started: u64,
     /// Behind a cell so that an observer holding the system only to read it can take the lines.
     trace: Option<std::cell::RefCell<Trace>>,
+}
+
+/// A module callback a grain raised, to call once the grain is mixed.
+#[derive(Debug, Clone)]
+pub(crate) struct Notification {
+    function: u32,
+    user_data: u32,
+    voice: u32,
+    play: u64,
+    buffer: u32,
+}
+
+/// An update calling its callbacks: the system and the callbacks still to call, handed back to the update's run
+/// after each callback returns (see `Res::CallGuest`).
+#[derive(Debug)]
+pub(crate) struct Resume {
+    system: u32,
+    queue: std::collections::VecDeque<Notification>,
 }
 
 /// A voice that was played.
@@ -195,7 +214,7 @@ impl Kernel {
         self.ngs.gains.remove(&handle);
         self.ngs.master_output.remove(&handle);
         self.ngs.callbacks.retain(|key, _| key.0 != handle);
-        self.ngs.pending_callbacks.remove(&handle);
+        self.ngs.plays.remove(&handle);
         // What the trace remembers of the object ends with it: a handle given out again is a new object.
         if let Some(t) = self.ngs.trace.as_mut() {
             let t = t.get_mut();
@@ -290,7 +309,7 @@ impl Kernel {
         &mut self,
         system: u32,
         memory: &Memory,
-    ) -> std::collections::VecDeque<(u32, Vec<u8>)> {
+    ) -> std::collections::VecDeque<Notification> {
         let mut callbacks = std::collections::VecDeque::new();
         let (grain, rate) = self
             .ngs
@@ -329,14 +348,15 @@ impl Kernel {
             }
             let finished = std::mem::take(&mut player.finished);
             if let Some(&(function, user_data)) = self.ngs.callbacks.get(&(voice, 0)) {
-                let rack = self.ngs.voices.get(&voice).copied().unwrap_or(0);
+                let play = self.ngs.plays.get(&voice).copied().unwrap_or(0);
                 for buffer in finished {
-                    // `SceNgsCallbackInfo`: voice, rack, module, reason, second reason, pointer, user data.
-                    let info: Vec<u8> = [voice, rack, 0, 1, buffer, 0, user_data]
-                        .iter()
-                        .flat_map(|w| w.to_le_bytes())
-                        .collect();
-                    callbacks.push_back((function, info));
+                    callbacks.push_back(Notification {
+                        function,
+                        user_data,
+                        voice,
+                        play,
+                        buffer,
+                    });
                 }
             }
             if params.is_none() || player.ended() {
@@ -609,21 +629,40 @@ impl Kernel {
             }
             SCE_NGS_SYSTEM_UPDATE => {
                 if !self.ngs.systems.contains(&a0) {
+                    // A system released while its update called back: what that update had left goes with it.
+                    let uid = self.cur_uid();
+                    self.resuming.remove(&uid);
                     return ret(ERR_INVALID_HANDLE);
                 }
-                // Delivering the update's callbacks, one per run of the call.
-                let queue = match self.ngs.pending_callbacks.remove(&a0) {
-                    Some(queue) => queue,
-                    None => self.ngs_mix(a0, memory),
+                // The run after one of this update's callbacks goes on with its queue; any other run mixes a grain.
+                let uid = self.cur_uid();
+                let mut queue = match self.resuming.remove(&uid) {
+                    Some(r) if r.system == a0 => r.queue,
+                    _ => self.ngs_mix(a0, memory),
                 };
-                let mut queue = queue;
-                match queue.pop_front() {
-                    Some((function, data)) => {
-                        self.ngs.pending_callbacks.insert(a0, queue);
-                        Ok(Some(Res::CallGuest { function, data }))
-                    }
-                    None => ret(0),
+                // One callback per run, each still as it was raised: its voice alive, in the same play, with the same
+                // callback (an earlier callback may have changed any of these).
+                while let Some(n) = queue.pop_front() {
+                    let current = self.ngs.voices.get(&n.voice).copied().filter(|_| {
+                        self.ngs.plays.get(&n.voice) == Some(&n.play)
+                            && self.ngs.callbacks.get(&(n.voice, 0))
+                                == Some(&(n.function, n.user_data))
+                    });
+                    let Some(rack) = current else {
+                        continue;
+                    };
+                    // `SceNgsCallbackInfo`: voice, rack, module, reason, second reason, pointer, user data.
+                    let data = [n.voice, rack, 0, 1, n.buffer, 0, n.user_data]
+                        .iter()
+                        .flat_map(|w| w.to_le_bytes())
+                        .collect();
+                    return Ok(Some(Res::CallGuest {
+                        function: n.function,
+                        data,
+                        resume: Some(Resume { system: a0, queue }),
+                    }));
                 }
+                ret(0)
             }
             // `sceNgsRackInit(system, const SceNgsBufferInfo *buffer, const SceNgsRackDescription *desc, rack *out)`:
             // the description's voice count is its second word.
@@ -723,6 +762,8 @@ impl Kernel {
                 match nid {
                     // A player starts from its first buffer.
                     SCE_NGS_VOICE_PLAY => {
+                        self.ngs.plays_started += 1;
+                        self.ngs.plays.insert(a0, self.ngs.plays_started);
                         let player = match self.ngs_voice_definition(a0) {
                             Some(ATRAC9) => Some(Player::new(Kind::Atrac9)),
                             Some(TEMPLATE1) => Some(Player::new(Kind::Pcm)),

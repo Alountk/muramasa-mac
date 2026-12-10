@@ -147,8 +147,12 @@ pub(crate) enum Res {
     Exit(i32, bool),
     /// Call the guest function `function` (a library callback) with `data` copied onto the thread's stack and its
     /// address in `r0`. When the function returns, the thread's registers come back as they were at the stub and the
-    /// kernel call runs again, which then knows the callback was delivered.
-    CallGuest { function: u32, data: Vec<u8> },
+    /// kernel call runs again, with `resume` (what it still had to do) handed back to that one run.
+    CallGuest {
+        function: u32,
+        data: Vec<u8>,
+        resume: Option<ngs::Resume>,
+    },
 }
 
 /// How a kernel call ended for the calling thread.
@@ -197,7 +201,9 @@ pub struct Kernel {
     trophy_dialog: bool,
     ngs: ngs::Ngs,
     /// Per thread, the registers saved at each kernel call that is calling a guest function, innermost last.
-    guest_calls: HashMap<u32, Vec<Cpu>>,
+    guest_calls: HashMap<u32, Vec<(Cpu, Option<ngs::Resume>)>>,
+    /// Per thread, what a kernel call whose guest call just returned still has to do, for its run again.
+    resuming: HashMap<u32, ngs::Resume>,
     audio: audio::AudioOut,
     patchers: patcher::Patchers,
     /// Address of the executable's process parameter block (`sceKernelGetProcessParam`), once it is loaded.
@@ -259,6 +265,7 @@ impl Kernel {
             gxm: gxm::Gxm::default(),
             ngs: ngs::Ngs::default(),
             guest_calls: HashMap::new(),
+            resuming: HashMap::new(),
             audio: audio::AudioOut::default(),
             patchers: patcher::Patchers::default(),
             draws: draw::Draws::default(),
@@ -541,14 +548,18 @@ impl Kernel {
                 self.exit_current(status, delete);
                 return Ok(Flow::Done);
             }
-            Res::CallGuest { function, data } => {
+            Res::CallGuest {
+                function,
+                data,
+                resume,
+            } => {
                 let saved = cpu.clone();
                 let sp = cpu.r[13].wrapping_sub(data.len() as u32 + 7) & !7;
                 memory.write(sp, &data).map_err(Error::Memory)?;
                 self.guest_calls
                     .entry(self.cur_uid())
                     .or_default()
-                    .push(saved);
+                    .push((saved, resume));
                 cpu.r[0] = sp;
                 cpu.r[13] = sp;
                 cpu.r[14] = GUEST_RETURN_SENTINEL | 1;
@@ -568,7 +579,8 @@ impl Kernel {
     /// stub, so the kernel call runs again. False when the thread made no such call (a stray return to the sentinel).
     pub(crate) fn guest_call_returned(&mut self, cpu: &mut Cpu) -> bool {
         let uid = self.cur_uid();
-        let Some(saved) = self.guest_calls.get_mut(&uid).and_then(|calls| calls.pop()) else {
+        let Some((saved, resume)) = self.guest_calls.get_mut(&uid).and_then(|calls| calls.pop())
+        else {
             return false;
         };
         if self
@@ -578,7 +590,14 @@ impl Kernel {
         {
             self.guest_calls.remove(&uid);
         }
+        // The registers are the stub's, but the exclusive monitor stays as it is now: a reservation cleared while the
+        // callback ran (by a thread switch) must not come back.
+        let exclusive = cpu.exclusive;
         *cpu = saved;
+        cpu.exclusive = exclusive;
+        if let Some(resume) = resume {
+            self.resuming.insert(uid, resume);
+        }
         true
     }
 

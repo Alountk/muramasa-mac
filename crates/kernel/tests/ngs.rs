@@ -790,7 +790,8 @@ fn an_atrac9_voice_whose_data_does_not_decode_ends() {
     assert_eq!(m.state(voice), 0);
 }
 
-/// With `MURAMASA_AT9_DIR` naming the ATRAC9 reference files (see `crates/atrac9/tools/README.md`), an ATRAC9 voice
+/// With `MURAMASA_AT9_DIR` naming the ATRAC9 reference files (see `crates/atrac9/tools/README.md`; the first stereo one
+/// is used, and its first 0xc00 bytes), an ATRAC9 voice
 /// plays a real stream: what the master bus gives is the decoder's output after the buffer's start skip.
 #[test]
 fn an_atrac9_voice_plays_its_stream_after_the_start_skip() {
@@ -798,7 +799,22 @@ fn an_atrac9_voice_plays_its_stream_after_the_start_skip() {
         eprintln!("skipped: MURAMASA_AT9_DIR is not set");
         return;
     };
-    let bytes = std::fs::read(std::path::Path::new(&dir).join("0000.at9")).unwrap();
+    // The first stereo stream, by name, of those `crates/atrac9/tools/extract.py` writes (`2ch_NN.at9`).
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "at9"))
+        .collect();
+    names.sort();
+    let stereo = |bytes: &[u8]| {
+        let fmt_at = bytes.windows(4).position(|w| w == b"fmt ")? + 8;
+        Some(u16::from_le_bytes([bytes[fmt_at + 2], bytes[fmt_at + 3]]) == 2)
+    };
+    let bytes = names
+        .iter()
+        .map(|p| std::fs::read(p).unwrap())
+        .find(|b| stereo(b) == Some(true))
+        .expect("MURAMASA_AT9_DIR holds no stereo .at9 file");
     let data_at = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
     let fmt_at = bytes.windows(4).position(|w| w == b"fmt ").unwrap() + 8;
     let config: [u8; 4] = bytes[fmt_at + 44..fmt_at + 48].try_into().unwrap();
@@ -963,4 +979,52 @@ fn a_patch_pans_a_mono_voice_with_the_first_row_of_its_gains() {
     m.patch(voice, Some([0.25, 0.5, 0.0, 0.0]));
     m.play(voice);
     assert_eq!(m.update()[0], [250, 500]);
+}
+
+/// A template 1 voice playing 16-bit stereo `buffers` of (address, bytes, links word), at `pitch` times 48 kHz.
+fn linked(m: &mut Mix, buffers: &[(u32, u32, u32)], pitch: f32) -> u32 {
+    let voice = m.voice(SCE_NGS_VOICE_DEF_GET_TEMPLATE1);
+    let mut words = vec![0u32; 21];
+    words[0] = 0x0101_5ce6;
+    words[1] = 0x54;
+    for (i, &(address, size, links)) in buffers.iter().enumerate() {
+        words[2 + 3 * i..5 + 3 * i].copy_from_slice(&[address, size, links]);
+    }
+    words[14] = 48000.0f32.to_bits();
+    words[15] = pitch.to_bits();
+    words[19] = 0x0001_0002;
+    m.params(voice, 0, &words);
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    voice
+}
+
+#[test]
+fn a_ring_of_buffers_too_small_for_a_frame_ends_the_voice() {
+    let mut m = Mix::new();
+    let voice = linked(&mut m, &[(DATA, 2, 0x0001_0000), (DATA + 4, 2, 0)], 1.0);
+    assert_eq!(m.update(), vec![[0, 0]; 256]);
+    assert_eq!(m.state(voice), 0);
+}
+
+#[test]
+fn a_huge_playback_rate_is_held_to_a_bound() {
+    let mut m = Mix::new();
+    m.samples(DATA, &ramp(1));
+    // A buffer that plays round forever, at a billion times its rate: the update still returns.
+    let voice = linked(&mut m, &[(DATA, 0x400, 0)], 1.0e9);
+    m.update();
+    assert_eq!(m.state(voice), STATE_ACTIVE);
+}
+
+#[test]
+fn a_buffer_that_loops_without_end_plays_on() {
+    let mut m = Mix::new();
+    m.samples(DATA, &[[7, -7]]);
+    // One frame, looped forever (a loop count of -1): more loops than a 16-bit count holds.
+    let voice = linked(&mut m, &[(DATA, 4, 0xffff_ffff)], 1.0);
+    for _ in 0..130 {
+        assert_eq!(m.update()[255], [7, -7]);
+    }
+    assert_eq!(m.state(voice), STATE_ACTIVE);
 }
