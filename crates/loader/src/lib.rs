@@ -86,14 +86,39 @@ impl Memory {
         self.code_pages[page >> 6] |= 1 << (page & 63);
     }
 
-    /// Whether any watched page was written, or the mapping changed, since the last [`Memory::take_code_writes`].
+    /// Notes that the `len` bytes at `va` were mapped or unmapped: the watched pages among them are reported as
+    /// written. Code anywhere else is untouched, so a translator keeps it (a game allocates and frees data buffers
+    /// several times a second).
+    fn remapped(&mut self, va: u32, len: usize) {
+        if self.code_pages.is_empty() || len == 0 {
+            return;
+        }
+        let first = (va >> 12) as usize;
+        let last = ((u64::from(va) + len as u64 - 1).min(u64::from(u32::MAX)) >> 12) as usize;
+        for page in first..=last {
+            if self.code_pages[page >> 6] >> (page & 63) & 1 != 0 {
+                self.code_written.push(page as u32);
+            }
+        }
+        self.bound_code_writes();
+    }
+
+    /// Nobody is listening (the translator has not run for a while): do not grow without bound.
+    fn bound_code_writes(&mut self) {
+        if self.code_written.len() > 4096 {
+            self.code_written.clear();
+            self.code_flush = true;
+        }
+    }
+
+    /// Whether any watched page was written, mapped or unmapped since the last [`Memory::take_code_writes`].
     #[inline]
     pub fn code_written(&self) -> bool {
         self.code_flush || !self.code_written.is_empty()
     }
 
-    /// The watched pages written since the last call, and whether the mapping changed (every watched page is then
-    /// suspect). Both are cleared.
+    /// The watched pages written, mapped or unmapped since the last call, and whether every watched page is suspect
+    /// instead (a huge write, or too many reports left unread). Both are cleared.
     pub fn take_code_writes(&mut self) -> (Vec<u32>, bool) {
         (
             std::mem::take(&mut self.code_written),
@@ -158,11 +183,7 @@ impl Memory {
                 self.code_written.push(page as u32);
             }
         }
-        // Nobody is listening (the translator has not run for a while): do not grow without bound.
-        if self.code_written.len() > 4096 {
-            self.code_written.clear();
-            self.code_flush = true;
-        }
+        self.bound_code_writes();
     }
 
     /// Maps `size` zero bytes at `base`.
@@ -178,7 +199,7 @@ impl Memory {
         }
         // Regions never overlap, and they are kept in address order so an access finds its region by bisection.
         let at = self.regions.partition_point(|r| r.base < base);
-        self.code_flush |= !self.code_pages.is_empty();
+        self.remapped(base, size as usize);
         if self.stamps.is_empty() {
             self.stamps = vec![0; 1 << 20];
         }
@@ -267,8 +288,8 @@ impl Memory {
         self.regions.retain(|r| r.base != base);
         for (base, len) in gone {
             self.stamp(base, len);
+            self.remapped(base, len);
         }
-        self.code_flush |= !self.code_pages.is_empty();
         self.regions.len() != before
     }
 

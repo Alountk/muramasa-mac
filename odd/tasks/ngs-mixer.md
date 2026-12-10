@@ -35,3 +35,6 @@ Branch: one PR per task, stacked to main. Delivery: stacked-to-main, one PR at a
 - L15 2026-12-10 (user): "aaok", to the recommendation to leave the 100 ms lead as it is, merge #126 once CodeRabbit is clean, and open the slowdown at scene changes as a task of its own (T6), rather than raising the lead to about 250 ms.
 - L16 2026-12-10 (user): "puede replicar el bug, facilmente. Cuando cargo la partida, y voy a la otra escena se corta el sonido. Luego si vuelvo a la escena anterior y de nuevo vuelvo a la otra ya no lo hace. Pero si repito el proceso una vez más lo vuelve hacer. y eso es todo el rato."
 - L17 2026-12-10: cause: the pacer forgave lags over 50 ms, so the 100 ms sound queue was never refilled after a stall. `MAX_LAG_US` is now the lead. Same scripted session: gaps 1452 ms -> 172 ms.
+- L18 2026-12-10 (user): "si cambio la escena muy seguida tarde o temprano consigo provocar el corte, si que es verdad que tengo que hacerlo mucho."
+- L19 2026-12-10 (user): "vamos a por el parón ese que nos queda"
+- L20 2026-12-11: first cause: any `map`/`unmap` flushed the whole JIT cache (postmortem 021). Fixed; time lost in a scripted 110 s session 3.0 s -> 0.8 s. A burst of guest work every ~1.8 s remains.
