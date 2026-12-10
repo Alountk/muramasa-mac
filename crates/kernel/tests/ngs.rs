@@ -577,7 +577,7 @@ impl Mix {
         voice
     }
 
-    /// A patch from `voice` to the master bus with `gains` (`matrix[out][in]`, row by row).
+    /// A patch from `voice` to the master bus with `gains` (`matrix[in][out]`, row by row).
     fn patch(&mut self, voice: u32, gains: Option<[f32; 4]>) -> u32 {
         for (i, w) in [voice, 0, 0, self.master, 0].iter().enumerate() {
             self.r
@@ -943,4 +943,24 @@ fn a_hevag_frame_flagged_7_is_silence() {
     let out = m.update();
     assert_eq!(&out[..28], &mono(&[0; 28])[..]);
     assert_eq!(out[28], [4096, 4096]);
+}
+
+#[test]
+fn a_patch_pans_a_mono_voice_with_the_first_row_of_its_gains() {
+    let mut m = Mix::new();
+    let samples: Vec<[i16; 2]> = (0..128).map(|_| [1000, 1000]).collect();
+    m.samples(DATA, &samples);
+    let voice = m.pcm(&[(DATA, 0x200, -1)], 48000.0);
+    m.params(voice, 0, &{
+        let mut words = vec![0u32; 21];
+        words[..5].copy_from_slice(&[0x0101_5ce6, 0x54, DATA, 0x200, 0xffff_0000]);
+        words[14] = 48000.0f32.to_bits();
+        words[15] = 1.0f32.to_bits();
+        words[19] = 0x0001_0001;
+        words
+    });
+    // As the game pans its mono sound effects: the input's gains to the left and to the right.
+    m.patch(voice, Some([0.25, 0.5, 0.0, 0.0]));
+    m.play(voice);
+    assert_eq!(m.update()[0], [250, 500]);
 }

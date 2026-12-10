@@ -77,7 +77,7 @@ Since voices report themselves active and play their buffers (2026-12-10), a voi
   - It starts each superframe at its boundary.
   - A frame that does not decode ends the voice.
 - **Playback at another rate:** the rate is the frequency times the word after it, resampled linearly. The word after it is 1.0 for the music and between about 0.5 and 0.7 for the template 1 sound effects, which are mono HE-VAG ADPCM (`01000001` in place of `00010002`: channels in the low byte, format in the high byte, 1 for HE-VAG). Their buffers hold 16-byte frames: as 16-bit samples, two samples in a row differed by about 13 000 on average, which is noise. Each frame gives 28 samples; its filter index is split across its first two bytes (up to 127), and flag 7 makes it silence. The filters are vgmstream's (ISC).
-- **Patches:** each patch adds its source's output, through its `matrix[out][in]` gains, to its destination's input. A patch whose gains were never set carries nothing.
+- **Patches:** each patch adds its source's output, through its gains, to its destination's input. The gains are `matrix[in][out]`: a mono sound effect pans with its first row (`0.269 0.429 0 0`). `ngs.h` names them `matrix[out][in]`, but read that way such a patch sent the whole effect, summed, to the left channel. In a recorded fight the left channel clipped 4789 times and the right none. A patch whose gains were never set carries nothing.
 - **The master bus:** its input, clamped to 16 bits, is its module 1 state data.
 - **The effect busses give nothing yet.**
 - **Module callbacks:**

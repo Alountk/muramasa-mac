@@ -105,7 +105,8 @@ pub struct Ngs {
     system_params: HashMap<u32, (u32, u32)>,
     /// Voices that were played and have not stopped.
     playing: HashMap<u32, Playing>,
-    /// Patch handle -> its gains, `matrix[out][in]` row by row. A route starts with none.
+    /// Patch handle -> its gains, row by row. The game uses them as `matrix[in][out]` (a mono sound effect pans with
+    /// its first row, `a b 0 0`), though `ngs.h` names them `matrix[out][in]`. A route starts with none.
     gains: HashMap<u32, [f32; 4]>,
     /// Master bus voice -> its last grain, interleaved stereo.
     master_output: HashMap<u32, Vec<i16>>,
@@ -353,8 +354,8 @@ impl Kernel {
                 .entry(setup[3])
                 .or_insert_with(|| vec![[0.0; 2]; grain]);
             for (to, from) in input.iter_mut().zip(source) {
-                to[0] += g[0] * from[0] + g[1] * from[1];
-                to[1] += g[2] * from[0] + g[3] * from[1];
+                to[0] += g[0] * from[0] + g[2] * from[1];
+                to[1] += g[1] * from[0] + g[3] * from[1];
             }
         }
         for &voice in &voices {
