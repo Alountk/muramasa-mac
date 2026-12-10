@@ -253,7 +253,104 @@ pub fn dimensions(words: [u32; 4]) -> Option<(usize, usize)> {
 
 /// Decodes the base level of the texture the four control words describe, reading its data from `memory`.
 /// `None` for a type, format or size that is not supported yet, or data that is not readable.
+///
+/// The game binds the same textures scene after scene, and decoding them was a third of the emulator thread's time in
+/// combat, so a decoded texture is kept (per thread) with a hash of the bytes it was decoded from: the same control
+/// words over the same bytes give the stored picture, and bytes the game has rewritten are decoded again.
 pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
+    let (addr, len) = source(words)?;
+    let data = memory.read(addr, len).ok()?;
+    let fingerprint = fingerprint(data);
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(entry) = cache.entries.get(&words) {
+            if entry.fingerprint == fingerprint {
+                return Some(entry.texture.clone());
+            }
+        }
+        let texture = decode_uncached(words, memory)?;
+        let bytes = texture.rgba.len();
+        if cache.bytes + bytes > CACHE_LIMIT {
+            cache.entries.clear();
+            cache.bytes = 0;
+        }
+        cache.bytes += bytes;
+        if let Some(old) = cache.entries.insert(
+            words,
+            Cached {
+                fingerprint,
+                texture: texture.clone(),
+            },
+        ) {
+            cache.bytes -= old.texture.rgba.len();
+        }
+        Some(texture)
+    })
+}
+
+/// The decoded textures kept at most this many bytes (RGBA), then the cache starts again.
+const CACHE_LIMIT: usize = 256 << 20;
+
+struct Cached {
+    fingerprint: u64,
+    texture: Texture,
+}
+
+#[derive(Default)]
+struct Cache {
+    entries: std::collections::HashMap<[u32; 4], Cached>,
+    bytes: usize,
+}
+
+thread_local! {
+    static CACHE: std::cell::RefCell<Cache> = std::cell::RefCell::new(Cache::default());
+}
+
+/// A 64-bit hash of `data`: each eight bytes are folded in with a 64 x 64 -> 128-bit multiplication whose halves are
+/// XORed (as wyhash does), so that a change in one word cannot be undone by a change in the next. It is not a
+/// cryptographic hash: the game's own memory is what it is run on.
+fn fingerprint(data: &[u8]) -> u64 {
+    const K: [u64; 2] = [0xa076_1d64_78bd_642f, 0xe703_7ed1_a0b4_28db];
+    fn fold(a: u64, b: u64) -> u64 {
+        let product = u128::from(a) * u128::from(b);
+        product as u64 ^ (product >> 64) as u64
+    }
+    let mut h = K[0] ^ data.len() as u64;
+    let mut chunks = data.chunks_exact(8);
+    for c in &mut chunks {
+        h = fold(h ^ u64::from_le_bytes(c.try_into().unwrap()), K[1]);
+    }
+    let mut tail = [0u8; 8];
+    tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+    fold(h ^ u64::from_le_bytes(tail), K[0])
+}
+
+/// Where the data of the texture lies and how long it is, for the types and formats `decode_uncached` reads.
+fn source(words: [u32; 4]) -> Option<(u32, usize)> {
+    let base = (words[1] >> 24) & 0x1f;
+    let extended = words[0] >> 31 == 1;
+    let (width, height) = dimensions(words)?;
+    if width.checked_mul(height)? > MAX_TEXELS {
+        return None;
+    }
+    let len = if extended && matches!(base, BC1 | BC2 | BC3) {
+        if width % 4 != 0 || height % 4 != 0 {
+            return None;
+        }
+        (width / 4) * (height / 4) * if base == BC1 { 8 } else { 16 }
+    } else {
+        let bytes_per_texel = match base {
+            FORMAT_U8 => 1,
+            FORMAT_U8U8 => 2,
+            FORMAT_U8U8U8U8 => 4,
+            _ => return None,
+        };
+        width * height * bytes_per_texel
+    };
+    Some((words[2] & !3, len))
+}
+
+fn decode_uncached(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     let kind = words[1] >> 29;
     let base = (words[1] >> 24) & 0x1f;
     let extended = words[0] >> 31 == 1;
@@ -379,5 +476,105 @@ mod filter_tests {
         // Measured: descriptor word 0 of the game's textures and of the colour buffers it samples.
         assert!(is_linear([0x8002_1400, 0, 0, 0]));
         assert!(!is_linear([0x0002_0000, 0, 0, 0]));
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    /// A 4 x 4 `U8U8U8U8` linear texture at 0x1000 whose first texel is `first`.
+    fn memory_with(first: [u8; 4]) -> Memory {
+        let mut memory = Memory::default();
+        memory.map(0x1000, 0x1000).unwrap();
+        let mut data = vec![7u8; 64];
+        data[..4].copy_from_slice(&first);
+        memory.write(0x1000, &data).unwrap();
+        memory
+    }
+
+    const WORDS: [u32; 4] = [
+        0,
+        TYPE_LINEAR << 29 | FORMAT_U8U8U8U8 << 24 | 3 << 12 | 3,
+        0x1000,
+        0,
+    ];
+
+    #[test]
+    fn a_texture_bound_again_is_the_one_decoded_before() {
+        let memory = memory_with([1, 2, 3, 4]);
+        let first = decode(WORDS, &memory).unwrap();
+        assert_eq!(decode(WORDS, &memory).unwrap(), first);
+        assert_eq!(first, decode_uncached(WORDS, &memory).unwrap());
+    }
+
+    #[test]
+    fn bytes_the_game_rewrote_are_decoded_again() {
+        let mut memory = memory_with([1, 2, 3, 4]);
+        let before = decode(WORDS, &memory).unwrap();
+        memory.write(0x1000, &[9, 9, 9, 9]).unwrap();
+        let after = decode(WORDS, &memory).unwrap();
+        assert_ne!(after, before);
+        assert_eq!(after, decode_uncached(WORDS, &memory).unwrap());
+        // A change in the last byte of the data counts as well.
+        memory.write(0x103f, &[1]).unwrap();
+        assert_eq!(
+            decode(WORDS, &memory).unwrap(),
+            decode_uncached(WORDS, &memory).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_change_in_the_odd_bytes_after_the_last_whole_word_is_seen() {
+        // 3 x 3 texels of one byte: nine bytes, the ninth outside the eight-byte words.
+        let words = [
+            0,
+            TYPE_LINEAR << 29 | FORMAT_U8 << 24 | 2 << 12 | 2,
+            0x1000,
+            0,
+        ];
+        let mut memory = memory_with([1, 2, 3, 4]);
+        let before = decode(words, &memory).unwrap();
+        memory.write(0x1008, &[200]).unwrap();
+        let after = decode(words, &memory).unwrap();
+        assert_ne!(after, before);
+        assert_eq!(after, decode_uncached(words, &memory).unwrap());
+    }
+
+    #[test]
+    fn two_changes_that_could_cancel_in_a_weak_mixer_are_both_seen() {
+        // 3 x 3 texels of one byte; bytes 7 and 8 set to 0x80 and 0x10 together (the pair that cancelled in the first
+        // hash this cache used), and each of them alone.
+        let words = [
+            0,
+            TYPE_LINEAR << 29 | FORMAT_U8 << 24 | 2 << 12 | 2,
+            0x1000,
+            0,
+        ];
+        let mut memory = Memory::default();
+        memory.map(0x1000, 0x1000).unwrap();
+        memory.write(0x1000, &[0u8; 9]).unwrap();
+        let zeros = decode(words, &memory).unwrap();
+        memory.write(0x1007, &[0x80, 0x10]).unwrap();
+        let both = decode(words, &memory).unwrap();
+        assert_ne!(both, zeros);
+        assert_eq!(both, decode_uncached(words, &memory).unwrap());
+        assert_ne!(
+            fingerprint(&[0, 0, 0, 0, 0, 0, 0, 0x80, 0x10]),
+            fingerprint(&[0; 9])
+        );
+    }
+
+    #[test]
+    fn the_source_length_is_what_the_decoder_reads() {
+        assert_eq!(source(WORDS), Some((0x1000, 64)));
+        // BC1 4 x 4: one block of eight bytes.
+        let bc1 = [
+            1 << 31,
+            TYPE_LINEAR << 29 | BC1 << 24 | 3 << 12 | 3,
+            0x1000,
+            0,
+        ];
+        assert_eq!(source(bc1), Some((0x1000, 8)));
     }
 }
