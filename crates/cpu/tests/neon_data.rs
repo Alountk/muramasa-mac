@@ -728,3 +728,29 @@ fn vcvt_integer_to_float_rounds_to_nearest_and_works_on_four_lanes() {
     assert_eq!(getf(&c, 0), [1.0, 2.0]);
     assert_eq!(getf(&c, 1), [3.0, 4.0]);
 }
+
+#[test]
+fn a_product_just_under_the_smallest_normal_is_flushed_before_rounding() {
+    // vmul.f32 d0, d1, d2: 0x00800000 * 0x3f7fffff is just under the smallest normal and would round up to it;
+    // flush-to-zero looks at the exact product, so the lane is zero. Times one it stays the smallest normal.
+    let code = three(1, 0, 13, 1, 0, REGS);
+    let lanes = |hi: u32, lo: u32| u64::from(hi) << 32 | u64::from(lo);
+    assert_eq!(
+        on_d(
+            code,
+            0,
+            lanes(0x0080_0000, 0x8080_0000),
+            lanes(0x3f7f_ffff, 0x3f7f_ffff)
+        ),
+        lanes(0, 0x8000_0000)
+    );
+    assert_eq!(
+        on_d(
+            code,
+            0,
+            lanes(0x0080_0000, 0x8080_0000),
+            lanes(0x3f80_0000, 0x3f80_0000)
+        ),
+        lanes(0x0080_0000, 0x8080_0000)
+    );
+}

@@ -2122,11 +2122,13 @@ mod tests {
         cpu.r[13] = DATA + 0x800;
         cpu.r[14] = CODE | 1;
         for word in cpu.s.iter_mut() {
-            *word = match rng.below(6) {
+            *word = match rng.below(7) {
                 // ordinary floats and doubles, so the arithmetic is not all NaNs and denormals
                 0 | 1 => ((rng.below(4000) as f32 - 2000.0) / 8.0).to_bits(),
                 // denormals and the smallest normals, either sign: where flush-to-zero shows
                 2 => rng.below(0x0180_0000) | rng.below(2) << 31,
+                // just around one: times the smallest normals, products round across the boundary
+                3 => (0x3f7f_fff0 + rng.below(32)) | rng.below(2) << 31,
                 _ => rng.value(),
             };
         }

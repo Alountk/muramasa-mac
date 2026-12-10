@@ -241,10 +241,10 @@ impl Cpu {
                         (13, 0, 0) => bits_of(if sub { p - q } else { p + q }),
                         (13, 0, 1) if sub => bits_of((p - q).abs()),
                         (13, 1, 0) => {
-                            let product = fz(p * q);
+                            let product = mul(p, q);
                             bits_of(if sub { r - product } else { r + product })
                         }
-                        (13, 1, 1) if !sub => bits_of(p * q),
+                        (13, 1, 1) if !sub => bits_of(mul(p, q)),
                         (14, 0, 0) if !sub => mask(p == q),
                         (14, 0, 1) => mask(if sub { p > q } else { p >= q }),
                         (15, 1, 0) => {
@@ -255,10 +255,10 @@ impl Cpu {
                                 std_bits(if zero_inf {
                                     1.5
                                 } else {
-                                    (3.0 - fz(p * q)) / 2.0
+                                    (3.0 - mul(p, q)) / 2.0
                                 })
                             } else {
-                                std_bits(if zero_inf { 2.0 } else { 2.0 - fz(p * q) })
+                                std_bits(if zero_inf { 2.0 } else { 2.0 - mul(p, q) })
                             }
                         }
                         (15, 0, 0) => {
@@ -505,7 +505,7 @@ impl Cpu {
             let (inputs, accum) = (f32_lanes(x), f32_lanes(acc));
             let mut out = [0u32; 4];
             for i in 0..(if quad { 4 } else { 2 }) {
-                let product = fz(inputs[i] * scalar);
+                let product = mul(inputs[i], scalar);
                 out[i] = match opcode >> 2 {
                     0 => std_bits(accum[i] + product),
                     1 => std_bits(accum[i] - product),
@@ -791,6 +791,22 @@ fn fz(v: f32) -> f32 {
         f32::from_bits(v.to_bits() & 0x8000_0000)
     } else {
         v
+    }
+}
+
+/// A product under the standard FPSCR value: flush-to-zero looks at the exact result, before rounding (the manual's
+/// `FPRoundBase`), so a product just below the smallest normal that would round up to it is still a zero. The
+/// product of two singles is exact as a double.
+fn mul(p: f32, q: f32) -> f32 {
+    let exact = f64::from(p) * f64::from(q);
+    if exact != 0.0 && exact.abs() < f64::from(f32::MIN_POSITIVE) {
+        if exact < 0.0 {
+            -0.0
+        } else {
+            0.0
+        }
+    } else {
+        fz(p * q)
     }
 }
 
