@@ -24,10 +24,12 @@
 //! window, drawn by the CPU renderer as `<n>.png`; the window may show only the newest of two published between
 //! its updates) repeat and inspect a session. `MURAMASA_PLAYER_EVERY=N` (default 1) prepares every Nth presented
 //! frame. The game's clock is held to the wall clock; `MURAMASA_PLAYER_UNPACED=1` lets it run free and
-//! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds.
+//! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds. The game's sound plays on the
+//! default output device; `MURAMASA_PLAYER_MUTE=1` turns it off.
 //!
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
 //! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, Escape = quit.
+mod audio;
 mod window;
 
 use cpu::Cpu;
@@ -699,6 +701,21 @@ fn emulate(
     let timeline =
         std::env::var_os("MURAMASA_PLAYER_TIMELINE").and_then(|f| std::fs::File::create(f).ok());
     let mut px_draws = 0u64;
+    // The game's sound on the default output device, unless `MURAMASA_PLAYER_MUTE` is set or there is none.
+    let mut speaker = if std::env::var_os("MURAMASA_PLAYER_MUTE").is_some() {
+        None
+    } else {
+        match audio::Speaker::open() {
+            Ok(s) => {
+                system.kernel.listen_audio(true);
+                Some(s)
+            }
+            Err(e) => {
+                eprintln!("-- no sound: {e}");
+                None
+            }
+        }
+    };
     // `MURAMASA_PLAYER_SCENEINFO=5,40` prints what the 5th and the 40th scenes handed to the window are made of.
     let scene_info: Vec<u64> = std::env::var("MURAMASA_PLAYER_SCENEINFO")
         .map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect())
@@ -766,6 +783,9 @@ fn emulate(
                 if let Some(jit) = system.jit_stats() {
                     eprintln!("-- {jit}");
                 }
+                if let Some(speaker) = &speaker {
+                    eprintln!("-- audio: {:.2} s dropped", speaker.dropped_s());
+                }
             }
             if paced {
                 pace(
@@ -781,6 +801,31 @@ fn emulate(
         // Every scene that ended since the last look is prepared here, while the game's memory still holds what the
         // scene drew with, and drawn by the render thread onto its colour buffer's present contents: the game's
         // buffers keep what they hold from one scene to the next.
+        if speaker.as_ref().is_some_and(|s| s.failed()) {
+            // The device stopped (unplugged, or its stream failed): go on without sound, as when it never opened.
+            eprintln!("-- no sound from here on: the audio device stopped");
+            speaker = None;
+            system.kernel.listen_audio(false);
+        }
+        if let Some(speaker) = &mut speaker {
+            let blocks = system.kernel.take_audio();
+            if !blocks.is_empty() {
+                speaker.play(&blocks);
+                // The audio thread's waits may run the virtual clock ahead between two periodic paces, and the
+                // device plays in wall time: line the two up as each block is handed over, so blocks reach the
+                // device no faster than it plays them.
+                if paced {
+                    pace(
+                        &mut pacer,
+                        system.kernel.now_us(),
+                        &started,
+                        &quit,
+                        &mut slept_us,
+                        &mut asked_us,
+                    );
+                }
+            }
+        }
         let draws = system.kernel.draws();
         if draws.ended_total() > ended_seen {
             let preparing = Instant::now();
