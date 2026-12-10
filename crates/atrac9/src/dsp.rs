@@ -150,6 +150,8 @@ fn apply_band_extension(channel: &mut Channel, p: &Params) {
     let total_bins = QUANT_UNIT_TO_COEFF_INDEX[total_units];
     fill_high_frequencies(&mut channel.spectra, a_bin, b_bin, c_bin, total_bins);
     let v = channel.bex_values.map(|v| v as usize);
+    // Short rows of the mode 0 tables are zero past their values, as in C. A frame whose extension carries no data
+    // names entries by the values an earlier frame left; one past a table reads as zero, where C reads past it.
     let at = |row: &[f64], i: usize| row.get(i).copied().unwrap_or(0.0);
     let mut scales = [0.0f64; 6];
     match channel.bex_mode {
@@ -197,7 +199,7 @@ fn apply_band_extension(channel: &mut Channel, p: &Params) {
             scale_bex_units(&mut channel.spectra, &scales, group_a_unit, total_units);
         }
         2 => {
-            let (a, b) = (BEX_MODE2_SCALE[v[0]], BEX_MODE2_SCALE[v[1]]);
+            let (a, b) = (at(&BEX_MODE2_SCALE, v[0]), at(&BEX_MODE2_SCALE, v[1]));
             for s in &mut channel.spectra[a_bin..b_bin] {
                 *s *= a;
             }
@@ -206,15 +208,15 @@ fn apply_band_extension(channel: &mut Channel, p: &Params) {
             }
         }
         3 => {
-            let rate = 2f64.powf(BEX_MODE3_RATE[v[1]]);
-            let mut scale = BEX_MODE3_INITIAL[v[0]];
+            let rate = 2f64.powf(at(&BEX_MODE3_RATE, v[1]));
+            let mut scale = at(&BEX_MODE3_INITIAL, v[0]);
             for s in &mut channel.spectra[a_bin..total_bins] {
                 scale *= rate;
                 *s *= scale;
             }
         }
         4 => {
-            let mult = BEX_MODE4_MULTIPLIER[v[0]];
+            let mult = at(&BEX_MODE4_MULTIPLIER, v[0]);
             let (a, b, c) = (0.7079468 * mult, 0.5011902 * mult, 0.3548279 * mult);
             for s in &mut channel.spectra[a_bin..b_bin] {
                 *s *= a;

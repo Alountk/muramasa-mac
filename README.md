@@ -33,7 +33,7 @@ across 33 libraries, 67 of them `sceGxm`) rather than recompiling Sony's own lib
 - `crates/player`: runs the game in a window, with the keyboard as the controller and the game's audio output played
   on the Mac's default device.
 - `crates/atrac9`: decoder for ATRAC9, the codec of the game's sounds; a port of LibAtrac9 (MIT), bit-exact against it
-  on every ATRAC9 file of the game.
+  on the 2375 ATRAC9 files of `NinPri.cpk` (checked offline, `crates/atrac9/tools/README.md`).
 
 ## Licence
 

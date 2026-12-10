@@ -163,7 +163,7 @@ impl Block {
             };
             read_scale_factors(channel, p, channel0_sf.as_ref(), br)?;
             calculate_mask(channel, p);
-            calculate_precisions(channel, p);
+            calculate_precisions(channel, p)?;
             calculate_spectrum_codebook_index(channel, config);
             read_spectra(channel, config, br);
             read_spectra_fine(channel, br);
@@ -529,7 +529,9 @@ fn calculate_mask(channel: &mut Channel, p: &Params) {
     }
 }
 
-fn calculate_precisions(channel: &mut Channel, p: &Params) {
+/// `CalculatePrecisions`, refusing a precision past the fine step table (a scale factor of 31 over a gradient of 0
+/// at a boundary unit reaches 32), which the C library would read past.
+fn calculate_precisions(channel: &mut Channel, p: &Params) -> Result<(), Error> {
     let units = p.quantization_unit_count;
     for i in 0..units {
         if p.gradient_mode != 0 {
@@ -558,7 +560,11 @@ fn calculate_precisions(channel: &mut Channel, p: &Params) {
             channel.precisions_fine[i] = channel.precisions[i] - 15;
             channel.precisions[i] = 15;
         }
+        if channel.precisions_fine[i] as usize >= QUANTIZER_FINE_STEP_SIZE.len() {
+            return Err(Error::PrecisionOutOfBounds);
+        }
     }
+    Ok(())
 }
 
 fn calculate_spectrum_codebook_index(channel: &mut Channel, config: &Config) {

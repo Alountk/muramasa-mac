@@ -35,6 +35,10 @@ pub enum Error {
     ScaleFactorModeInvalid,
     ScaleFactorOutOfBounds,
     ExtensionDataInvalid,
+    /// A unit's precision runs past the quantiser's step tables (the C library reads past them).
+    PrecisionOutOfBounds,
+    /// The frame reads past the end of the bytes given.
+    FrameTooShort,
     /// The output buffer holds fewer than `frame_samples * channels` samples.
     OutputTooSmall,
 }
@@ -128,13 +132,21 @@ impl Decoder {
         if out.len() < info.frame_samples * info.channels {
             return Err(Error::OutputTooSmall);
         }
+        // Unpacked into a copy: a frame that is refused leaves the decoder as it was.
+        let mut blocks = self.blocks.clone();
         let mut br = Bits::new(data);
-        for block in &mut self.blocks {
+        for block in &mut blocks {
             block.unpack(&self.config, &mut br)?;
             if block.params.first_in_superframe && self.index_in_superframe != 0 {
                 return Err(Error::SuperframeFlagInvalid);
             }
         }
+        // The reader gives zeros past the end, so that a code's lookahead may run past it; what the frame took may
+        // not.
+        if br.position > data.len() * 8 {
+            return Err(Error::FrameTooShort);
+        }
+        self.blocks = blocks;
         self.index_in_superframe = (self.index_in_superframe + 1) % info.frames_per_superframe;
         for block in &mut self.blocks {
             dsp::decode_block(block, &self.config, &self.mdct);
@@ -201,5 +213,118 @@ mod tests {
         assert_eq!(to_i16(-1.6), -2);
         assert_eq!(to_i16(40000.0), 32767);
         assert_eq!(to_i16(-40000.0), -32768);
+    }
+
+    /// Writes fields most significant bit first, as a frame holds them.
+    #[derive(Default)]
+    struct Frame {
+        bits: Vec<bool>,
+    }
+
+    impl Frame {
+        fn put(mut self, bits: u32, value: u32) -> Frame {
+            for i in (0..bits).rev() {
+                self.bits.push(value >> i & 1 != 0);
+            }
+            self
+        }
+
+        /// The frame in bytes, followed by zeros up to `len`.
+        fn bytes(&self, len: usize) -> Vec<u8> {
+            let mut out = vec![0u8; len.max(self.bits.len().div_ceil(8))];
+            for (i, &b) in self.bits.iter().enumerate() {
+                out[i / 8] |= u8::from(b) << (7 - i % 8);
+            }
+            out
+        }
+    }
+
+    /// 48 kHz, one mono block, one frame a superframe.
+    const MONO: [u8; 4] = [0xfe, 0x70, 0x1b, 0x80];
+
+    /// The start of a mono block: first in its superframe, new band parameters.
+    fn mono_block(band_count_code: u32, extension_band_code: Option<u32>) -> Frame {
+        let f = Frame::default().put(1, 0).put(1, 0).put(4, band_count_code);
+        match extension_band_code {
+            Some(code) => f.put(1, 1).put(4, code),
+            None => f.put(1, 0),
+        }
+    }
+
+    #[test]
+    fn a_frame_whose_precision_runs_past_the_fine_step_table_is_refused() {
+        // Three bands (ten units), a flat gradient of 0 with a boundary of 1, and unit 0 at scale factor 31: the
+        // precision comes to 32, 17 past the coarse limit, where the fine step table has 16 entries.
+        let mut f = mono_block(0, None)
+            .put(2, 0) // gradient mode
+            .put(6, 0) // start unit
+            .put(6, 0) // end unit - 1
+            .put(5, 0) // start value
+            .put(5, 0) // end value
+            .put(4, 1) // boundary
+            .put(1, 0) // no extension data
+            .put(2, 1) // scale factors: fixed length
+            .put(2, 3); // of 5 bits
+        f = f.put(5, 31);
+        for _ in 1..10 {
+            f = f.put(5, 0);
+        }
+        let mut d = Decoder::new(MONO).unwrap();
+        let mut out = [0i16; 256];
+        assert_eq!(
+            d.decode_frame(&f.bytes(256), &mut out),
+            Err(Error::PrecisionOutOfBounds)
+        );
+    }
+
+    /// A mono frame of 8 bands (16 units) with band extension to band 8, scale factors 0, and the given extension
+    /// header: `mode`, then `length` bits of data holding `values`.
+    fn bex_frame(mode: u32, length: u32, values: &[(u32, u32)]) -> Vec<u8> {
+        let mut f = mono_block(5, Some(5))
+            .put(2, 0)
+            .put(6, 0)
+            .put(6, 0)
+            .put(5, 0)
+            .put(5, 0)
+            .put(4, 0)
+            .put(1, 0) // the skipped bit of a mono block's second header
+            .put(1, 1) // extension data
+            .put(2, mode)
+            .put(5, length);
+        for &(bits, value) in values {
+            f = f.put(bits, value);
+        }
+        f = f.put(2, 1).put(2, 3);
+        for _ in 0..16 {
+            f = f.put(5, 0);
+        }
+        f.bytes(256)
+    }
+
+    #[test]
+    fn an_empty_extension_after_one_with_data_decodes() {
+        // Mode 2 leaves a value of 40 (6 bits); mode 3 with no data then names tables of 16 entries by the values
+        // left behind, as the C library does. Values past a table read as zero instead of past its end.
+        let mut d = Decoder::new(MONO).unwrap();
+        let mut out = [0i16; 256];
+        d.decode_frame(&bex_frame(2, 12, &[(6, 40), (6, 0)]), &mut out)
+            .unwrap();
+        d.decode_frame(&bex_frame(3, 0, &[]), &mut out).unwrap();
+    }
+
+    #[test]
+    fn a_frame_that_needs_more_bytes_than_given_is_refused_and_changes_nothing() {
+        let short = [0, 0, 0, 0, 4];
+        let mut whole = short.to_vec();
+        whole.resize(64, 0);
+        let mut d = Decoder::new(MONO).unwrap();
+        let mut out = [0i16; 256];
+        assert_eq!(d.decode_frame(&short, &mut out), Err(Error::FrameTooShort));
+        let used = d.decode_frame(&whole, &mut out).unwrap();
+        let mut fresh = Decoder::new(MONO).unwrap();
+        let mut expected = [0i16; 256];
+        assert_eq!(fresh.decode_frame(&whole, &mut expected), Ok(used));
+        assert_eq!(out, expected);
+        assert!(used > short.len());
     }
 }
