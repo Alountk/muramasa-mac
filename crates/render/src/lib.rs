@@ -156,9 +156,17 @@ fn copies(draw: &DrawCall, a: &kernel::VertexAttribute, p: &kernel::VertexAttrib
 /// coordinates are then the last two-component attribute that is not a copy. Offsets cannot tell the copy apart (it
 /// may sit at the same offset in another stream, as coordinates may), so the values of every vertex decide (the
 /// first vertex alone would match coordinates that begin at the origin).
+///
+/// A program with nothing at register 8 and two floats at register 4 (where the others keep a colour of four
+/// components) has its coordinates there: the copy passes of the opening's radial blur (vertex program 81429f38).
 fn uv_register(draw: &DrawCall) -> u16 {
     let attributes = &draw.vertex_layout.attributes;
     let at = |reg| attributes.iter().find(|a| a.reg_index == reg);
+    if at(REG_UV).is_none()
+        && at(REG_COLOUR).is_some_and(|a| a.component_count == 2 && a.format == FORMAT_F32)
+    {
+        return REG_COLOUR;
+    }
     let (Some(p), Some(u)) = (at(REG_POSITION), at(REG_UV)) else {
         return REG_UV;
     };
@@ -263,8 +271,8 @@ fn read_vertex(draw: &DrawCall, index: u32, uv_reg: u16) -> Option<([f32; 2], [f
         let value = read_attribute(a.format, a.component_count as usize, bytes)?;
         match a.reg_index {
             REG_POSITION => position = Some([value[0], value[1]]),
-            REG_COLOUR => colour = value,
             r if r == uv_reg => uv = [value[0], value[1]],
+            REG_COLOUR => colour = value,
             _ => {}
         }
     }
@@ -304,15 +312,15 @@ fn takes_clip_space(draw: &DrawCall, uniforms: &[f32]) -> bool {
     if !projection || morphs {
         return false;
     }
+    let uv_reg = uv_register(draw);
     let has_uv = draw
         .vertex_layout
         .attributes
         .iter()
-        .any(|a| a.reg_index == REG_UV);
+        .any(|a| a.reg_index == uv_reg);
     // Without coordinates there is little to tell the two spaces apart: a draw is clip space only when it covers the
     // whole of -1..1 on both axes (a full-screen quad, or the triangle (-1,-1) (3,-1) (-1,3)).
     let bound = if has_uv { 1.5 } else { 3.5 };
-    let uv_reg = uv_register(draw);
     let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
     for &i in &draw.indices {
         let Some(([x, y], _, _)) = read_vertex(draw, i, uv_reg) else {
@@ -923,14 +931,17 @@ pub fn prepare_scene_deferred(
         // program whose uniforms are the matrix alone (the game's text draws) has no scale to be zero: it samples
         // by the coordinates as they are, when the vertices carry any. Uniforms that stop in the middle of the scale
         // (17 floats) are neither: the draw does not sample.
+        // A program with its coordinates in register 4 (the radial blur's copies) has no scale there: the words hold
+        // zero in some of its frames and it samples all the same.
         let samples = match uniforms.get(16..18) {
+            _ if uv_register(draw) == REG_COLOUR => true,
             Some(s) => s[0] != 0.0 || s[1] != 0.0,
             None if uniforms.len() > 16 => false,
             None => draw
                 .vertex_layout
                 .attributes
                 .iter()
-                .any(|a| a.reg_index == REG_UV),
+                .any(|a| a.reg_index == uv_register(draw)),
         };
         let samples = samples
             && words.is_some()
