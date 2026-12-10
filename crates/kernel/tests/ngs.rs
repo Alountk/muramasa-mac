@@ -870,7 +870,8 @@ fn a_mono_voice_plays_its_samples_on_both_channels() {
         words[..5].copy_from_slice(&[0x0101_5ce6, 0x54, DATA, 0x200, 0xffff_0000]);
         words[14] = 48000.0f32.to_bits();
         words[15] = 1.0f32.to_bits();
-        words[19] = 0x0100_0001;
+        // Mono 16-bit samples: the channel count with the PCM format (inferred: the game sets none).
+        words[19] = 0x0001_0001;
         words
     });
     m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
@@ -878,4 +879,68 @@ fn a_mono_voice_plays_its_samples_on_both_channels() {
     let out = m.update();
     let want: Vec<[i16; 2]> = (0..256).map(|i| [i, i]).collect();
     assert_eq!(out, want);
+}
+
+/// A template 1 voice playing the HE-VAG `frames` (16 bytes each, mono), as the game sets its sound effects.
+fn hevag(m: &mut Mix, frames: &[[u8; 16]]) -> u32 {
+    let bytes: Vec<u8> = frames.iter().flatten().copied().collect();
+    m.r.memory.write(DATA, &bytes).unwrap();
+    let voice = m.voice(SCE_NGS_VOICE_DEF_GET_TEMPLATE1);
+    let mut words = vec![0u32; 21];
+    words[..5].copy_from_slice(&[0x0101_5ce6, 0x54, DATA, bytes.len() as u32, 0xffff_0000]);
+    words[14] = 48000.0f32.to_bits();
+    words[15] = 1.0f32.to_bits();
+    words[19] = 0x0100_0001;
+    m.params(voice, 0, &words);
+    m.patch(voice, Some([1.0, 0.0, 0.0, 1.0]));
+    m.play(voice);
+    voice
+}
+
+/// A frame: filter and shift in its first byte, the filter's high bits and the flag in its second, then 28 4-bit
+/// codes, low nibble first.
+fn frame(filter: u8, shift: u8, flag: u8, codes: &[i8]) -> [u8; 16] {
+    let mut f = [0u8; 16];
+    f[0] = (filter & 0xf) << 4 | shift;
+    f[1] = (filter & 0xf0) | flag;
+    for (i, &c) in codes.iter().enumerate() {
+        f[2 + i / 2] |= ((c as u8) & 0xf) << (4 * (i % 2));
+    }
+    f
+}
+
+fn mono(samples: &[i16]) -> Vec<[i16; 2]> {
+    samples.iter().map(|&s| [s, s]).collect()
+}
+
+#[test]
+fn a_hevag_voice_decodes_its_frames_with_their_filter_and_shift() {
+    let mut m = Mix::new();
+    // Filter 1 (0.9375 of the last sample), shift 0: a code of 1 is 4096, then it decays.
+    hevag(&mut m, &[frame(1, 0, 0, &[1]), frame(1, 12, 0, &[1])]);
+    let out = m.update();
+    assert_eq!(&out[..4], &mono(&[4096, 3840, 3600, 3375])[..]);
+    // The second frame keeps the history and shifts its code of 1 down to 1.
+    // Sample 27, the frame's last, is 4096 decayed 27 times.
+    let last = (0..27).fold(4096i32, |h, _| (h as f32 * 0.9375) as i32);
+    assert_eq!(out[28], [(1 + (last as f32 * 0.9375) as i32) as i16; 2]);
+}
+
+#[test]
+fn the_second_byte_of_a_hevag_frame_extends_its_filter_index() {
+    let mut m = Mix::new();
+    hevag(&mut m, &[frame(32, 0, 0, &[1])]);
+    assert_eq!(
+        &m.update()[..6],
+        &mono(&[4096, -83, -1359, -191, 189, 147])[..]
+    );
+}
+
+#[test]
+fn a_hevag_frame_flagged_7_is_silence() {
+    let mut m = Mix::new();
+    hevag(&mut m, &[frame(0, 0, 7, &[1; 28]), frame(0, 0, 0, &[1])]);
+    let out = m.update();
+    assert_eq!(&out[..28], &mono(&[0; 28])[..]);
+    assert_eq!(out[28], [4096, 4096]);
 }

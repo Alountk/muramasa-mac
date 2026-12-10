@@ -27,7 +27,9 @@
 //! `MURAMASA_TRACE_NGS=1` prints what the game asks of the audio device (`sceNgs`), one line per new thing.
 //! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds, and the loudest sample the game
 //! output in them. The game's sound plays on the
-//! default output device; `MURAMASA_PLAYER_MUTE=1` turns it off.
+//! default output device; `MURAMASA_PLAYER_MUTE=1` turns it off. `MURAMASA_PLAYER_PCM=file` also writes the sound
+//! handed to the device to `file`, as raw 16-bit little-endian samples as the game output them (interleaved, at its
+//! port's rate).
 //!
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
 //! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, Escape = quit.
@@ -710,6 +712,11 @@ fn emulate(
     // The game's sound on the default output device, unless `MURAMASA_PLAYER_MUTE` is set or there is none.
     // The loudest sample handed to the speaker since the last stats line.
     let mut loudest: u16 = 0;
+    let mut pcm_file = std::env::var_os("MURAMASA_PLAYER_PCM").map(|path| {
+        std::io::BufWriter::new(
+            std::fs::File::create(&path).expect("MURAMASA_PLAYER_PCM: cannot create the file"),
+        )
+    });
     let mut speaker = if std::env::var_os("MURAMASA_PLAYER_MUTE").is_some() {
         None
     } else {
@@ -831,6 +838,18 @@ fn emulate(
                     .map(|s| s.unsigned_abs())
                     .max();
                 loudest = loudest.max(peak.unwrap_or(0));
+                if let Some(file) = &mut pcm_file {
+                    use std::io::Write;
+                    for block in &blocks {
+                        let bytes: Vec<u8> =
+                            block.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+                        if file.write_all(&bytes).is_err() {
+                            eprintln!("-- MURAMASA_PLAYER_PCM: the file could not be written; no more is written");
+                            pcm_file = None;
+                            break;
+                        }
+                    }
+                }
                 speaker.play(&blocks);
                 // The audio thread's waits may run the virtual clock ahead between two periodic paces, and the
                 // device plays in wall time: line the two up as each block is handed over, so blocks reach the

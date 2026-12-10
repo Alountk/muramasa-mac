@@ -5,7 +5,10 @@
 //! a word of two 16-bit halves, the loop count then the next buffer to play (-1 for none); the ATRAC9 player adds a
 //! word of the samples to skip at the start and at the end. After the buffers come the playback frequency (f32) and
 //! a scale of it (f32: 1.0 for the music, about 0.5 to 0.7 for sound effects, which are pitched this way); the
-//! ATRAC9 player ends with its configuration word.
+//! ATRAC9 player ends with its configuration word. Template 1's word after the frequency's scale names the channels
+//! (low byte) and the format (high byte): 0 for 16-bit samples (`00010002` for the music), 1 for HE-VAG ADPCM
+//! (`01000001` for the sound effects; the format byte is an inference from the data those voices play).
+use crate::ngs_hevag::{Hevag, FRAME_BYTES, FRAME_SAMPLES};
 use loader::Memory;
 use std::collections::VecDeque;
 
@@ -31,6 +34,7 @@ struct Source {
     frequency: f32,
     pitch: f32,
     channels: usize,
+    hevag: bool,
     config: u32,
 }
 
@@ -58,15 +62,16 @@ impl Source {
             };
         }
         let after = 2 + stride * 4;
-        let (channels, config) = match kind {
-            Kind::Atrac9 => (word(22)? as u16, word(23)?),
-            Kind::Pcm => (word(19)? as u16, 0),
+        let (format, config) = match kind {
+            Kind::Atrac9 => (word(22)?, word(23)?),
+            Kind::Pcm => (word(19)?, 0),
         };
         Some(Source {
             buffers,
             frequency: f32::from_bits(word(after)?),
             pitch: f32::from_bits(word(after + 1)?),
-            channels: usize::from(channels.clamp(1, 2)),
+            channels: usize::from((format as u8).clamp(1, 2)),
+            hevag: kind == Kind::Pcm && format >> 24 == 1,
             config,
         })
     }
@@ -91,6 +96,8 @@ pub(crate) struct Player {
     /// Where the mix is between the first two pending frames, for playback at another rate.
     position: f64,
     out_of_data: bool,
+    /// The HE-VAG decoders, one a channel: their history runs on from one buffer to the next.
+    hevag: [Hevag; 2],
     /// The buffers finished since the last look, in order: each is a module callback.
     pub(crate) finished: Vec<u32>,
 }
@@ -110,6 +117,7 @@ impl Player {
             pending: VecDeque::new(),
             position: 0.0,
             out_of_data: false,
+            hevag: [Hevag::default(); 2],
             finished: Vec::new(),
         }
     }
@@ -186,6 +194,7 @@ impl Player {
             }
             return match self.kind {
                 Kind::Atrac9 => self.decode(memory, source, b),
+                Kind::Pcm if source.hevag => self.decode_hevag(memory, source, b),
                 Kind::Pcm => self.read_pcm(memory, source, b),
             };
         }
@@ -242,6 +251,29 @@ impl Player {
             .map(|s| i16::from_le_bytes([s[0], s[1]]))
             .collect();
         self.offset += frames * frame_bytes;
+        self.push(&samples, source.channels);
+        true
+    }
+
+    /// One HE-VAG frame of each channel (a stereo voice's frames taking turns, by inference).
+    fn decode_hevag(&mut self, memory: &Memory, source: &Source, b: Buffer) -> bool {
+        let bytes = (FRAME_BYTES * source.channels) as u32;
+        if b.size - self.offset < bytes {
+            self.offset = b.size;
+            return true;
+        }
+        let Ok(data) = memory.read(b.address + self.offset, bytes as usize) else {
+            return false;
+        };
+        let mut samples = vec![0i16; FRAME_SAMPLES * source.channels];
+        for (channel, frame) in data.chunks_exact(FRAME_BYTES).enumerate() {
+            let mut decoded = [0i16; FRAME_SAMPLES];
+            self.hevag[channel].decode(frame, &mut decoded);
+            for (i, s) in decoded.iter().enumerate() {
+                samples[i * source.channels + channel] = *s;
+            }
+        }
+        self.offset += bytes;
         self.push(&samples, source.channels);
         true
     }
