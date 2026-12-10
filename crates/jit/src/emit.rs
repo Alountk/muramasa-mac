@@ -49,6 +49,80 @@ pub fn mov_w(rd: u32, rm: u32) -> u32 {
 pub fn mov_x(rd: u32, rm: u32) -> u32 {
     0xaa00_03e0 | rm << 16 | rd
 }
+/// Loads and stores of a floating-point register: single (`s`) or double (`d`), at an offset scaled by the size.
+pub fn ldr_s(rt: u32, rn: u32, offset: u32) -> u32 {
+    debug_assert!(offset.is_multiple_of(4) && offset / 4 < 4096);
+    0xbd40_0000 | (offset / 4) << 10 | rn << 5 | rt
+}
+pub fn str_s(rt: u32, rn: u32, offset: u32) -> u32 {
+    debug_assert!(offset.is_multiple_of(4) && offset / 4 < 4096);
+    0xbd00_0000 | (offset / 4) << 10 | rn << 5 | rt
+}
+pub fn ldr_d(rt: u32, rn: u32, offset: u32) -> u32 {
+    debug_assert!(offset.is_multiple_of(8) && offset / 8 < 4096);
+    0xfd40_0000 | (offset / 8) << 10 | rn << 5 | rt
+}
+pub fn str_d(rt: u32, rn: u32, offset: u32) -> u32 {
+    debug_assert!(offset.is_multiple_of(8) && offset / 8 < 4096);
+    0xfd00_0000 | (offset / 8) << 10 | rn << 5 | rt
+}
+/// The precision bit of the floating-point data-processing encodings: set for double.
+pub fn fp_type(double: bool) -> u32 {
+    u32::from(double) << 22
+}
+/// Two-operand floating-point arithmetic `op dd, dn, dm`.
+pub const FMUL: u32 = 0x1e20_0800;
+pub const FDIV: u32 = 0x1e20_1800;
+pub const FADD: u32 = 0x1e20_2800;
+pub const FSUB: u32 = 0x1e20_3800;
+pub fn fp2(op: u32, double: bool, rd: u32, rn: u32, rm: u32) -> u32 {
+    op | fp_type(double) | rm << 16 | rn << 5 | rd
+}
+/// One-operand floating-point operations `op dd, dn`.
+pub const FABS: u32 = 0x1e20_c000;
+pub const FNEG: u32 = 0x1e21_4000;
+pub const FSQRT: u32 = 0x1e21_c000;
+pub fn fp1(op: u32, double: bool, rd: u32, rn: u32) -> u32 {
+    op | fp_type(double) | rn << 5 | rd
+}
+/// `fcmp dn, dm`, or `fcmp dn, #0.0`.
+pub fn fcmp(double: bool, rn: u32, rm: u32) -> u32 {
+    0x1e20_2000 | fp_type(double) | rm << 16 | rn << 5
+}
+pub fn fcmp_zero(double: bool, rn: u32) -> u32 {
+    0x1e20_2008 | fp_type(double) | rn << 5
+}
+/// `fcvt dd, sn` and `fcvt sd, dn`.
+pub fn fcvt_to_double(rd: u32, rn: u32) -> u32 {
+    0x1e22_c000 | rn << 5 | rd
+}
+pub fn fcvt_to_single(rd: u32, rn: u32) -> u32 {
+    0x1e62_4000 | rn << 5 | rd
+}
+/// `frintn dd, dn` (to nearest, ties to even).
+pub fn frintn_d(rd: u32, rn: u32) -> u32 {
+    0x1e64_4000 | rn << 5 | rd
+}
+/// `fcvtzs wd, dn` and `fcvtzu wd, dn` (toward zero, saturating, NaN to 0).
+pub fn fcvtz_d(signed: bool, rd: u32, rn: u32) -> u32 {
+    (if signed { 0x1e78_0000 } else { 0x1e79_0000 }) | rn << 5 | rd
+}
+/// `scvtf` / `ucvtf` from a 32-bit register to a single or a double.
+pub fn cvtf(signed: bool, double: bool, rd: u32, rn: u32) -> u32 {
+    0x1e22_0000 | u32::from(!signed) << 16 | fp_type(double) | rn << 5 | rd
+}
+/// `mrs xt, nzcv`.
+pub fn mrs_nzcv(rt: u32) -> u32 {
+    0xd53b_4200 | rt
+}
+/// `bfi wd, wn, #lsb, #width`.
+pub fn bfi(rd: u32, rn: u32, lsb: u32, width: u32) -> u32 {
+    0x3300_0000 | ((32 - lsb) % 32) << 16 | (width - 1) << 10 | rn << 5 | rd
+}
+/// `tst wn, #0x03c00000`: FPSCR's rounding mode, flush-to-zero and default-NaN bits.
+pub fn tst_fpscr_modes(rn: u32) -> u32 {
+    0x720a_0c1f | rn << 5
+}
 /// `add xd, xn, #imm` (64-bit, no flags).
 pub fn add_x_imm(rd: u32, rn: u32, imm: u32) -> u32 {
     debug_assert!(imm < 4096);

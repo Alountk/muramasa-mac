@@ -126,6 +126,27 @@ trait Fp:
     fn sqrt(self) -> Self;
     fn abs(self) -> Self;
     fn is_nan(self) -> bool;
+    /// A NaN with its quiet bit clear.
+    fn is_signaling(self) -> bool;
+    /// The value with its quiet bit set.
+    fn quieted(self) -> Self;
+}
+
+/// The NaN a two-operand operation returns when an operand is one (the manual's `FPProcessNaNs`, without default NaNs):
+/// the first signaling NaN made quiet, else the first quiet NaN. `None` when neither is a NaN. Rust leaves the choice
+/// between two NaN operands to the compiler, which may swap the operands of a commutative operation.
+fn process_nans<T: Fp>(a: T, b: T) -> Option<T> {
+    if a.is_signaling() {
+        Some(a.quieted())
+    } else if b.is_signaling() {
+        Some(b.quieted())
+    } else if a.is_nan() {
+        Some(a)
+    } else if b.is_nan() {
+        Some(b)
+    } else {
+        None
+    }
 }
 
 impl Fp for f32 {
@@ -144,6 +165,12 @@ impl Fp for f32 {
     }
     fn is_nan(self) -> bool {
         f32::is_nan(self)
+    }
+    fn is_signaling(self) -> bool {
+        self.is_nan() && self.to_bits() & 0x0040_0000 == 0
+    }
+    fn quieted(self) -> f32 {
+        f32::from_bits(self.to_bits() | 0x0040_0000)
     }
 }
 
@@ -166,10 +193,16 @@ impl Fp for f64 {
     fn is_nan(self) -> bool {
         f64::is_nan(self)
     }
+    fn is_signaling(self) -> bool {
+        self.is_nan() && self.to_bits() & 0x0008_0000_0000_0000 == 0
+    }
+    fn quieted(self) -> f64 {
+        f64::from_bits(self.to_bits() | 0x0008_0000_0000_0000)
+    }
 }
 
 /// The manual's `VFPExpandImm`: the 8-bit immediate of `vmov.f32`/`vmov.f64` as the bits of a float.
-fn vfp_immediate(imm8: u32, double: bool) -> u64 {
+pub fn vfp_immediate(imm8: u32, double: bool) -> u64 {
     let sign = u64::from(imm8 >> 7);
     let b6 = u64::from(imm8 >> 6 & 1);
     let low = u64::from(imm8 & 0x3f);
@@ -1229,39 +1262,41 @@ impl Cpu {
         let m = Cpu::vfp_index(double, l & 0xf, l >> 5 & 1);
         let (x, y, acc) = (T::get(&self.s, n), T::get(&self.s, m), T::get(&self.s, d));
         let op = l >> 6 & 1 != 0;
-        let result = {
-            match (h >> 7 & 1, h >> 5 & 1, h >> 4 & 1) {
-                (0, 0, 0) => {
-                    if op {
-                        acc - x * y
-                    } else {
-                        acc + x * y
-                    }
-                }
-                (0, 0, 1) => {
-                    if op {
-                        -acc - x * y
-                    } else {
-                        -acc + x * y
-                    }
-                }
-                (0, 1, 0) => {
-                    if op {
-                        -(x * y)
-                    } else {
-                        x * y
-                    }
-                }
-                (0, 1, 1) => {
-                    if op {
-                        x - y
-                    } else {
-                        x + y
-                    }
-                }
-                (1, 0, 0) if !op => x / y,
-                _ => return false,
+        // The manual's FPAdd, FPSub, FPMul, FPDiv: NaN operands as the console picks them, then the IEEE operation.
+        let add = |a: T, b: T| process_nans(a, b).unwrap_or_else(|| a + b);
+        let sub = |a: T, b: T| process_nans(a, b).unwrap_or_else(|| a - b);
+        let mul = |a: T, b: T| process_nans(a, b).unwrap_or_else(|| a * b);
+        let div = |a: T, b: T| process_nans(a, b).unwrap_or_else(|| a / b);
+        let result = match (h >> 7 & 1, h >> 5 & 1, h >> 4 & 1) {
+            // vmla, vmls: acc + (+/-)(x * y), rounded twice (not fused)
+            (0, 0, 0) => {
+                let product = mul(x, y);
+                add(acc, if op { -product } else { product })
             }
+            // vnmls, vnmla: -acc + (+/-)(x * y)
+            (0, 0, 1) => {
+                let product = mul(x, y);
+                add(-acc, if op { -product } else { product })
+            }
+            // vmul, vnmul
+            (0, 1, 0) => {
+                let product = mul(x, y);
+                if op {
+                    -product
+                } else {
+                    product
+                }
+            }
+            // vadd, vsub
+            (0, 1, 1) => {
+                if op {
+                    sub(x, y)
+                } else {
+                    add(x, y)
+                }
+            }
+            (1, 0, 0) if !op => div(x, y),
+            _ => return false,
         };
         result.put(&mut self.s, d);
         true

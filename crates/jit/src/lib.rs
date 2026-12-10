@@ -374,6 +374,7 @@ const V: u32 = offset_of!(Cpu, v) as u32;
 const R: u32 = offset_of!(Cpu, r) as u32;
 const PC: u32 = R + 4 * 15;
 const S: u32 = offset_of!(Cpu, s) as u32;
+const FPSCR: u32 = offset_of!(Cpu, fpscr) as u32;
 
 impl Compiler<'_> {
     fn load(&mut self, w: u32, r: u32) {
@@ -828,7 +829,7 @@ impl Compiler<'_> {
         if p == u || (p && !w) || rn == 15 {
             return Form::Interpret;
         }
-        if imm == 0 || (double && (imm % 2 != 0 || imm > 32)) || first + imm > limit {
+        if imm == 0 || (double && (!imm.is_multiple_of(2) || imm > 32)) || first + imm > limit {
             return Form::Interpret;
         }
         let start = if u {
@@ -838,6 +839,220 @@ impl Compiler<'_> {
         };
         self.words_op(!load, first, imm, start, w.then_some((rn, 4 * imm, u)));
         Form::Native
+    }
+
+    /// Loads VFP register word `index` (a single, or the double starting there) into host register `fp`; `x10`
+    /// holds the address of `Cpu::s`.
+    fn fp_load(&mut self, fp: u32, index: u32, double: bool) {
+        self.asm.emit(if double {
+            ldr_d(fp, 10, 4 * index)
+        } else {
+            ldr_s(fp, 10, 4 * index)
+        });
+    }
+    fn fp_store(&mut self, fp: u32, index: u32, double: bool) {
+        self.asm.emit(if double {
+            str_d(fp, 10, 4 * index)
+        } else {
+            str_s(fp, 10, 4 * index)
+        });
+    }
+
+    /// VFP data processing, as `Cpu::vfp_data` does it: the same host operations in the same order, so the results
+    /// are the same bits. What the interpreter refuses by the encoding is left to it; what it refuses because of
+    /// FPSCR's modes is checked when the code runs, and the instruction then goes to the interpreter.
+    fn vfp_data(&mut self, h: u32, l: u32) -> Form {
+        let double = l >> 8 & 1 != 0;
+        let (p, q, r, s) = (h >> 7 & 1, h >> 5 & 1, h >> 4 & 1, l >> 6 & 1);
+        let index =
+            |double: bool, v: u32, x: u32| if double { (x << 4 | v) * 2 } else { v << 1 | x };
+        let d = index(double, l >> 12, h >> 6 & 1);
+        let n = index(double, h & 0xf, l >> 7 & 1);
+        let m = index(double, l & 0xf, l >> 5 & 1);
+        let (opc2, bit7) = (h & 0xf, l >> 7 & 1 != 0);
+        let other = p == 1 && q == 1 && r == 1;
+        // What the interpreter accepts (the modes apart).
+        let accepted = if !other {
+            matches!((p, q, r), (0, _, _)) || (p, q, r, l >> 6 & 1) == (1, 0, 0, 0)
+        } else if s == 0 {
+            l & 0xe0 == 0
+        } else {
+            match opc2 {
+                0 | 1 | 4 | 8 | 12 | 13 => true,
+                5 => l & 0xf == 0 && l >> 5 & 1 == 0,
+                7 => bit7,
+                _ => false,
+            }
+        };
+        if !accepted {
+            return Form::Interpret;
+        }
+        self.asm.emit(ldr(9, X19, FPSCR));
+        self.asm.emit(tst_fpscr_modes(9));
+        let (slow, done) = (self.asm.label(), self.asm.label());
+        self.asm.branch(Kind::Cond(NE), slow, 0);
+        self.asm.emit(add_x_imm(10, X19, S));
+        if !other {
+            let op = l >> 6 & 1 != 0;
+            self.fp_load(1, n, double);
+            self.fp_load(2, m, double);
+            match (p, q, r) {
+                (0, 0, negate_acc) => {
+                    // vmla, vmls, vnmla, vnmls: (-)acc +/- x * y, rounded twice
+                    self.fp_load(0, d, double);
+                    if negate_acc == 1 {
+                        self.asm.emit(fp1(FNEG, double, 0, 0));
+                    }
+                    // FPAdd(acc, product) or FPAdd(acc, FPNeg(product)): the order of the operands picks the NaN.
+                    self.asm.emit(fp2(FMUL, double, 3, 1, 2));
+                    if op {
+                        self.asm.emit(fp1(FNEG, double, 3, 3));
+                    }
+                    self.asm.emit(fp2(FADD, double, 0, 0, 3));
+                }
+                (0, 1, 0) => {
+                    self.asm.emit(fp2(FMUL, double, 0, 1, 2));
+                    if op {
+                        self.asm.emit(fp1(FNEG, double, 0, 0));
+                    }
+                }
+                (0, 1, 1) => self
+                    .asm
+                    .emit(fp2(if op { FSUB } else { FADD }, double, 0, 1, 2)),
+                _ => self.asm.emit(fp2(FDIV, double, 0, 1, 2)),
+            }
+            self.fp_store(0, d, double);
+        } else if s == 0 {
+            let imm8 = (h & 0xf) << 4 | (l & 0xf);
+            let bits = cpu::vfp_immediate(imm8, double);
+            self.asm.mov32(8, bits as u32);
+            self.asm.emit(str(8, X19, S + 4 * d));
+            if double {
+                self.asm.mov32(8, (bits >> 32) as u32);
+                self.asm.emit(str(8, X19, S + 4 * (d + 1)));
+            }
+        } else {
+            match (opc2, bit7) {
+                (0, false) => {
+                    self.fp_load(0, m, double);
+                    self.fp_store(0, d, double);
+                }
+                (0 | 1, _) => {
+                    let op = match (opc2, bit7) {
+                        (0, _) => FABS,
+                        (_, false) => FNEG,
+                        _ => FSQRT,
+                    };
+                    self.fp_load(1, m, double);
+                    self.asm.emit(fp1(op, double, 0, 1));
+                    self.fp_store(0, d, double);
+                }
+                (4 | 5, _) => {
+                    self.fp_load(0, d, double);
+                    if opc2 == 5 {
+                        self.asm.emit(fcmp_zero(double, 0));
+                    } else {
+                        self.fp_load(1, m, double);
+                        self.asm.emit(fcmp(double, 0, 1));
+                    }
+                    // The comparison's NZCV goes to FPSCR's top four bits.
+                    self.asm.emit(mrs_nzcv(9));
+                    self.asm.emit(lsr_imm(9, 9, 28));
+                    self.asm.emit(ldr(8, X19, FPSCR));
+                    self.asm.emit(bfi(8, 9, 28, 4));
+                    self.asm.emit(str(8, X19, FPSCR));
+                }
+                _ => {
+                    let (vd, d1, vm, m1) = (l >> 12, h >> 6 & 1, l & 0xf, l >> 5 & 1);
+                    let (single_d, single_m) = (index(false, vd, d1), index(false, vm, m1));
+                    let (double_d, double_m) = (index(true, vd, d1), index(true, vm, m1));
+                    match opc2 {
+                        7 => {
+                            if double {
+                                self.fp_load(1, double_m, true);
+                                self.asm.emit(fcvt_to_single(0, 1));
+                                self.fp_store(0, single_d, false);
+                            } else {
+                                self.fp_load(1, single_m, false);
+                                self.asm.emit(fcvt_to_double(0, 1));
+                                self.fp_store(0, double_d, true);
+                            }
+                        }
+                        8 => {
+                            self.asm.emit(ldr(8, X19, S + 4 * single_m));
+                            self.asm.emit(cvtf(bit7, double, 0, 8));
+                            if double {
+                                self.fp_store(0, double_d, true);
+                            } else {
+                                self.fp_store(0, single_d, false);
+                            }
+                        }
+                        _ => {
+                            // To an integer, through a double: rounded to nearest unless bit 7 asks toward zero.
+                            if double {
+                                self.fp_load(1, double_m, true);
+                            } else {
+                                self.fp_load(1, single_m, false);
+                                self.asm.emit(fcvt_to_double(1, 1));
+                            }
+                            if !bit7 {
+                                self.asm.emit(frintn_d(1, 1));
+                            }
+                            self.asm.emit(fcvtz_d(opc2 == 13, 8, 1));
+                            self.asm.emit(str(8, X19, S + 4 * single_d));
+                        }
+                    }
+                }
+            }
+        }
+        self.asm.branch(Kind::B, done, 0);
+        self.asm.bind(slow);
+        self.interpret(4);
+        self.asm.bind(done);
+        Form::Native
+    }
+
+    /// `vmov Sn, Rt`, `vmov Rt, Sn`, `vmsr fpscr, Rt`, `vmrs Rt, fpscr` and `vmrs APSR_nzcv, fpscr`; the lane
+    /// moves and `vdup` are the interpreter's.
+    fn vfp_move(&mut self, h: u32, l: u32) -> Form {
+        let rt = l >> 12;
+        let to_core = h >> 4 & 1 != 0;
+        if l & 0x0f7f == 0x0a10 && h & 0xffe0 == 0xee00 {
+            if matches!(rt, 13 | 15) {
+                return Form::Interpret;
+            }
+            let sn = (h & 0xf) << 1 | (l >> 7 & 1);
+            if to_core {
+                self.asm.emit(ldr(8, X19, S + 4 * sn));
+                self.store(8, rt);
+            } else {
+                self.load(8, rt);
+                self.asm.emit(str(8, X19, S + 4 * sn));
+            }
+            return Form::Native;
+        }
+        if l & 0x0fff == 0x0a10 && h & 0xffef == 0xeee1 {
+            match (to_core, rt) {
+                (false, 13 | 15) | (true, 13) => return Form::Interpret,
+                (false, _) => {
+                    self.load(8, rt);
+                    self.asm.emit(str(8, X19, FPSCR));
+                }
+                (true, 15) => {
+                    self.asm.emit(ldr(8, X19, FPSCR));
+                    for (at, which) in [(N, 31), (Z, 30), (C, 29), (V, 28)] {
+                        self.asm.emit(bit(9, 8, which));
+                        self.asm.emit(strb(9, X19, at));
+                    }
+                }
+                (true, _) => {
+                    self.asm.emit(ldr(8, X19, FPSCR));
+                    self.store(8, rt);
+                }
+            }
+            return Form::Native;
+        }
+        Form::Interpret
     }
 
     /// Puts the address in `w1`.
@@ -927,6 +1142,13 @@ impl Compiler<'_> {
                 self.store_op(kind, rt, address);
             }
             return Form::Native;
+        }
+        // VFP data processing, and the transfers between core and VFP registers or FPSCR.
+        if h & 0xff00 == 0xee00 && l & 0x0e10 == 0x0a00 {
+            return self.vfp_data(h32, l32);
+        }
+        if h & 0xff00 == 0xee00 && l & 0x0e10 == 0x0a10 {
+            return self.vfp_move(h32, l32);
         }
         // VFP loads and stores (coprocessors 10 and 11); the transfers between two core registers and a VFP
         // register are the interpreter's.
@@ -1367,7 +1589,53 @@ mod tests {
                 (rng.below(8) as u16) << 12,
             );
             let (imm8, rd) = ((r & 0xff) as u16, (rng.below(16) as u16) << 8);
-            return match rng.below(10) {
+            return match rng.below(14) {
+                10..=12 => {
+                    // VFP data processing: every opc1, and opc2 for the "other" group
+                    let (p, q, r) = (
+                        rng.below(2) as u16,
+                        rng.below(2) as u16,
+                        rng.below(2) as u16,
+                    );
+                    let (d, n, op, m) = (
+                        rng.below(2) as u16,
+                        rng.below(2) as u16,
+                        rng.below(2) as u16,
+                        rng.below(2) as u16,
+                    );
+                    let vn = if p == 1 && q == 1 && r == 1 {
+                        [0u16, 1, 4, 5, 7, 8, 12, 13, 2, 15][rng.below(10) as usize]
+                    } else {
+                        rng.below(16) as u16
+                    };
+                    let vm = if rng.below(3) == 0 {
+                        0
+                    } else {
+                        rng.below(16) as u16
+                    };
+                    vec![
+                        0xee00 | p << 7 | d << 6 | q << 5 | r << 4 | vn,
+                        (rng.below(16) as u16) << 12
+                            | 0x0a00
+                            | (rng.below(2) as u16) << 8
+                            | n << 7
+                            | op << 6
+                            | m << 5
+                            | vm,
+                    ]
+                }
+                13 => {
+                    // vmov between core and single registers, vmsr, vmrs
+                    let rt = (rng.below(16) as u16) << 12;
+                    match rng.below(4) {
+                        0 | 1 => vec![
+                            0xee00 | (rng.below(2) as u16) << 4 | rng.below(16) as u16,
+                            rt | 0x0a10 | (rng.below(2) as u16) << 7,
+                        ],
+                        2 => vec![0xeef1, [0xfa10, rt | 0x0a10][rng.below(2) as usize]],
+                        _ => vec![0xeee1, rt | 0x0a10],
+                    }
+                }
                 8 | 9 => {
                     // VFP loads and stores: vldr/vstr, and vldm/vstm in every P, U, W combination (some refused)
                     let (d, load, double) = (
@@ -1496,8 +1764,19 @@ mod tests {
         cpu.r[13] = DATA + 0x800;
         cpu.r[14] = CODE | 1;
         for word in cpu.s.iter_mut() {
-            *word = rng.value();
+            *word = match rng.below(5) {
+                // ordinary floats and doubles, so the arithmetic is not all NaNs and denormals
+                0 | 1 => ((rng.below(4000) as f32 - 2000.0) / 8.0).to_bits(),
+                _ => rng.value(),
+            };
         }
+        // Sometimes a rounding, flush-to-zero or default-NaN mode the interpreter refuses.
+        // The comparison flags at the top are random, for `vmrs APSR_nzcv`.
+        cpu.fpscr = if rng.below(8) == 0 {
+            rng.value()
+        } else {
+            rng.below(16) << 28
+        };
         (cpu.n, cpu.z, cpu.c, cpu.v) = (
             rng.below(2) == 1,
             rng.below(2) == 1,
@@ -1562,6 +1841,21 @@ mod tests {
             ran > 1500 && instructions > 6000,
             "{ran} blocks, {instructions} instructions"
         );
+    }
+
+    #[test]
+    fn a_float_becomes_an_integer_rounded_to_nearest_unless_toward_zero_is_asked() {
+        let mut jit = Jit::new().unwrap();
+        // vcvtr.s32.f32 s0, s2 (FPSCR's rounding: nearest) and vcvt.s32.f32 s0, s2 (toward zero); then b .
+        for (second, expected) in [(0x0a41u16, [3, -3]), (0x0ac1, [2, -2])] {
+            for (value, want) in [2.75f32, -2.75].into_iter().zip(expected) {
+                let mut m = machine(&mut Rng(3), &[0xeebd, second, 0xe7fe]);
+                m.0.fpscr = 0;
+                m.0.s[2] = value.to_bits();
+                assert_eq!(jit.run(&mut m.0, &mut m.1, 0, &|_| false).0, 2);
+                assert_eq!(m.0.s[0] as i32, want, "{second:04x} of {value}");
+            }
+        }
     }
 
     #[test]
