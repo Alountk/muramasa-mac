@@ -10,3 +10,4 @@ authors.workspace = true
 kernel = { path = "../kernel" }
 loader = { path = "../loader" }
 gxp = { path = "../gxp" }
+ab_glyph = "0.2.32"

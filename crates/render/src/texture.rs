@@ -285,7 +285,7 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
         }
         let mark = memory.mark();
         let fingerprint = known.unwrap_or_else(|| fingerprint(data));
-        let texture = decode_uncached(words, memory)?;
+        let texture = crate::font::sharpened(decode_uncached(words, memory)?, fingerprint);
         let bytes = texture.rgba.len();
         if cache.bytes + bytes > CACHE_LIMIT {
             cache.entries.clear();

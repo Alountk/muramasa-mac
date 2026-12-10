@@ -18,6 +18,9 @@
 //! that size, not stretched from 960 x 544. `MURAMASA_PLAYER_RENDER=cpu` draws them with the CPU renderer at the
 //! game's own size instead (the reference the GPU path is tested against; `MURAMASA_PLAYER_DUMP` pictures are then
 //! 960 x 544, and with the GPU path they are the size of the buffers).
+//! The game's serif text (descriptions, statistics, dialogue) is redrawn at four times its size with the Mac's Times
+//! New Roman Bold; `MURAMASA_FONT=file.ttf` names another font and `MURAMASA_SHARP_TEXT=0` keeps the game's own.
+//! The CPU renderer always keeps it.
 //! `MURAMASA_PLAYER_SHOT=file.png` writes what the window draws on its surface once it has been open for
 //! `MURAMASA_PLAYER_SHOT_AFTER` seconds (default 60). `MURAMASA_PAD_RECORD=file` writes the keys you press as a
 //! pad script in the game's virtual time, to replay with `MURAMASA_PAD`. `MURAMASA_PAD` (a pad script, as in the `run` example) and `MURAMASA_PLAYER_DUMP=dir` (the scenes handed to the
@@ -78,6 +81,13 @@ fn main() {
     let (gpu_tx, gpu_rx) = std::sync::mpsc::channel();
     let gpu_rx =
         (std::env::var("MURAMASA_PLAYER_RENDER").as_deref() != Ok("cpu")).then_some(gpu_rx);
+    if let Some(file) = text_font(
+        std::env::var("MURAMASA_SHARP_TEXT").ok().as_deref(),
+        std::env::var_os("MURAMASA_FONT"),
+        gpu_rx.is_none(),
+    ) {
+        sharpen_text(&file);
+    }
 
     let worker = {
         let (live, quit, mailbox) = (live.clone(), quit.clone(), mailbox.clone());
@@ -142,6 +152,37 @@ fn run_at_full_speed() {
 
 #[cfg(not(target_os = "macos"))]
 fn run_at_full_speed() {}
+
+/// The serif font every Mac ships, close to the one the game's text was drawn from.
+const SYSTEM_SERIF: &str = "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf";
+
+/// The font file the game's text is to be redrawn with, from `MURAMASA_SHARP_TEXT` and `MURAMASA_FONT`; `None`
+/// leaves the game's own text, as does drawing at the game's size on the CPU.
+fn text_font(
+    sharp: Option<&str>,
+    font: Option<std::ffi::OsString>,
+    on_cpu: bool,
+) -> Option<PathBuf> {
+    if on_cpu || sharp == Some("0") {
+        return None;
+    }
+    Some(font.map_or_else(|| PathBuf::from(SYSTEM_SERIF), PathBuf::from))
+}
+
+/// Hands the font to the renderer. Without it the game runs with its own text.
+fn sharpen_text(file: &std::path::Path) {
+    let problem = match std::fs::read(file) {
+        Ok(bytes) => match render::Font::new(bytes) {
+            Some(font) => return render::sharpen_text_with(font),
+            None => "not a TrueType or OpenType font".to_string(),
+        },
+        Err(e) => e.to_string(),
+    };
+    eprintln!(
+        "-- the game's own text is used: {}: {problem}",
+        file.display()
+    );
+}
 
 /// `MURAMASA_PLAYER_SCENEINFO_TEX=dir` writes every texture the scene's draws sampled, as `<scene>_<n>.png`. It runs
 /// on the render thread, after the textures read from colour buffers are resolved.
@@ -1055,6 +1096,20 @@ fn emulate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_redrawn_with_the_system_serif_unless_told_otherwise() {
+        assert_eq!(
+            text_font(None, None, false),
+            Some(PathBuf::from(SYSTEM_SERIF))
+        );
+        assert_eq!(
+            text_font(Some("1"), Some("mine.ttf".into()), false),
+            Some(PathBuf::from("mine.ttf"))
+        );
+        assert_eq!(text_font(Some("0"), Some("mine.ttf".into()), false), None);
+        assert_eq!(text_font(None, None, true), None);
+    }
 
     #[test]
     fn a_game_ahead_of_the_wall_clock_sleeps_the_difference() {
