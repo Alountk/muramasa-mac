@@ -285,7 +285,7 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
         }
         let mark = memory.mark();
         let fingerprint = known.unwrap_or_else(|| fingerprint(data));
-        let texture = crate::font::sharpened(decode_uncached(words, memory)?, fingerprint);
+        let texture = crate::font::sharpened(decode_uncached(words, memory)?);
         let bytes = texture.rgba.len();
         if cache.bytes + bytes > CACHE_LIMIT {
             cache.entries.clear();
@@ -339,7 +339,7 @@ thread_local! {
 /// words of each 32 bytes in turn, from four different starting states, so the four multiplications of a step do not
 /// wait for one another (the hash runs over every texture of every scene); the lanes are then folded together, and the
 /// remaining words and bytes after them. It is not a cryptographic hash: the game's own memory is what it is run on.
-fn fingerprint(data: &[u8]) -> u64 {
+pub(crate) fn fingerprint(data: &[u8]) -> u64 {
     #[cfg(test)]
     HASHED.with(|n| n.set(n.get() + 1));
     const K: [u64; 2] = [0xa076_1d64_78bd_642f, 0xe703_7ed1_a0b4_28db];

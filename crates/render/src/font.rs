@@ -286,35 +286,40 @@ fn enlarge(texture: &Texture, column: usize, row: usize) -> Vec<[u8; 4]> {
 
 /// The font installed with [`sharpen_text_with`].
 static FONT: OnceLock<Font> = OnceLock::new();
-/// The atlases redrawn so far, by the hash of the bytes they were decoded from: the texture cache is per thread and
-/// starts again when it is full, and the drawing is not done twice.
+/// The atlases redrawn so far, by the hash of their decoded pixels (so that the same bytes read another way are drawn
+/// anew): the texture cache is per thread and starts again when it is full, and the drawing is not done twice.
 static REDRAWN: Mutex<Vec<(u64, Texture)>> = Mutex::new(Vec::new());
 /// The game has three font files; more entries than this means the same one keeps being rewritten.
 const KEPT: usize = 4;
 
-/// From now on the texture decoder hands out the game's font atlas redrawn with `font`. The first call wins.
+/// The texture decoder hands out the game's font atlas redrawn with `font`. Call it before any texture is decoded (a
+/// thread that has decoded the atlas already keeps what it has). The first call wins.
 pub fn sharpen_text_with(font: Font) {
     let _ = FONT.set(font);
 }
 
-/// `texture`, or its redrawn form when it is the font atlas and a font is installed. `source` is the hash of the
-/// bytes it was decoded from.
-pub(crate) fn sharpened(texture: Texture, source: u64) -> Texture {
+/// `texture`, or its redrawn form when it is the font atlas and a font is installed.
+pub(crate) fn sharpened(texture: Texture) -> Texture {
     let Some(font) = FONT.get() else {
         return texture;
     };
     if !is_font_atlas(&texture) {
         return texture;
     }
+    let pixels = crate::texture::fingerprint(&texture.rgba);
     let mut redrawn = REDRAWN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, big)) = redrawn.iter().find(|(hash, _)| *hash == source) {
-        return big.clone();
+    if let Some((_, big)) = redrawn.iter().find(|(hash, _)| *hash == pixels) {
+        // The filter is the caller's, not the one the atlas was first bound with.
+        return Texture {
+            linear: texture.linear,
+            ..big.clone()
+        };
     }
     let big = redraw_font_atlas(&texture, Some(font));
     if redrawn.len() == KEPT {
         redrawn.remove(0);
     }
-    redrawn.push((source, big.clone()));
+    redrawn.push((pixels, big.clone()));
     big
 }
 

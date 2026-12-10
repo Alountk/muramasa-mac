@@ -25,6 +25,14 @@ The quads' coordinates are fractions, so nothing else changes. `MURAMASA_SHARP_T
 It costs one pause when the game first loads the font: about 55 ms to draw it, and a 64 MB texture to upload. In a
 scripted run the longest pause between frames went from about 60 ms to between 130 and 155 ms.
 
+## Found in review
+
+The GPU kept 128 MiB of uploaded textures and let one go after two seconds unused; a redrawn atlas is 64 MiB, so
+switching screens uploaded it again. The budget is now 384 MiB and a texture of 16 MiB or more stays until the budget
+needs its room (`several_large_atlases_stay_uploaded_also_when_unused_for_a_while`). The redraw was also remembered
+by the texture's bytes alone, so the same bytes bound with another filter or channel order got the first picture; it
+is now remembered by the decoded pixels, and takes the filter of each binding.
+
 ## Not covered
 
 The brush lettering of menus and titles, and the large kanji, are pictures with the words painted in, not text.

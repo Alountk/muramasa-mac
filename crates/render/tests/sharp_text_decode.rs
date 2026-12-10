@@ -54,6 +54,25 @@ fn the_font_atlas_is_decoded_at_four_times_its_size_once_a_font_is_installed() {
         .join()
         .unwrap();
     assert!(std::sync::Arc::ptr_eq(&first.rgba, &again.rgba));
+    // The same bytes bound with the bilinear filter: the same picture, filtered as asked.
+    let [_, shape, address, swizzle] = words(1024);
+    let filtered = decode_texture([0x1400, shape, address, swizzle], &memory).unwrap();
+    assert!(filtered.linear && !first.linear);
+    assert!(std::sync::Arc::ptr_eq(&first.rgba, &filtered.rgba));
+    // The same bytes read with red and blue swapped are another picture.
+    let mut tinted = memory_with_atlas();
+    // A red texel in a cell that is only enlarged (column 3 of row 20).
+    for y in 4..12 {
+        for x in 4..12 {
+            let at = ADDRESS + ((20 * 32 + y) * 1024 + 3 * 32 + x) * 4;
+            tinted.write(at, &[255, 0, 0, 255]).unwrap();
+        }
+    }
+    let at = ((20 * 128 + 32) * 4096 + 3 * 128 + 32) * 4;
+    let red = decode_texture(words(1024), &tinted).unwrap();
+    let blue = decode_texture([0, shape, address, 1 << 28], &tinted).unwrap();
+    assert_eq!(&red.rgba[at..at + 3], [255, 0, 0]);
+    assert_eq!(&blue.rgba[at..at + 3], [0, 0, 255]);
     // Any other texture is left as it is.
     assert_eq!(decode_texture(words(512), &memory).unwrap().width, 512);
 }

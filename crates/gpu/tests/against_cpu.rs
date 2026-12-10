@@ -969,3 +969,48 @@ fn the_largest_scale_fits_the_texture_limit_and_a_resolved_texture_can_be_read_b
     let image = gpu.read_image(&texture, 64, 64).unwrap();
     assert_eq!((image.width, image.height), (64, 64));
 }
+
+/// The redrawn text atlases are 4096 x 4096 (64 MiB): the game switches between several, and uploading one again
+/// each time it comes back is a pause.
+#[test]
+fn several_large_atlases_stay_uploaded_also_when_unused_for_a_while() {
+    let Some(gpu) = gpu() else { return };
+    let scene = |texture: &Texture| PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures: vec![texture.clone()],
+    };
+    let atlases: Vec<Texture> = (0..3u8)
+        .map(|i| Texture {
+            width: 4096,
+            height: 4096,
+            rgba: vec![i; 4096 * 4096 * 4].into(),
+            linear: true,
+        })
+        .collect();
+    for atlas in &atlases {
+        gpu.render_image(&scene(atlas), 1).unwrap();
+    }
+    let uploads = gpu.texture_uploads();
+    gpu.render_image(&scene(&atlases[0]), 1).unwrap();
+    assert_eq!(gpu.texture_uploads(), uploads, "all three are kept");
+    let small = Texture {
+        width: 1,
+        height: 1,
+        rgba: vec![255; 4].into(),
+        linear: false,
+    };
+    for _ in 0..150 {
+        gpu.render_image(&scene(&small), 1).unwrap();
+    }
+    let uploads = gpu.texture_uploads();
+    gpu.render_image(&scene(&atlases[1]), 1).unwrap();
+    assert_eq!(gpu.texture_uploads(), uploads, "kept while unused");
+}
