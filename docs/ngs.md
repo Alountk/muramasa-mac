@@ -91,3 +91,11 @@ Since voices report themselves active and play their buffers (2026-12-10), a voi
 
 - **Prototypes and named layouts:** vitasdk/vita-headers `include/psp2/ngs.h` (MIT, commit `c00157c`). It gives `SceNgsSystemInitParams`, `SceNgsRackDescription`, `SceNgsPatchSetupInfo`, `SceNgsParamsDescriptor`, `SceNgsVolumeMatrix`, `SceNgsVoiceInfo`, the voice states and the callback information. It also says that the master bus exposes the PCM output, and that module callbacks run on the thread that calls `sceNgsSystemUpdate`.
 - **Everything else on this page** was observed in the game's calls by the trace. None of it comes from Vita3K or Project Nativ.
+
+### What the renderer expects of a voice's buffers
+
+A grain is rendered whole, with the frame or two of lookahead its resampling needs, and the callbacks it raised
+are called after that. A ring of buffers whose next links send the voice back to a buffer within one grain
+therefore plays that buffer again before the game hears that it was finished and refills it. The game's buffers
+are each several grains long (see the music streams above), so this does not happen with them. A caller whose
+buffers are shorter than a grain gets stale samples, not an error.

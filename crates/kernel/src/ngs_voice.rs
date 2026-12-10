@@ -15,9 +15,9 @@ use std::collections::VecDeque;
 /// The fastest a voice plays, as a multiple of the system's rate: far beyond any pitch the game sets (it sets 0.5 to
 /// 1), and a bound on the frames one grain decodes.
 const MAX_STEP: f64 = 16.0;
-/// Reads in a row that may give no frame (an ATRAC9 frame wholly inside the start skip, a skip being at most 65535
-/// samples), before a voice that gives nothing is ended.
-const MAX_IDLE_READS: u32 = 512;
+/// Reads in a row that may give no frame before a voice that gives nothing is ended: ATRAC9 frames wholly inside the
+/// start skip, a skip being at most 65535 samples and the shortest frame 64 samples (65535 / 64 < 1024).
+const MAX_IDLE_READS: u32 = 1024;
 
 /// Which player a voice has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
