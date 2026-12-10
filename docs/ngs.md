@@ -60,11 +60,50 @@ These are four groups of four words: `0, 24.0, 1.0, 1.5` at rest. Values of 2350
 
 This module is bypassed (flag 2) and later unbypassed (flag 0). Its block is mostly 0 and 1.0 values, then `4 3 3` in its last three words. Its meaning is unknown.
 
-## What the null device makes the game do
+## What the null device made the game do
 
-Each of the 11 `sceNgsVoicePlay` calls on an ATRAC9 voice is followed at once by `sceNgsVoiceKill`, twice. Its buffers are then cleared and set again, and it is played again. The voice that answers as idle is the likely cause: the engine sees it end and starts over. A device whose played voices report themselves active until their buffers run out should break that loop.
+Under the null device, each of the 11 `sceNgsVoicePlay` calls on an ATRAC9 voice was followed at once by `sceNgsVoiceKill`, twice. The voice's buffers were then cleared and set again, and it was played again. The device reported every voice as idle in `sceNgsVoiceGetInfo`.
+
+Since voices report themselves active and play their buffers (2026-12-10), a voice stays playing until the engine stops it. In a 70-second session, four ATRAC9 voices played at once by the title, each with the module 0 callback set. The engine stops and replays them later, and clears the callback first. With no callback delivered, a stream's two buffers were never refilled and played round and round. Callbacks are delivered since T2 (below).
+
+## How the device mixes (2026-12-10)
+
+- **Each `sceNgsSystemUpdate` mixes one grain:** the system's grain (third word of `SceNgsSystemInitParams`) at its rate (fourth word).
+- **The players read their buffers:**
+  - A played ATRAC9 or template 1 voice reads the buffers that its module 0 block lists, in the layouts above, from buffer 0.
+  - A buffer's last word half names the next buffer; a negative or out-of-range index, or a buffer with no address or size, ends the voice.
+  - Its loop count replays the buffer that many times.
+  - The ATRAC9 player skips the buffer's start skip each time it enters the buffer.
+  - It starts each superframe at its boundary.
+  - A frame that does not decode ends the voice.
+- **Playback at another rate:** the rate is the frequency times the word after it, resampled linearly. The word after it is 1.0 for the music and between about 0.5 and 0.7 for the template 1 sound effects, which are mono HE-VAG ADPCM (`01000001` in place of `00010002`: channels in the low byte, format in the high byte, 1 for HE-VAG). Their buffers hold 16-byte frames: as 16-bit samples, two samples in a row differed by about 13 000 on average, which is noise. Each frame gives 28 samples; its filter index is split across its first two bytes (up to 127), and flag 7 makes it silence. The filters are vgmstream's (ISC).
+- **Patches:** each patch adds its source's output, through its gains, to its destination's input. The gains are `matrix[in][out]`: a mono sound effect pans with its first row (`0.269 0.429 0 0`). `ngs.h` names them `matrix[out][in]`, but read that way such a patch sent the whole effect, summed, to the left channel. In a recorded fight the left channel clipped 4789 times and the right none. A patch whose gains were never set carries nothing.
+- **The master bus:** its input, clamped to 16 bits, is its module 1 state data.
+- **The effect busses give nothing yet.**
+- **Module callbacks:**
+  - When a player finishes a buffer, the update calls its module 0 callback.
+  - The callback runs on the thread inside `sceNgsSystemUpdate`, as `ngs.h` says.
+  - It receives a `SceNgsCallbackInfo` on that thread's stack, with reason 1 and the finished buffer's index as the second reason.
+  - The game's callback (`0x8123bba7`) treats reason 3 apart, and otherwise refills the stream, passing on the second reason. The values 1 and the index are inferred from that; the header does not give them.
+- **`sceNgsVoiceGetInfo`:** a played voice is `ACTIVE`, with `PAUSED` added while paused. Kill and key-off end it at once, since there is no envelope.
 
 ## Sources
 
 - **Prototypes and named layouts:** vitasdk/vita-headers `include/psp2/ngs.h` (MIT, commit `c00157c`). It gives `SceNgsSystemInitParams`, `SceNgsRackDescription`, `SceNgsPatchSetupInfo`, `SceNgsParamsDescriptor`, `SceNgsVolumeMatrix`, `SceNgsVoiceInfo`, the voice states and the callback information. It also says that the master bus exposes the PCM output, and that module callbacks run on the thread that calls `sceNgsSystemUpdate`.
 - **Everything else on this page** was observed in the game's calls by the trace. None of it comes from Vita3K or Project Nativ.
+
+### What the renderer expects of a voice's buffers
+
+A grain is rendered whole, with the frame or two of lookahead its resampling needs, and the callbacks it raised
+are called after that. A ring of buffers whose next links send the voice back to a buffer within one grain
+therefore plays that buffer again before the game hears that it was finished and refills it. The game's buffers
+are each several grains long (see the music streams above), so this does not happen with them. A caller whose
+buffers are shorter than a grain gets stale samples, not an error.
+
+### Updates of one system must not overlap
+
+A master bus keeps only its last grain, and `sceNgsVoiceGetStateData` returns that grain, not the one a given
+update mixed. An update started while another update of the same system is still calling back (from another
+thread, or from inside one of its callbacks) mixes the next grain, and the first update's caller then reads that
+next grain. A caller must therefore update a system from one thread, and read its master bus before the next
+update. This is a requirement on the caller that nothing enforces.

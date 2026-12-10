@@ -17,6 +17,9 @@ mod gxm;
 mod io;
 mod lz;
 mod ngs;
+mod ngs_hevag;
+mod ngs_hevag_table;
+mod ngs_voice;
 mod patcher;
 mod program;
 mod savedata;
@@ -46,7 +49,9 @@ pub use savedata::{
     ERR_NOT_MOUNTED, ERR_PARAMETER, ERR_SAVE_NO_SPACE_FS, SCE_APP_UTIL_SAVE_DATA_DATA_REMOVE,
     SCE_APP_UTIL_SAVE_DATA_DATA_SAVE, SLOT_PARAM_SIZE,
 };
-pub use sched::{EXIT_SENTINEL, SLICE_STEPS, STARVATION_SLICES, STEPS_PER_US, VBLANK_US};
+pub use sched::{
+    EXIT_SENTINEL, GUEST_RETURN_SENTINEL, SLICE_STEPS, STARVATION_SLICES, STEPS_PER_US, VBLANK_US,
+};
 pub use system::*;
 pub use texture::*;
 
@@ -140,6 +145,14 @@ pub(crate) enum Res {
     Block(Wait, Option<u64>),
     /// The thread ends with this status; the flag asks for its record to be deleted too.
     Exit(i32, bool),
+    /// Call the guest function `function` (a library callback) with `data` copied onto the thread's stack and its
+    /// address in `r0`. When the function returns, the thread's registers come back as they were at the stub and the
+    /// kernel call runs again, with `resume` (what it still had to do) handed back to that one run.
+    CallGuest {
+        function: u32,
+        data: Vec<u8>,
+        resume: Option<ngs::Resume>,
+    },
 }
 
 /// How a kernel call ended for the calling thread.
@@ -187,6 +200,10 @@ pub struct Kernel {
     /// The trophy set-up dialog has been initialised.
     trophy_dialog: bool,
     ngs: ngs::Ngs,
+    /// Per thread, the registers saved at each kernel call that is calling a guest function, innermost last.
+    guest_calls: HashMap<u32, Vec<(Cpu, Option<ngs::Resume>)>>,
+    /// Per thread, what a kernel call whose guest call just returned still has to do, for its run again.
+    resuming: HashMap<u32, ngs::Resume>,
     audio: audio::AudioOut,
     patchers: patcher::Patchers,
     /// Address of the executable's process parameter block (`sceKernelGetProcessParam`), once it is loaded.
@@ -247,6 +264,8 @@ impl Kernel {
             files: io::Files::default(),
             gxm: gxm::Gxm::default(),
             ngs: ngs::Ngs::default(),
+            guest_calls: HashMap::new(),
+            resuming: HashMap::new(),
             audio: audio::AudioOut::default(),
             patchers: patcher::Patchers::default(),
             draws: draw::Draws::default(),
@@ -529,11 +548,73 @@ impl Kernel {
                 self.exit_current(status, delete);
                 return Ok(Flow::Done);
             }
+            Res::CallGuest {
+                function,
+                data,
+                resume,
+            } => {
+                let saved = cpu.clone();
+                let sp = cpu.r[13].wrapping_sub(data.len() as u32 + 7) & !7;
+                memory.write(sp, &data).map_err(Error::Memory)?;
+                self.guest_calls
+                    .entry(self.cur_uid())
+                    .or_default()
+                    .push((saved, resume));
+                cpu.r[0] = sp;
+                cpu.r[13] = sp;
+                cpu.r[14] = GUEST_RETURN_SENTINEL | 1;
+                cpu.it = 0;
+                cpu.thumb = function & 1 != 0;
+                cpu.r[15] = function & !1;
+                return Ok(Flow::Done);
+            }
         }
         self.finish_wait();
         cpu.thumb = cpu.r[14] & 1 != 0;
         cpu.r[15] = cpu.r[14] & !1;
         Ok(Flow::Done)
+    }
+
+    /// How many guest calls ([`Res::CallGuest`]) are waiting for their function to return, all threads together.
+    pub fn guest_calls_pending(&self) -> usize {
+        self.guest_calls.values().map(Vec::len).sum()
+    }
+
+    /// How many guest calls the thread `uid` has waiting for their function to return.
+    pub(crate) fn guest_call_depth(&self, uid: u32) -> usize {
+        self.guest_calls.get(&uid).map_or(0, Vec::len)
+    }
+
+    /// A thread ended or was deleted: its guest calls will never return, and what they had left goes too.
+    pub(crate) fn drop_guest_calls(&mut self, uid: u32) {
+        self.guest_calls.remove(&uid);
+        self.resuming.remove(&uid);
+    }
+
+    /// A guest function called by [`Res::CallGuest`] returned: the thread's registers come back as they were at the
+    /// stub, so the kernel call runs again. False when the thread made no such call (a stray return to the sentinel).
+    pub(crate) fn guest_call_returned(&mut self, cpu: &mut Cpu) -> bool {
+        let uid = self.cur_uid();
+        let Some((saved, resume)) = self.guest_calls.get_mut(&uid).and_then(|calls| calls.pop())
+        else {
+            return false;
+        };
+        if self
+            .guest_calls
+            .get(&uid)
+            .is_some_and(|calls| calls.is_empty())
+        {
+            self.guest_calls.remove(&uid);
+        }
+        // The registers are the stub's, but the exclusive monitor stays as it is now: a reservation cleared while the
+        // callback ran (by a thread switch) must not come back.
+        let exclusive = cpu.exclusive;
+        *cpu = saved;
+        cpu.exclusive = exclusive;
+        if let Some(resume) = resume {
+            self.resuming.insert(uid, resume);
+        }
+        true
     }
 
     /// `SceUID sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceSize size, opt)`: maps a
@@ -898,6 +979,12 @@ impl System {
             self.kernel.release(&mut self.memory);
             return Ok(Event::Executed);
         }
+        if cpu.r[15] == GUEST_RETURN_SENTINEL {
+            if !self.kernel.guest_call_returned(cpu) {
+                return Err(SystemError::Kernel(Error::BadArgument { nid: 0 }));
+            }
+            return Ok(Event::Executed);
+        }
         let stub = cpu.r[15];
         if let Some(import) = self.stub_at(stub) {
             let (library, nid) = (import.library.clone(), import.nid);
@@ -950,6 +1037,7 @@ impl System {
                     stub_pages[page >> 6] >> (page & 63) & 1 != 0 && stubs.contains_key(&pc)
                         || hooks.contains_key(&pc)
                         || pc == EXIT_SENTINEL
+                        || pc == GUEST_RETURN_SENTINEL
                         || pc == RETURN_SENTINEL
                 };
                 // Blocks one after another, while the slice and the caller's room still hold a whole one: between

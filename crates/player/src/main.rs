@@ -25,8 +25,11 @@
 //! its updates) repeat and inspect a session. `MURAMASA_PLAYER_EVERY=N` (default 1) prepares every Nth presented
 //! frame. The game's clock is held to the wall clock; `MURAMASA_PLAYER_UNPACED=1` lets it run free and
 //! `MURAMASA_TRACE_NGS=1` prints what the game asks of the audio device (`sceNgs`), one line per new thing.
-//! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds. The game's sound plays on the
-//! default output device; `MURAMASA_PLAYER_MUTE=1` turns it off.
+//! `MURAMASA_PLAYER_STATS=1` prints game time against wall time every five seconds, and the loudest sample the game
+//! output in them. The game's sound plays on the
+//! default output device; `MURAMASA_PLAYER_MUTE=1` turns it off. `MURAMASA_PLAYER_PCM=file` also writes the sound
+//! handed to the device to `file` (when there is a device), as raw 16-bit little-endian samples as the game output them (interleaved, at its
+//! port's rate).
 //!
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
 //! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, Escape = quit.
@@ -707,6 +710,8 @@ fn emulate(
         .kernel
         .trace_ngs(std::env::var_os("MURAMASA_TRACE_NGS").is_some());
     // The game's sound on the default output device, unless `MURAMASA_PLAYER_MUTE` is set or there is none.
+    // The loudest sample handed to the speaker since the last stats line.
+    let mut loudest: u16 = 0;
     let mut speaker = if std::env::var_os("MURAMASA_PLAYER_MUTE").is_some() {
         None
     } else {
@@ -720,6 +725,22 @@ fn emulate(
                 None
             }
         }
+    };
+    // The file of `MURAMASA_PLAYER_PCM`, opened only when there is sound to write; unbuffered, so that what was
+    // written is there however the player ends. A file that cannot be created only turns the recording off.
+    let mut pcm_file = match (&speaker, std::env::var_os("MURAMASA_PLAYER_PCM")) {
+        (Some(_), Some(path)) => match std::fs::File::create(&path) {
+            Ok(file) => Some(file),
+            Err(e) => {
+                eprintln!("-- MURAMASA_PLAYER_PCM: cannot create the file ({e}); the sound is not recorded");
+                None
+            }
+        },
+        (None, Some(_)) => {
+            eprintln!("-- MURAMASA_PLAYER_PCM: there is no sound to record");
+            None
+        }
+        _ => None,
     };
     // `MURAMASA_PLAYER_SCENEINFO=5,40` prints what the 5th and the 40th scenes handed to the window are made of.
     let scene_info: Vec<u64> = std::env::var("MURAMASA_PLAYER_SCENEINFO")
@@ -789,7 +810,12 @@ fn emulate(
                     eprintln!("-- {jit}");
                 }
                 if let Some(speaker) = &speaker {
-                    eprintln!("-- audio: {:.2} s dropped", speaker.dropped_s());
+                    eprintln!(
+                        "-- audio: {:.2} s dropped, {:.2} s of gaps, loudest sample {loudest}",
+                        speaker.dropped_s(),
+                        speaker.starved_s()
+                    );
+                    loudest = 0;
                 }
             }
             if paced {
@@ -818,6 +844,24 @@ fn emulate(
         if let Some(speaker) = &mut speaker {
             let blocks = system.kernel.take_audio();
             if !blocks.is_empty() {
+                let peak = blocks
+                    .iter()
+                    .flat_map(|b| &b.samples)
+                    .map(|s| s.unsigned_abs())
+                    .max();
+                loudest = loudest.max(peak.unwrap_or(0));
+                if let Some(file) = &mut pcm_file {
+                    use std::io::Write;
+                    let bytes: Vec<u8> = blocks
+                        .iter()
+                        .flat_map(|b| &b.samples)
+                        .flat_map(|s| s.to_le_bytes())
+                        .collect();
+                    if file.write_all(&bytes).is_err() {
+                        eprintln!("-- MURAMASA_PLAYER_PCM: the file could not be written; no more is written");
+                        pcm_file = None;
+                    }
+                }
                 speaker.play(&blocks);
                 // The audio thread's waits may run the virtual clock ahead between two periodic paces, and the
                 // device plays in wall time: line the two up as each block is handed over, so blocks reach the

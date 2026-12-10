@@ -12,6 +12,7 @@ loader = { path = "../loader" }
 jit = { path = "../jit" }
 sce = { path = "../sce" }
 gxp = { path = "../gxp" }
+atrac9 = { path = "../atrac9" }
 
 [dev-dependencies]
 render = { path = "../render" }

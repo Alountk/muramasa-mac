@@ -764,6 +764,7 @@ dependencies = [
 name = "kernel"
 version = "0.0.1"
 dependencies = [
+ "atrac9",
  "cpu",
  "gpu",
  "gxp",
