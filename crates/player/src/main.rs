@@ -783,6 +783,9 @@ fn emulate(
                 if let Some(jit) = system.jit_stats() {
                     eprintln!("-- {jit}");
                 }
+                if let Some(speaker) = &speaker {
+                    eprintln!("-- audio: {:.2} s dropped", speaker.dropped_s());
+                }
             }
             if paced {
                 pace(
@@ -802,6 +805,19 @@ fn emulate(
             let blocks = system.kernel.take_audio();
             if !blocks.is_empty() {
                 speaker.play(&blocks);
+                // The audio thread's waits may run the virtual clock ahead between two periodic paces, and the
+                // device plays in wall time: line the two up as each block is handed over, so blocks reach the
+                // device no faster than it plays them.
+                if paced {
+                    pace(
+                        &mut pacer,
+                        system.kernel.now_us(),
+                        &started,
+                        &quit,
+                        &mut slept_us,
+                        &mut asked_us,
+                    );
+                }
             }
         }
         let draws = system.kernel.draws();

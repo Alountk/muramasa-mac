@@ -53,6 +53,8 @@ const KEPT_US: u64 = 1_000_000;
 /// One buffer the game output, as the device would play it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioBlock {
+    /// The handle of the port that output it.
+    pub port: u32,
     pub freq: u32,
     /// 1 (mono) or 2 (stereo, interleaved left then right).
     pub channels: u16,
@@ -186,6 +188,7 @@ impl Kernel {
                         })
                         .collect();
                     self.audio.keep(AudioBlock {
+                        port: a0,
                         freq: port.freq,
                         channels,
                         samples,

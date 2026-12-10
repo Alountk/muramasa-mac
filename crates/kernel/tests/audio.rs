@@ -287,3 +287,22 @@ fn a_block_longer_than_a_second_keeps_its_latest_second() {
     assert_eq!(blocks[0].samples.len(), 2 * 48000);
     assert_eq!(&blocks[0].samples[2 * 47999..], &[9, -9]);
 }
+
+#[test]
+fn each_block_names_the_port_it_came_from() {
+    let mut r = Rig::new();
+    r.system.kernel.listen_audio(true);
+    let first = r.open(0, 64, 48000, 1);
+    let second = r.open(1, 64, 48000, 1);
+    write_samples(&mut r, &[0i16; 128]);
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [first, DATA, 0, 0]), 0);
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [second, DATA, 0, 0]), 0);
+    let ports: Vec<u32> = r
+        .system
+        .kernel
+        .take_audio()
+        .iter()
+        .map(|b| b.port)
+        .collect();
+    assert_eq!(ports, vec![first, second]);
+}

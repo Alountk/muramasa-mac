@@ -1,9 +1,10 @@
 //! The game's sound on the host: the buffers the game outputs (`kernel::AudioBlock`) are converted to the host
-//! device's rate as interleaved stereo floats and queued for the device's callback.
+//! device's rate as interleaved stereo floats, queued per port, and mixed in the device's callback.
 //!
-//! The emulator runs on the game's virtual clock, held to the wall clock, so the queue stays short. When it does
-//! not (the game stalls, or runs unpaced), the queue is held between two bounds: past `MAX_QUEUED` the oldest
-//! frames are dropped, and an empty queue plays silence.
+//! The emulator runs on the game's virtual clock, held to the wall clock (the player paces it whenever audio is
+//! handed over), so each queue stays short and the ports' queues stay in step: what two ports output at the same
+//! virtual time plays at the same time. When the clock is not held (the game stalls, or runs unpaced), each queue is
+//! held between two bounds: past `MAX_QUEUED` the oldest frames are dropped, and an empty queue plays silence.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use kernel::AudioBlock;
 use std::collections::VecDeque;
@@ -77,6 +78,8 @@ impl Converter {
 pub struct Queue {
     samples: VecDeque<f32>,
     limit: usize,
+    /// Samples dropped so far to stay within the limit.
+    dropped: u64,
 }
 
 impl Queue {
@@ -84,6 +87,7 @@ impl Queue {
         Queue {
             samples: VecDeque::new(),
             limit: limit & !1,
+            dropped: 0,
         }
     }
 
@@ -94,7 +98,9 @@ impl Queue {
         let limit = self.limit.max(samples.len());
         // Whole frames only, so left and right keep their places.
         let excess = (self.samples.len().saturating_sub(limit) + 1) & !1;
-        self.samples.drain(..excess.min(self.samples.len()));
+        let excess = excess.min(self.samples.len());
+        self.samples.drain(..excess);
+        self.dropped += excess as u64;
     }
 
     /// Fills `out` from the front of the queue, and with silence once it runs out.
@@ -110,11 +116,81 @@ impl Queue {
     }
 }
 
+/// One port's converter and queue.
+#[derive(Debug)]
+struct Port {
+    port: u32,
+    converter: Converter,
+    queue: Queue,
+}
+
+/// The ports' queues, mixed into one output: ports play at the same time, not one after another.
+#[derive(Debug)]
+pub struct Mixer {
+    rate: u32,
+    limit: usize,
+    ports: Vec<Port>,
+    scratch: Vec<f32>,
+    mixed: Vec<f32>,
+}
+
+impl Mixer {
+    pub fn new(rate: u32, limit: usize) -> Mixer {
+        Mixer {
+            rate,
+            limit,
+            ports: Vec::new(),
+            scratch: Vec::new(),
+            mixed: Vec::new(),
+        }
+    }
+
+    /// Queues each block on its own port's queue, in order.
+    pub fn push(&mut self, blocks: &[AudioBlock]) {
+        for b in blocks {
+            let i = match self.ports.iter().position(|p| p.port == b.port) {
+                Some(i) => i,
+                None => {
+                    self.ports.push(Port {
+                        port: b.port,
+                        converter: Converter::new(self.rate),
+                        queue: Queue::new(self.limit),
+                    });
+                    self.ports.len() - 1
+                }
+            };
+            let port = &mut self.ports[i];
+            self.scratch.clear();
+            port.converter.convert(b, &mut self.scratch);
+            port.queue.push(&self.scratch);
+        }
+    }
+
+    /// Seconds of audio dropped so far, over every port, because it arrived faster than it played.
+    pub fn dropped_s(&self) -> f64 {
+        let samples: u64 = self.ports.iter().map(|p| p.queue.dropped).sum();
+        samples as f64 / 2.0 / f64::from(self.rate)
+    }
+
+    /// Fills `out` with the sum of every port's next frames, held within full scale; silence where none has any.
+    pub fn fill(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        self.mixed.resize(out.len(), 0.0);
+        for port in &mut self.ports {
+            port.queue.fill(&mut self.mixed);
+            for (o, m) in out.iter_mut().zip(&self.mixed) {
+                *o += m;
+            }
+        }
+        for o in out {
+            *o = o.clamp(-1.0, 1.0);
+        }
+    }
+}
+
 /// The host's output device, playing what [`Speaker::play`] is given.
 pub struct Speaker {
-    converter: Converter,
-    queue: Arc<Mutex<Queue>>,
-    scratch: Vec<f32>,
+    mixer: Arc<Mutex<Mixer>>,
     // Kept alive: dropping it stops the sound.
     _stream: cpal::Stream,
 }
@@ -138,10 +214,11 @@ impl Speaker {
         if channels == 0 {
             return Err("the device has no channels".into());
         }
-        let queue = Arc::new(Mutex::new(Queue::new(
+        let mixer = Arc::new(Mutex::new(Mixer::new(
+            rate,
             (MAX_QUEUED * rate as f32) as usize * 2,
         )));
-        let from = queue.clone();
+        let from = mixer.clone();
         let mut stereo = Vec::new();
         let stream = device
             .build_output_stream::<f32, _, _>(
@@ -150,7 +227,7 @@ impl Speaker {
                     let frames = out.len() / channels;
                     stereo.resize(frames * 2, 0.0);
                     match from.lock() {
-                        Ok(mut q) => q.fill(&mut stereo),
+                        Ok(mut m) => m.fill(&mut stereo),
                         Err(_) => stereo.fill(0.0),
                     }
                     // Left and right to the first two channels; a mono device gets their mean, others silence.
@@ -171,22 +248,21 @@ impl Speaker {
             .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
         Ok(Speaker {
-            converter: Converter::new(rate),
-            queue,
-            scratch: Vec::new(),
+            mixer,
             _stream: stream,
         })
     }
 
     /// Queues the game's blocks for the device.
     pub fn play(&mut self, blocks: &[AudioBlock]) {
-        self.scratch.clear();
-        for b in blocks {
-            self.converter.convert(b, &mut self.scratch);
+        if let Ok(mut m) = self.mixer.lock() {
+            m.push(blocks);
         }
-        if let Ok(mut q) = self.queue.lock() {
-            q.push(&self.scratch);
-        }
+    }
+
+    /// Seconds of audio dropped so far (see [`Mixer::dropped_s`]).
+    pub fn dropped_s(&self) -> f64 {
+        self.mixer.lock().map(|m| m.dropped_s()).unwrap_or(0.0)
     }
 }
 
@@ -195,7 +271,12 @@ mod tests {
     use super::*;
 
     fn block(freq: u32, channels: u16, samples: &[i16]) -> AudioBlock {
+        on(0, freq, channels, samples)
+    }
+
+    fn on(port: u32, freq: u32, channels: u16, samples: &[i16]) -> AudioBlock {
         AudioBlock {
+            port,
             freq,
             channels,
             samples: samples.to_vec(),
@@ -263,8 +344,32 @@ mod tests {
         q.push(&[1.0, 2.0, 3.0, 4.0]);
         q.push(&[5.0, 6.0]);
         assert_eq!(q.len(), 4);
+        assert_eq!(q.dropped, 2);
         let mut out = [9.0; 6];
         q.fill(&mut out);
         assert_eq!(out, [3.0, 4.0, 5.0, 6.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn two_ports_play_at_the_same_time_mixed() {
+        let mut m = Mixer::new(48000, 64);
+        // 0.1 s on each of two ports, as two threads would output them together.
+        m.push(&[
+            on(0, 48000, 1, &[8192, 8192]),
+            on(1, 48000, 1, &[16384, -16384]),
+        ]);
+        let mut out = [9.0; 6];
+        m.fill(&mut out);
+        assert_eq!(out, [0.75, 0.75, -0.25, -0.25, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_mix_is_held_within_full_scale_and_one_port_keeps_its_order() {
+        let mut m = Mixer::new(48000, 64);
+        m.push(&[on(0, 48000, 1, &[32767]), on(1, 48000, 1, &[32767])]);
+        m.push(&[on(0, 48000, 1, &[-8192])]);
+        let mut out = [0.0; 4];
+        m.fill(&mut out);
+        assert_eq!(out, [1.0, 1.0, -0.25, -0.25]);
     }
 }
