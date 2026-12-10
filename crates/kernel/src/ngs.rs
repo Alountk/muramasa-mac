@@ -47,6 +47,9 @@ pub const SCE_NGS_VOICE_UNLOCK_PARAMS: u32 = 0x3d46_d8a7;
 pub const ERR_INVALID_PARAM: u32 = 0x804a_0002;
 pub const ERR_OUT_OF_ASSETS: u32 = 0x804a_0006;
 pub const ERR_INVALID_HANDLE: u32 = 0x804a_000c;
+/// How many updates a thread may have suspended in callbacks at once (a callback starting another update, and so
+/// on); one more is refused with [`ERR_OUT_OF_ASSETS`] before it mixes anything.
+pub const MAX_NESTED_UPDATES: usize = 8;
 
 /// One mapped region: the voice definitions, then the handles, then the parameter buffers.
 const REGION: u32 = 0x6010_0000;
@@ -655,6 +658,9 @@ impl Kernel {
                     Some(r) if r.system == a0 && r.serial == serial => r.queue,
                     // The system this update was calling back for is gone, whatever now has its handle.
                     Some(r) if r.system == a0 => return ret(0),
+                    _ if self.guest_call_depth(uid) >= MAX_NESTED_UPDATES => {
+                        return ret(ERR_OUT_OF_ASSETS)
+                    }
                     _ => self.ngs_mix(a0, memory),
                 };
                 // One callback per run, each still as it was raised: its voice alive, in the same play, with the same

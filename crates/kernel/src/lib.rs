@@ -580,6 +580,11 @@ impl Kernel {
         self.guest_calls.values().map(Vec::len).sum()
     }
 
+    /// How many guest calls the thread `uid` has waiting for their function to return.
+    pub(crate) fn guest_call_depth(&self, uid: u32) -> usize {
+        self.guest_calls.get(&uid).map_or(0, Vec::len)
+    }
+
     /// A thread ended or was deleted: its guest calls will never return, and what they had left goes too.
     pub(crate) fn drop_guest_calls(&mut self, uid: u32) {
         self.guest_calls.remove(&uid);

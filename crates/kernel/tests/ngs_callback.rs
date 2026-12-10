@@ -331,3 +331,39 @@ fn an_update_whose_system_is_released_and_made_again_in_a_callback_returns_witho
     assert_eq!(r.system.memory.read_u32(next.r[0]).unwrap(), fresh);
     assert_eq!(r.system.memory.read_u32(next.r[0] + 16).unwrap(), 0);
 }
+
+#[test]
+fn updates_nested_in_callbacks_past_the_limit_are_refused_before_they_mix() {
+    let mut r = Rig::new();
+    let voice = r.ring();
+    assert_eq!(
+        r.kcall(
+            SCE_NGS_VOICE_SET_MODULE_CALLBACK,
+            [voice, 0, CALLBACK | 1, SEEN]
+        ),
+        0
+    );
+    assert_eq!(r.kcall(SCE_NGS_VOICE_PLAY, [voice, 0, 0, 0]), 0);
+    // Each callback starts another update before it returns; the buffers finish in turn, 0, 1, 0, ...
+    let mut last = None;
+    for depth in 1..=MAX_NESTED_UPDATES {
+        let cpu = r.start_update();
+        assert_eq!(cpu.r[15], CALLBACK);
+        assert_eq!(r.system.kernel.guest_calls_pending(), depth);
+        last = Some(cpu);
+    }
+    let refused = r.start_update();
+    assert_eq!(refused.r[0], ERR_OUT_OF_ASSETS);
+    assert_eq!(r.system.kernel.guest_calls_pending(), MAX_NESTED_UPDATES);
+    // Nothing was mixed for it: once the deepest callback returns, the next update finishes the buffer after the
+    // deepest one's.
+    let mut cpu = last.unwrap();
+    let deepest = r.system.memory.read_u32(cpu.r[0] + 16).unwrap();
+    r.return_from_callback(&mut cpu);
+    let next = r.start_update();
+    assert_eq!(next.r[15], CALLBACK);
+    assert_eq!(
+        r.system.memory.read_u32(next.r[0] + 16).unwrap(),
+        1 - deepest
+    );
+}
