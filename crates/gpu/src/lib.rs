@@ -55,13 +55,19 @@ pub struct Gpu {
 
 /// How many scenes a texture stays uploaded after the last one that used it.
 const UPLOAD_KEEP_SCENES: u64 = 120;
+/// At most this many bytes of uploaded textures are kept (the least recently used go first): pictures that are new
+/// every scene (the CPU rasteriser's) would otherwise pile up for `UPLOAD_KEEP_SCENES` scenes.
+const UPLOAD_BUDGET: usize = 128 << 20;
 
 /// Uploaded textures by the allocation of their bytes (the decoder hands out the same allocation for the same
-/// decoded texture) and their filter. The entry keeps the allocation alive, so its address cannot be reused for other
+/// decoded texture), their size and their filter. The entry keeps the allocation alive, so its address cannot be reused for other
 /// bytes while it is cached.
 #[derive(Default)]
 struct UploadCache {
-    entries: HashMap<(usize, bool), Uploaded>,
+    entries: HashMap<(usize, usize, usize, bool), Uploaded>,
+    /// The bytes of the textures kept, and the most they may be.
+    bytes: usize,
+    budget: usize,
     /// Scenes built so far.
     scenes: u64,
     /// Textures uploaded so far.
@@ -69,7 +75,7 @@ struct UploadCache {
 }
 
 struct Uploaded {
-    _bytes: Arc<[u8]>,
+    bytes: Arc<[u8]>,
     group: wgpu::BindGroup,
     last_scene: u64,
 }
@@ -274,7 +280,10 @@ impl Gpu {
             pipeline_layout,
             module,
             buffer_pipelines: Mutex::new(HashMap::new()),
-            uploads: Mutex::new(UploadCache::default()),
+            uploads: Mutex::new(UploadCache {
+                budget: UPLOAD_BUDGET,
+                ..UploadCache::default()
+            }),
         }
     }
 
@@ -346,7 +355,12 @@ impl Gpu {
 
     /// The bind group of a scene texture: the one uploaded already for the same bytes, or a new upload.
     fn uploaded_group(&self, t: &render::Texture) -> Result<wgpu::BindGroup, String> {
-        let key = (Arc::as_ptr(&t.rgba).cast::<u8>() as usize, t.linear);
+        let key = (
+            Arc::as_ptr(&t.rgba).cast::<u8>() as usize,
+            t.width,
+            t.height,
+            t.linear,
+        );
         let mut cache = self.uploads.lock().expect("upload cache");
         let scene = cache.scenes;
         if let Some(entry) = cache.entries.get_mut(&key) {
@@ -356,10 +370,11 @@ impl Gpu {
         let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let group = self.texture_group(side(t.width), side(t.height), &t.rgba, t.linear)?;
         cache.uploads += 1;
+        cache.bytes += t.rgba.len();
         cache.entries.insert(
             key,
             Uploaded {
-                _bytes: Arc::clone(&t.rgba),
+                bytes: Arc::clone(&t.rgba),
                 group: group.clone(),
                 last_scene: scene,
             },
@@ -372,9 +387,37 @@ impl Gpu {
         let mut cache = self.uploads.lock().expect("upload cache");
         cache.scenes += 1;
         let now = cache.scenes;
-        cache
-            .entries
-            .retain(|_, e| now - e.last_scene <= UPLOAD_KEEP_SCENES);
+        let mut freed = 0;
+        cache.entries.retain(|_, e| {
+            let keep = now - e.last_scene <= UPLOAD_KEEP_SCENES;
+            if !keep {
+                freed += e.bytes.len();
+            }
+            keep
+        });
+        cache.bytes -= freed;
+        while cache.bytes > cache.budget {
+            let Some(oldest) = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_scene)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            let gone = cache.entries.remove(&oldest).expect("listed");
+            cache.bytes -= gone.bytes.len();
+        }
+    }
+
+    /// Sets how many bytes of uploaded textures are kept at most (128 MiB unless set).
+    pub fn set_upload_budget(&self, bytes: usize) {
+        self.uploads.lock().expect("upload cache").budget = bytes;
+    }
+
+    /// The bytes of the uploaded textures kept for later scenes.
+    pub fn uploaded_bytes(&self) -> usize {
+        self.uploads.lock().expect("upload cache").bytes
     }
 
     /// How many scene textures have been uploaded to the GPU so far (a texture used again is not uploaded again).

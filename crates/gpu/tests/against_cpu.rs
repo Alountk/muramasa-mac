@@ -235,6 +235,75 @@ fn a_texture_used_again_is_uploaded_once_and_new_bytes_are_drawn() {
 }
 
 #[test]
+fn the_same_bytes_read_as_another_shape_are_drawn_in_that_shape() {
+    let Some(gpu) = gpu() else { return };
+    let bytes: std::sync::Arc<[u8]> = vec![255, 0, 0, 255, 0, 0, 255, 255].into();
+    let scene = |width: usize, height: usize| PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures: vec![Texture {
+            width,
+            height,
+            rgba: bytes.clone(),
+            linear: false,
+        }],
+    };
+    let top_right = |image: &gpu::Image| image.rgba[(10 * WIDTH + 900) * 4..][..4].to_vec();
+    // Red then blue side by side, then the same bytes as a column: red above blue.
+    assert_eq!(
+        top_right(&gpu.render_image(&scene(2, 1), 1).unwrap()),
+        [0, 0, 255, 255]
+    );
+    assert_eq!(
+        top_right(&gpu.render_image(&scene(1, 2), 1).unwrap()),
+        [255, 0, 0, 255]
+    );
+}
+
+#[test]
+fn uploads_over_the_byte_budget_let_the_oldest_go() {
+    let Some(gpu) = gpu() else { return };
+    gpu.set_upload_budget(16);
+    let scene = |rgba: &std::sync::Arc<[u8]>| PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures: vec![Texture {
+            width: 1,
+            height: 1,
+            rgba: rgba.clone(),
+            linear: false,
+        }],
+    };
+    let textures: Vec<std::sync::Arc<[u8]>> = (0..5u8).map(|i| vec![i, 0, 0, 255].into()).collect();
+    for t in &textures {
+        gpu.render_image(&scene(t), 1).unwrap();
+    }
+    assert!(
+        gpu.uploaded_bytes() <= 16,
+        "{} bytes kept",
+        gpu.uploaded_bytes()
+    );
+    // The first one was let go: drawing it again uploads it again.
+    let before = gpu.texture_uploads();
+    gpu.render_image(&scene(&textures[0]), 1).unwrap();
+    assert_eq!(gpu.texture_uploads(), before + 1);
+}
+
+#[test]
 fn a_linear_texture_is_blended_between_texels_as_the_cpu_does() {
     // A 4 x 4 texture of quadrants, stretched to 400 x 300 pixels so that most samples fall between texel centres.
     let mut rgba = Vec::new();
