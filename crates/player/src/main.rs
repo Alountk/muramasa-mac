@@ -805,6 +805,7 @@ fn emulate(
             // The device stopped (unplugged, or its stream failed): go on without sound, as when it never opened.
             eprintln!("-- no sound from here on: the audio device stopped");
             speaker = None;
+            system.kernel.listen_audio(false);
         }
         if let Some(speaker) = &mut speaker {
             let blocks = system.kernel.take_audio();

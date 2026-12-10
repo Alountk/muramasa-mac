@@ -306,3 +306,35 @@ fn each_block_names_the_port_it_came_from() {
         .collect();
     assert_eq!(ports, vec![first, second]);
 }
+
+#[test]
+fn a_listener_that_stops_through_a_shared_reference_keeps_nothing_more() {
+    let mut r = Rig::new();
+    r.system.kernel.listen_audio(true);
+    let port = r.open(0, 64, 48000, 1);
+    write_samples(&mut r, &[0i16; 128]);
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [port, DATA, 0, 0]), 0);
+    // The player holds the system only to read it when its device stops.
+    let kernel = &r.system.kernel;
+    kernel.listen_audio(false);
+    assert!(kernel.take_audio().is_empty());
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [port, DATA, 0, 0]), 0);
+    assert!(r.system.kernel.take_audio().is_empty());
+}
+
+#[test]
+fn a_handle_opened_again_is_a_new_opening() {
+    let mut r = Rig::new();
+    r.system.kernel.listen_audio(true);
+    write_samples(&mut r, &[0i16; 128]);
+    let first = r.open(0, 64, 48000, 1);
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [first, DATA, 0, 0]), 0);
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_RELEASE_PORT, [first, 0, 0, 0]), 0);
+    let again = r.open(0, 64, 48000, 1);
+    assert_eq!(again, first);
+    assert_eq!(r.invoke(SCE_AUDIO_OUT_OUTPUT, [again, DATA, 0, 0]), 0);
+    let blocks = r.system.kernel.take_audio();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].port, blocks[1].port);
+    assert_ne!(blocks[0].opening, blocks[1].opening);
+}

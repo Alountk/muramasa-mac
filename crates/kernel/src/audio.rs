@@ -44,6 +44,8 @@ struct Port {
     freq: u32,
     stereo: bool,
     volume: [i32; 2],
+    /// Which opening of the handle this is (see [`AudioBlock::opening`]).
+    opening: u64,
 }
 
 /// What a listener keeps at most: the latest second of audio. A listener that falls behind loses the oldest blocks
@@ -55,6 +57,9 @@ const KEPT_US: u64 = 1_000_000;
 pub struct AudioBlock {
     /// The handle of the port that output it.
     pub port: u32,
+    /// Which opening of that handle output it: a handle released and opened again is a new stream, counted from 1
+    /// over every port.
+    pub opening: u64,
     pub freq: u32,
     /// 1 (mono) or 2 (stereo, interleaved left then right).
     pub channels: u16,
@@ -71,7 +76,10 @@ impl AudioBlock {
 #[derive(Debug, Default)]
 pub struct AudioOut {
     ports: [Option<Port>; PORTS],
-    listening: bool,
+    /// Ports opened so far.
+    openings: u64,
+    /// Behind a cell so that an observer holding the system only to read it can stop listening.
+    listening: std::cell::Cell<bool>,
     /// Behind a cell so that an observer holding the system only to read it can take what was kept.
     kept: std::cell::RefCell<Kept>,
 }
@@ -142,12 +150,14 @@ impl Kernel {
                 let Some(handle) = self.audio.ports.iter().position(Option::is_none) else {
                     return ret(ERR_AUDIO_PORT_FULL);
                 };
+                self.audio.openings += 1;
                 self.audio.ports[handle] = Some(Port {
                     kind: a0,
                     len: a1,
                     freq: a2,
                     stereo: a3 == 1,
                     volume: [MAX_VOLUME; 2],
+                    opening: self.audio.openings,
                 });
                 ret(handle as u32)
             }
@@ -176,7 +186,7 @@ impl Kernel {
                 if self.take_timeout() {
                     return ret(0);
                 }
-                if self.audio.listening {
+                if self.audio.listening.get() {
                     let channels: u16 = if port.stereo { 2 } else { 1 };
                     // Q15 volume: 32768 is unity.
                     let samples = data
@@ -189,6 +199,7 @@ impl Kernel {
                         .collect();
                     self.audio.keep(AudioBlock {
                         port: a0,
+                        opening: port.opening,
                         freq: port.freq,
                         channels,
                         samples,
@@ -245,10 +256,10 @@ impl Kernel {
     }
 
     /// Whether buffers the game outputs are kept for [`Kernel::take_audio`]. Turning it off drops what was kept.
-    pub fn listen_audio(&mut self, on: bool) {
-        self.audio.listening = on;
+    pub fn listen_audio(&self, on: bool) {
+        self.audio.listening.set(on);
         if !on {
-            *self.audio.kept.get_mut() = Kept::default();
+            *self.audio.kept.borrow_mut() = Kept::default();
         }
     }
 

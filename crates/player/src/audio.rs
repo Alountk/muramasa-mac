@@ -131,6 +131,7 @@ impl Queue {
 #[derive(Debug)]
 struct Port {
     port: u32,
+    opening: u64,
     converter: Converter,
     queue: Queue,
 }
@@ -164,6 +165,7 @@ impl Mixer {
                 None => {
                     self.ports.push(Port {
                         port: b.port,
+                        opening: b.opening,
                         converter: Converter::new(self.rate),
                         queue: Queue::new(self.limit),
                     });
@@ -171,6 +173,12 @@ impl Mixer {
                 }
             };
             let port = &mut self.ports[i];
+            if port.opening != b.opening {
+                // The handle was released and opened again: a new stream, which owes nothing to the old one's
+                // last frames. What the old one queued still plays first.
+                port.opening = b.opening;
+                port.converter = Converter::new(self.rate);
+            }
             self.scratch.clear();
             port.converter.convert(b, &mut self.scratch);
             port.queue.push(&self.scratch);
@@ -314,8 +322,13 @@ mod tests {
     }
 
     fn on(port: u32, freq: u32, channels: u16, samples: &[i16]) -> AudioBlock {
+        opened(port, 0, freq, channels, samples)
+    }
+
+    fn opened(port: u32, opening: u64, freq: u32, channels: u16, samples: &[i16]) -> AudioBlock {
         AudioBlock {
             port,
+            opening,
             freq,
             channels,
             samples: samples.to_vec(),
@@ -434,5 +447,18 @@ mod tests {
         for kind in [DeviceChanged, Xrun, RealtimeDenied, DeviceBusy] {
             assert!(!stops_the_stream(kind), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_port_opened_again_at_the_same_rate_starts_afresh() {
+        // The same handle, released and opened again at the same rate: the new opening's first frame is not
+        // blended with the last frame of the old one.
+        let mut m = Mixer::new(48000, 64);
+        m.push(&[opened(0, 1, 24000, 1, &[16384, 16384])]);
+        let mut out = [0.0; 6];
+        m.fill(&mut out);
+        m.push(&[opened(0, 2, 24000, 1, &[-16384, 16384])]);
+        m.fill(&mut out);
+        assert_eq!(out, [-0.5, -0.5, 0.0, 0.0, 0.5, 0.5]);
     }
 }
