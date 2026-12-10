@@ -267,20 +267,24 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     let data = memory.read(addr, len).ok()?;
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
+        // The hash of `data`, once it has been worked out.
+        let mut known = None;
         if let Some(entry) = cache.entries.get_mut(&words) {
             if entry.memory == memory.id() {
                 if !memory.written_since(addr, len, entry.mark) {
                     return Some(entry.texture.clone());
                 }
                 let mark = memory.mark();
-                if entry.fingerprint == fingerprint(data) {
+                let hash = fingerprint(data);
+                if entry.fingerprint == hash {
                     entry.mark = mark;
                     return Some(entry.texture.clone());
                 }
+                known = Some(hash);
             }
         }
         let mark = memory.mark();
-        let fingerprint = fingerprint(data);
+        let fingerprint = known.unwrap_or_else(|| fingerprint(data));
         let texture = decode_uncached(words, memory)?;
         let bytes = texture.rgba.len();
         if cache.bytes + bytes > CACHE_LIMIT {
@@ -596,6 +600,15 @@ mod cache_tests {
         assert_eq!(hashed(), before + 1);
         decode(WORDS, &memory).unwrap();
         assert_eq!(hashed(), before + 1);
+        // Different bytes: hashed once to see the change and the same hash kept for the new entry.
+        memory.write(0x1000, &[9, 9, 9, 9]).unwrap();
+        assert!(!Arc::ptr_eq(
+            &first.rgba,
+            &decode(WORDS, &memory).unwrap().rgba
+        ));
+        assert_eq!(hashed(), before + 2);
+        decode(WORDS, &memory).unwrap();
+        assert_eq!(hashed(), before + 2);
         // Another memory with the same words is never taken for this one.
         let other = memory_with([5, 6, 7, 8]);
         assert_eq!(
