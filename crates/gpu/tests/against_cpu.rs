@@ -304,6 +304,56 @@ fn uploads_over_the_byte_budget_let_the_oldest_go() {
 }
 
 #[test]
+fn a_lower_budget_lets_uploads_go_at_once_and_a_failed_scene_keeps_to_it() {
+    let Some(gpu) = gpu() else { return };
+    let texture = |i: u8| Texture {
+        width: 1,
+        height: 1,
+        rgba: vec![i, 0, 0, 255].into(),
+        linear: false,
+    };
+    let scene = |textures: Vec<Texture>| PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures,
+    };
+    for i in 0..4 {
+        gpu.render_image(&scene(vec![texture(i)]), 1).unwrap();
+    }
+    assert_eq!(gpu.uploaded_bytes(), 16);
+    gpu.set_upload_budget(8);
+    assert!(
+        gpu.uploaded_bytes() <= 8,
+        "{} bytes kept",
+        gpu.uploaded_bytes()
+    );
+    // Scenes whose last texture cannot be drawn: the ones uploaded before it still keep to the budget.
+    let broken = Texture {
+        width: 2,
+        height: 2,
+        rgba: vec![0; 4].into(),
+        linear: false,
+    };
+    for i in 10..14 {
+        assert!(gpu
+            .render_image(&scene(vec![texture(i), broken.clone()]), 1)
+            .is_err());
+    }
+    assert!(
+        gpu.uploaded_bytes() <= 8,
+        "{} bytes kept",
+        gpu.uploaded_bytes()
+    );
+}
+
+#[test]
 fn a_linear_texture_is_blended_between_texels_as_the_cpu_does() {
     // A 4 x 4 texture of quadrants, stretched to 400 x 300 pixels so that most samples fall between texel centres.
     let mut rgba = Vec::new();

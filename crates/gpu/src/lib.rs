@@ -74,6 +74,24 @@ struct UploadCache {
     uploads: u64,
 }
 
+impl UploadCache {
+    /// Lets the least recently used uploads go until the kept bytes are within the budget.
+    fn keep_to_budget(&mut self) {
+        while self.bytes > self.budget {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_scene)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            let gone = self.entries.remove(&oldest).expect("listed");
+            self.bytes -= gone.bytes.len();
+        }
+    }
+}
+
 struct Uploaded {
     bytes: Arc<[u8]>,
     group: wgpu::BindGroup,
@@ -396,23 +414,14 @@ impl Gpu {
             keep
         });
         cache.bytes -= freed;
-        while cache.bytes > cache.budget {
-            let Some(oldest) = cache
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.last_scene)
-                .map(|(k, _)| *k)
-            else {
-                break;
-            };
-            let gone = cache.entries.remove(&oldest).expect("listed");
-            cache.bytes -= gone.bytes.len();
-        }
+        cache.keep_to_budget();
     }
 
     /// Sets how many bytes of uploaded textures are kept at most (128 MiB unless set).
     pub fn set_upload_budget(&self, bytes: usize) {
-        self.uploads.lock().expect("upload cache").budget = bytes;
+        let mut cache = self.uploads.lock().expect("upload cache");
+        cache.budget = bytes;
+        cache.keep_to_budget();
     }
 
     /// The bytes of the uploaded textures kept for later scenes.
@@ -527,7 +536,7 @@ impl Gpu {
         sources: &[(usize, &wgpu::TextureView)],
     ) -> Result<Built, String> {
         // One bind group per texture, and a white one at the end for draws that do not sample.
-        let mut groups = scene
+        let groups = scene
             .textures
             .iter()
             .enumerate()
@@ -535,8 +544,10 @@ impl Gpu {
                 Some((_, view)) => Ok(self.view_group(view, t.linear)),
                 None => self.uploaded_group(t),
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>();
+        // Also when a texture failed: the uploads made before it count against the budget.
         self.forget_old_uploads();
+        let mut groups = groups?;
         let white = groups.len();
         groups.push(self.texture_group(1, 1, &[255; 4], false)?);
         // All triangles in one buffer, in draw order; a run says which draw owns which range.
