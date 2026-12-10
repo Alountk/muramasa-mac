@@ -310,16 +310,35 @@ thread_local! {
 }
 
 /// A 64-bit hash of `data`: each eight bytes are folded in with a 64 x 64 -> 128-bit multiplication whose halves are
-/// XORed (as wyhash does), so that a change in one word cannot be undone by a change in the next. It is not a
-/// cryptographic hash: the game's own memory is what it is run on.
+/// XORed (as wyhash does), so that a change in one word cannot be undone by a change in the next. Four lanes take the
+/// words of each 32 bytes in turn, from four different starting states, so the four multiplications of a step do not
+/// wait for one another (the hash runs over every texture of every scene); the lanes are then folded together, and the
+/// remaining words and bytes after them. It is not a cryptographic hash: the game's own memory is what it is run on.
 fn fingerprint(data: &[u8]) -> u64 {
     const K: [u64; 2] = [0xa076_1d64_78bd_642f, 0xe703_7ed1_a0b4_28db];
     fn fold(a: u64, b: u64) -> u64 {
         let product = u128::from(a) * u128::from(b);
         product as u64 ^ (product >> 64) as u64
     }
-    let mut h = K[0] ^ data.len() as u64;
-    let mut chunks = data.chunks_exact(8);
+    let seed = K[0] ^ data.len() as u64;
+    let mut lanes = [
+        seed,
+        seed.rotate_left(16),
+        seed.rotate_left(32),
+        seed.rotate_left(48),
+    ];
+    let mut blocks = data.chunks_exact(32);
+    for block in &mut blocks {
+        for (lane, word) in lanes.iter_mut().zip(block.chunks_exact(8)) {
+            *lane = fold(*lane ^ u64::from_le_bytes(word.try_into().unwrap()), K[1]);
+        }
+    }
+    // Folded once before the next lane joins, so that two lanes cannot trade places unseen.
+    let mut h = fold(lanes[0], K[1]);
+    for lane in &lanes[1..] {
+        h = fold(h ^ lane, K[1]);
+    }
+    let mut chunks = blocks.remainder().chunks_exact(8);
     for c in &mut chunks {
         h = fold(h ^ u64::from_le_bytes(c.try_into().unwrap()), K[1]);
     }
@@ -558,6 +577,39 @@ mod cache_tests {
         let after = decode(words, &memory).unwrap();
         assert_ne!(after, before);
         assert_eq!(after, decode_uncached(words, &memory).unwrap());
+    }
+
+    #[test]
+    fn every_word_of_the_lanes_and_words_that_change_places_are_seen() {
+        // 72 bytes: two blocks of four lanes and one word after them.
+        let data: Vec<u8> = (0..72u8).collect();
+        let base = fingerprint(&data);
+        for at in (0..72).step_by(8) {
+            let mut changed = data.clone();
+            changed[at + 3] ^= 0x40;
+            assert_ne!(fingerprint(&changed), base, "a change at byte {}", at + 3);
+        }
+        // Two words of a lone block swapped: the lanes alone tell them apart.
+        let block: Vec<u8> = (0..32u8).collect();
+        for (a, b) in [(0, 8), (8, 16), (0, 24)] {
+            let mut swapped = block.clone();
+            for k in 0..8 {
+                swapped.swap(a + k, b + k);
+            }
+            assert_ne!(
+                fingerprint(&swapped),
+                fingerprint(&block),
+                "words at {a} and {b} of one block"
+            );
+        }
+        // Two words of one block swapped, and the same word swapped between the two blocks.
+        for (a, b) in [(0, 8), (8, 40), (16, 64)] {
+            let mut swapped = data.clone();
+            for k in 0..8 {
+                swapped.swap(a + k, b + k);
+            }
+            assert_ne!(fingerprint(&swapped), base, "words at {a} and {b} swapped");
+        }
     }
 
     #[test]
