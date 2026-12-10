@@ -11,6 +11,7 @@ const NIDS: &[u32] = &[
     SCE_CTRL_PEEK_BUFFER_POSITIVE,
     SCE_CTRL_READ_BUFFER_POSITIVE,
     SCE_DISPLAY_WAIT_VBLANK_START,
+    SCE_KERNEL_DELAY_THREAD,
 ];
 
 fn stub(nid: u32) -> u32 {
@@ -388,4 +389,51 @@ fn a_recording_leaves_a_sibling_file_alone_and_writes_again_after_a_failure() {
         assert_eq!(mode & 0o077, 0, "not readable by others");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn two_readers_waiting_for_the_same_blank_do_not_share_its_sample() {
+    // Three threads read at time 0: the first takes the sample of blank 0, the other two wait for blank 1. Only one
+    // of them can take that sample; the other waits again, for blank 2.
+    let mut r = Rig::new();
+    // push {r4, lr}; blx r3; pop {r4, pc}: call r3 with r0-r2, then end the thread.
+    let code: Vec<u8> = [0xb510u16, 0x4798, 0xbd10]
+        .iter()
+        .flat_map(|h| h.to_le_bytes())
+        .collect();
+    r.system.memory.write(CODE, &code).unwrap();
+    let read = stub(SCE_CTRL_READ_BUFFER_POSITIVE);
+    let buffers = [DATA, DATA + 0x100, DATA + 0x200];
+    for &at in &buffers {
+        r.system
+            .kernel
+            .spawn_thread(CODE | 1, &[0, at, 1, read], &mut r.system.memory)
+            .unwrap();
+    }
+    // The thread run here only sleeps past the readers.
+    let delay = stub(SCE_KERNEL_DELAY_THREAD);
+    let mut cpu = Cpu::new(CODE);
+    r.system
+        .run_thread(
+            &mut cpu,
+            CODE | 1,
+            &[3 * VBLANK_US as u32, 0, 0, delay],
+            10_000_000,
+            |_, _| {},
+        )
+        .unwrap();
+    let mut stamps: Vec<u64> = buffers
+        .iter()
+        .map(|&at| u64::from_le_bytes(r.system.memory.read(at, 8).unwrap().try_into().unwrap()))
+        .collect();
+    stamps.sort_unstable();
+    assert!(stamps[0] < 1000, "{stamps:?}");
+    assert!(
+        (VBLANK_US..VBLANK_US + 1000).contains(&stamps[1]),
+        "{stamps:?}"
+    );
+    assert!(
+        (2 * VBLANK_US..2 * VBLANK_US + 1000).contains(&stamps[2]),
+        "{stamps:?}"
+    );
 }

@@ -276,14 +276,14 @@ impl Kernel {
             // it answers at once when the latest blank's sample is new, and waits for the next blank only when it
             // was read already. (Waiting at every read made a game that waits for a blank and then reads the pad
             // spend two blanks on each step: half speed.)
+            // A read that waited checks again when it wakes: another reader may have taken the new blank's sample
+            // first, and then this one waits for the next blank.
             let blank = self.now_us() / VBLANK_US;
             if self.ctrl_read_blank == Some(blank) {
-                let waiting = self.wait_vblank();
-                if !matches!(waiting, Res::Ret(_)) {
-                    return Ok(Some(waiting));
-                }
+                self.finish_wait();
+                return Ok(Some(self.wait_vblank()));
             }
-            self.ctrl_read_blank = Some(self.now_us() / VBLANK_US);
+            self.ctrl_read_blank = Some(blank);
         }
         let mut buffer = [0u8; DATA_SIZE as usize];
         let now = self.now_us();
