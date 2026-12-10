@@ -173,7 +173,7 @@ fn export_gpu_textures(
             scene.textures[*slot] = render::Texture {
                 width: image.width,
                 height: image.height,
-                rgba: image.rgba,
+                rgba: image.rgba.into(),
                 linear: false,
             };
         }

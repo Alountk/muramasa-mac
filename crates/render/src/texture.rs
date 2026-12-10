@@ -4,6 +4,8 @@
 //! type in bits 29..31, the base format in bits 24..28 and the size (log2 in bits 16..19 / 0..3 for swizzled
 //! textures, size minus one in bits 12..23 / 0..11 for linear ones); word 2 is the data address; word 3 holds the
 //! component swizzle in bits 28..30.
+use std::sync::Arc;
+
 use loader::Memory;
 
 const TYPE_SWIZZLED: u32 = 0;
@@ -21,8 +23,9 @@ const BC3: u32 = 0x87 & 0x1f;
 pub struct Texture {
     pub width: usize,
     pub height: usize,
-    /// Row-major RGBA8.
-    pub rgba: Vec<u8>,
+    /// Row-major RGBA8, shared: the decoded textures kept between scenes are handed out without copying their bytes,
+    /// and the GPU knows a texture it has uploaded already by this allocation.
+    pub rgba: Arc<[u8]>,
     /// Whether the sampler filters between the four nearest texels (bilinear) rather than taking the nearest one.
     pub linear: bool,
 }
@@ -385,7 +388,7 @@ fn decode_uncached(words: [u32; 4], memory: &Memory) -> Option<Texture> {
         return Some(Texture {
             width,
             height,
-            rgba,
+            rgba: rgba.into(),
             linear: is_linear(words),
         });
     }
@@ -420,7 +423,7 @@ fn decode_uncached(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     Some(Texture {
         width,
         height,
-        rgba,
+        rgba: rgba.into(),
         linear: is_linear(words),
     })
 }
@@ -434,7 +437,7 @@ mod filter_tests {
         Texture {
             width: 2,
             height: 1,
-            rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],
+            rgba: vec![0, 0, 0, 255, 255, 255, 255, 255].into(),
             linear,
         }
     }
@@ -506,6 +509,22 @@ mod cache_tests {
         let first = decode(WORDS, &memory).unwrap();
         assert_eq!(decode(WORDS, &memory).unwrap(), first);
         assert_eq!(first, decode_uncached(WORDS, &memory).unwrap());
+    }
+
+    #[test]
+    fn unchanged_bytes_give_the_same_decoded_bytes_not_a_copy() {
+        // The GPU keeps what it uploaded by this allocation: handing out a copy would upload it again every scene.
+        let mut memory = memory_with([1, 2, 3, 4]);
+        let first = decode(WORDS, &memory).unwrap();
+        assert!(Arc::ptr_eq(
+            &first.rgba,
+            &decode(WORDS, &memory).unwrap().rgba
+        ));
+        memory.write(0x1000, &[9, 9, 9, 9]).unwrap();
+        assert!(!Arc::ptr_eq(
+            &first.rgba,
+            &decode(WORDS, &memory).unwrap().rgba
+        ));
     }
 
     #[test]

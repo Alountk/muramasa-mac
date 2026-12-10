@@ -174,11 +174,183 @@ fn a_texture_is_sampled_by_nearest_texel_and_modulated_by_the_colour() {
         textures: vec![Texture {
             width: 4,
             height: 4,
-            rgba,
+            rgba: rgba.into(),
             linear: false,
         }],
     };
     check(&scene, "texture");
+}
+
+#[test]
+fn a_texture_used_again_is_uploaded_once_and_new_bytes_are_drawn() {
+    let Some(gpu) = gpu() else { return };
+    let scene = |rgba: [u8; 4]| PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures: vec![Texture {
+            width: 1,
+            height: 1,
+            rgba: rgba.to_vec().into(),
+            linear: false,
+        }],
+    };
+    let red = scene([255, 0, 0, 255]);
+    let pixel = |image: &gpu::Image| image.rgba[..4].to_vec();
+    assert_eq!(pixel(&gpu.render_image(&red, 1).unwrap()), [255, 0, 0, 255]);
+    let after_first = gpu.texture_uploads();
+    // The same decoded texture in later scenes (the decoder hands out the same bytes) is not uploaded again.
+    let again = PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures: red.textures.clone(),
+    };
+    for _ in 0..3 {
+        assert_eq!(
+            pixel(&gpu.render_image(&again, 1).unwrap()),
+            [255, 0, 0, 255]
+        );
+    }
+    assert_eq!(gpu.texture_uploads(), after_first);
+    // Bytes decoded anew are uploaded, and drawn.
+    let blue = scene([0, 0, 255, 255]);
+    assert_eq!(
+        pixel(&gpu.render_image(&blue, 1).unwrap()),
+        [0, 0, 255, 255]
+    );
+    assert_eq!(gpu.texture_uploads(), after_first + 1);
+}
+
+#[test]
+fn the_same_bytes_read_as_another_shape_are_drawn_in_that_shape() {
+    let Some(gpu) = gpu() else { return };
+    let bytes: std::sync::Arc<[u8]> = vec![255, 0, 0, 255, 0, 0, 255, 255].into();
+    let scene = |width: usize, height: usize| PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures: vec![Texture {
+            width,
+            height,
+            rgba: bytes.clone(),
+            linear: false,
+        }],
+    };
+    let top_right = |image: &gpu::Image| image.rgba[(10 * WIDTH + 900) * 4..][..4].to_vec();
+    // Red then blue side by side, then the same bytes as a column: red above blue.
+    assert_eq!(
+        top_right(&gpu.render_image(&scene(2, 1), 1).unwrap()),
+        [0, 0, 255, 255]
+    );
+    assert_eq!(
+        top_right(&gpu.render_image(&scene(1, 2), 1).unwrap()),
+        [255, 0, 0, 255]
+    );
+}
+
+#[test]
+fn uploads_over_the_byte_budget_let_the_oldest_go() {
+    let Some(gpu) = gpu() else { return };
+    gpu.set_upload_budget(16);
+    let scene = |rgba: &std::sync::Arc<[u8]>| PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures: vec![Texture {
+            width: 1,
+            height: 1,
+            rgba: rgba.clone(),
+            linear: false,
+        }],
+    };
+    let textures: Vec<std::sync::Arc<[u8]>> = (0..5u8).map(|i| vec![i, 0, 0, 255].into()).collect();
+    for t in &textures {
+        gpu.render_image(&scene(t), 1).unwrap();
+    }
+    assert!(
+        gpu.uploaded_bytes() <= 16,
+        "{} bytes kept",
+        gpu.uploaded_bytes()
+    );
+    // The first one was let go: drawing it again uploads it again.
+    let before = gpu.texture_uploads();
+    gpu.render_image(&scene(&textures[0]), 1).unwrap();
+    assert_eq!(gpu.texture_uploads(), before + 1);
+}
+
+#[test]
+fn a_lower_budget_lets_uploads_go_at_once_and_a_failed_scene_keeps_to_it() {
+    let Some(gpu) = gpu() else { return };
+    let texture = |i: u8| Texture {
+        width: 1,
+        height: 1,
+        rgba: vec![i, 0, 0, 255].into(),
+        linear: false,
+    };
+    let scene = |textures: Vec<Texture>| PreparedScene {
+        draws: vec![rect(
+            0.0,
+            0.0,
+            960.0,
+            544.0,
+            [1.0; 4],
+            Blend::Alpha,
+            Some(0),
+        )],
+        textures,
+    };
+    for i in 0..4 {
+        gpu.render_image(&scene(vec![texture(i)]), 1).unwrap();
+    }
+    assert_eq!(gpu.uploaded_bytes(), 16);
+    gpu.set_upload_budget(8);
+    assert!(
+        gpu.uploaded_bytes() <= 8,
+        "{} bytes kept",
+        gpu.uploaded_bytes()
+    );
+    // Scenes whose last texture cannot be drawn: the ones uploaded before it still keep to the budget.
+    let broken = Texture {
+        width: 2,
+        height: 2,
+        rgba: vec![0; 4].into(),
+        linear: false,
+    };
+    for i in 10..14 {
+        assert!(gpu
+            .render_image(&scene(vec![texture(i), broken.clone()]), 1)
+            .is_err());
+    }
+    assert!(
+        gpu.uploaded_bytes() <= 8,
+        "{} bytes kept",
+        gpu.uploaded_bytes()
+    );
 }
 
 #[test]
@@ -211,7 +383,7 @@ fn a_linear_texture_is_blended_between_texels_as_the_cpu_does() {
         textures: vec![Texture {
             width: 4,
             height: 4,
-            rgba,
+            rgba: rgba.into(),
             linear: true,
         }],
     };
@@ -288,21 +460,21 @@ fn a_texture_the_gpu_cannot_hold_or_that_does_not_match_its_bytes_is_an_error_no
     let wide = Texture {
         width: limit + 1,
         height: 1,
-        rgba: vec![255; 4 * (limit + 1)],
+        rgba: vec![255; 4 * (limit + 1)].into(),
         linear: false,
     };
     assert!(gpu.render_image(&scene(vec![wide], Some(0)), 1).is_err());
     let short = Texture {
         width: 4,
         height: 4,
-        rgba: vec![255; 10],
+        rgba: vec![255; 10].into(),
         linear: false,
     };
     assert!(gpu.render_image(&scene(vec![short], Some(0)), 1).is_err());
     let empty = Texture {
         width: 0,
         height: 4,
-        rgba: vec![],
+        rgba: vec![].into(),
         linear: false,
     };
     assert!(gpu.render_image(&scene(vec![empty], Some(0)), 1).is_err());
@@ -581,7 +753,7 @@ fn a_buffer_read_as_a_texture_is_its_picture_with_transparent_black_where_it_is_
         textures: vec![Texture {
             width: 1,
             height: 1,
-            rgba: vec![0; 4],
+            rgba: vec![0; 4].into(),
             linear: false,
         }],
     };
