@@ -800,8 +800,9 @@ fn emulate(
                 }
                 if let Some(speaker) = &speaker {
                     eprintln!(
-                        "-- audio: {:.2} s dropped, loudest sample {loudest}",
-                        speaker.dropped_s()
+                        "-- audio: {:.2} s dropped, {:.2} s of gaps, loudest sample {loudest}",
+                        speaker.dropped_s(),
+                        speaker.starved_s()
                     );
                     loudest = 0;
                 }

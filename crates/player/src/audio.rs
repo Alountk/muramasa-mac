@@ -6,7 +6,9 @@
 //! virtual time plays at the same time. When the clock is not held (the game stalls, or runs unpaced), each queue is
 //! held between two bounds: what was queued before a batch is cut to `MAX_QUEUED` (oldest frames first; a single
 //! batch longer than that, a port buffer of up to a second, is kept whole, as the game waits that long for it), and an
-//! empty queue plays silence.
+//! empty queue plays silence. A queue starts playing only once it holds `LEAD` seconds, and after running dry it
+//! waits for that much again: the emulator stalls for tens of milliseconds at times (loading a scene), and the lead
+//! carries the sound over the stall instead of cutting it each time.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use kernel::AudioBlock;
 use std::collections::VecDeque;
@@ -16,6 +18,10 @@ use std::sync::{Arc, Mutex};
 /// The most audio kept queued ahead of a new batch, in seconds: what the sound may lag the picture, beyond the
 /// length of the batch itself.
 const MAX_QUEUED: f32 = 0.2;
+
+/// What a queue holds before it starts playing, in seconds: the longest stall it bridges, and how much the sound lags
+/// the picture.
+const LEAD: f32 = 0.1;
 
 /// Converts the game's blocks to stereo floats at one rate, by linear interpolation. Its position between two input
 /// frames carries over from one block to the next, so consecutive blocks join without a click.
@@ -91,6 +97,13 @@ pub struct Queue {
     limit: usize,
     /// Samples dropped so far to stay within the limit.
     dropped: u64,
+    /// The samples to hold before playing (see [`LEAD`]).
+    lead: usize,
+    /// Playing, as opposed to waiting for the lead; and whether it ever played.
+    playing: bool,
+    started: bool,
+    /// Samples of silence played since it first started because it had too little: the gaps heard.
+    starved: u64,
 }
 
 impl Queue {
@@ -99,7 +112,17 @@ impl Queue {
             samples: VecDeque::new(),
             limit: limit & !1,
             dropped: 0,
+            lead: 0,
+            playing: false,
+            started: false,
+            starved: 0,
         }
+    }
+
+    /// The queue waits to hold `lead` samples before playing, at the start and after running dry.
+    pub fn with_lead(mut self, lead: usize) -> Queue {
+        self.lead = lead & !1;
+        self
     }
 
     /// Adds `samples`, dropping the oldest frames past the limit. The limit bounds what was queued before: a batch
@@ -114,10 +137,28 @@ impl Queue {
         self.dropped += excess as u64;
     }
 
-    /// Fills `out` from the front of the queue, and with silence once it runs out.
+    /// Fills `out` from the front of the queue, and with silence once it runs out or while it waits for its lead.
     pub fn fill(&mut self, out: &mut [f32]) {
+        if !self.playing && self.samples.len() >= self.lead.max(1) {
+            self.playing = true;
+            self.started = true;
+        }
         for o in out {
-            *o = self.samples.pop_front().unwrap_or(0.0);
+            let next = if self.playing {
+                self.samples.pop_front()
+            } else {
+                None
+            };
+            match next {
+                Some(v) => *o = v,
+                None => {
+                    *o = 0.0;
+                    self.playing = false;
+                    if self.started {
+                        self.starved += 1;
+                    }
+                }
+            }
         }
     }
 
@@ -141,6 +182,7 @@ struct Port {
 pub struct Mixer {
     rate: u32,
     limit: usize,
+    lead: usize,
     ports: Vec<Port>,
     scratch: Vec<f32>,
     mixed: Vec<f32>,
@@ -151,10 +193,23 @@ impl Mixer {
         Mixer {
             rate,
             limit,
+            lead: 0,
             ports: Vec::new(),
             scratch: Vec::new(),
             mixed: Vec::new(),
         }
+    }
+
+    /// Each port's queue waits to hold `lead` samples before playing (see [`Queue::with_lead`]).
+    pub fn with_lead(mut self, lead: usize) -> Mixer {
+        self.lead = lead;
+        self
+    }
+
+    /// Seconds of silence played, over every port, because a queue ran dry after it had started.
+    pub fn starved_s(&self) -> f64 {
+        let samples: u64 = self.ports.iter().map(|p| p.queue.starved).sum();
+        samples as f64 / 2.0 / f64::from(self.rate)
     }
 
     /// Queues each block on its own port's queue, in order.
@@ -167,7 +222,7 @@ impl Mixer {
                         port: b.port,
                         opening: b.opening,
                         converter: Converter::new(self.rate),
-                        queue: Queue::new(self.limit),
+                        queue: Queue::new(self.limit).with_lead(self.lead),
                     });
                     self.ports.len() - 1
                 }
@@ -246,10 +301,10 @@ impl Speaker {
         if channels == 0 {
             return Err("the device has no channels".into());
         }
-        let mixer = Arc::new(Mutex::new(Mixer::new(
-            rate,
-            (MAX_QUEUED * rate as f32) as usize * 2,
-        )));
+        let mixer = Arc::new(Mutex::new(
+            Mixer::new(rate, (MAX_QUEUED * rate as f32) as usize * 2)
+                .with_lead((LEAD * rate as f32) as usize * 2),
+        ));
         let from = mixer.clone();
         let failed = Arc::new(AtomicBool::new(false));
         let mut stereo = Vec::new();
@@ -305,6 +360,11 @@ impl Speaker {
     /// Whether the stream has reported an error since it opened; the caller then plays nothing more on it.
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
+    }
+
+    /// Seconds of gaps heard so far (see [`Mixer::starved_s`]).
+    pub fn starved_s(&self) -> f64 {
+        self.mixer.lock().map(|m| m.starved_s()).unwrap_or(0.0)
     }
 
     /// Seconds of audio dropped so far (see [`Mixer::dropped_s`]).
@@ -388,6 +448,38 @@ mod tests {
         let mut out = [0.0; 6];
         q.fill(&mut out);
         assert_eq!(out, [3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    }
+
+    #[test]
+    fn a_queue_with_a_lead_starts_playing_once_it_holds_the_lead() {
+        let mut q = Queue::new(16).with_lead(4);
+        q.push(&[1.0, 2.0]);
+        let mut out = [9.0; 2];
+        q.fill(&mut out);
+        assert_eq!(out, [0.0, 0.0]);
+        assert_eq!(q.len(), 2, "nothing is taken before the lead");
+        assert_eq!(q.starved, 0, "waiting to start is not a gap");
+        q.push(&[3.0, 4.0]);
+        q.fill(&mut out);
+        assert_eq!(out, [1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_queue_that_runs_dry_counts_the_gap_and_waits_for_its_lead_again() {
+        let mut q = Queue::new(16).with_lead(4);
+        q.push(&[1.0, 2.0, 3.0, 4.0]);
+        let mut out = [9.0; 6];
+        q.fill(&mut out);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0]);
+        assert_eq!(q.starved, 2);
+        let mut two = [9.0; 2];
+        q.push(&[5.0, 6.0]);
+        q.fill(&mut two);
+        assert_eq!(two, [0.0, 0.0], "a little is not enough to start again");
+        assert_eq!(q.starved, 4);
+        q.push(&[7.0, 8.0]);
+        q.fill(&mut two);
+        assert_eq!(two, [5.0, 6.0]);
     }
 
     #[test]
