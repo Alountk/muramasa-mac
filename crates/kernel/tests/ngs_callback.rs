@@ -287,3 +287,47 @@ fn a_thread_that_exits_inside_a_callback_leaves_nothing_behind() {
     r.kcall(SCE_KERNEL_EXIT_THREAD, [0, 0, 0, 0]);
     assert_eq!(r.system.kernel.guest_calls_pending(), 0);
 }
+
+#[test]
+fn an_update_whose_system_is_released_and_made_again_in_a_callback_returns_without_touching_the_new_one(
+) {
+    let mut r = Rig::new();
+    let first = r.ring();
+    let second = r.ring();
+    for voice in [first, second] {
+        assert_eq!(
+            r.kcall(
+                SCE_NGS_VOICE_SET_MODULE_CALLBACK,
+                [voice, 0, CALLBACK | 1, SEEN]
+            ),
+            0
+        );
+        assert_eq!(r.kcall(SCE_NGS_VOICE_PLAY, [voice, 0, 0, 0]), 0);
+    }
+    let mut cpu = r.start_update();
+    assert_eq!(cpu.r[15], CALLBACK);
+    // The callback releases the system and makes another, which gets the same handle, with a voice playing.
+    let old = r.ngs;
+    assert_eq!(r.kcall(SCE_NGS_SYSTEM_RELEASE, [old, 0, 0, 0]), 0);
+    assert_eq!(r.kcall(SCE_NGS_SYSTEM_INIT, [0, 0, P, OUT]), 0);
+    assert_eq!(r.system.memory.read_u32(OUT).unwrap(), old);
+    let fresh = r.ring();
+    assert_eq!(
+        r.kcall(
+            SCE_NGS_VOICE_SET_MODULE_CALLBACK,
+            [fresh, 0, CALLBACK | 1, SEEN]
+        ),
+        0
+    );
+    assert_eq!(r.kcall(SCE_NGS_VOICE_PLAY, [fresh, 0, 0, 0]), 0);
+    r.return_from_callback(&mut cpu);
+    assert_eq!(
+        cpu.r[15], 0x8100_0800,
+        "the old update returned, calling nothing more"
+    );
+    // The new system's first grain is still to mix: its own update finishes the voice's buffer 0.
+    let next = r.start_update();
+    assert_eq!(next.r[15], CALLBACK);
+    assert_eq!(r.system.memory.read_u32(next.r[0]).unwrap(), fresh);
+    assert_eq!(r.system.memory.read_u32(next.r[0] + 16).unwrap(), 0);
+}

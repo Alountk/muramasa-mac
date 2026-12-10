@@ -1040,7 +1040,7 @@ fn a_buffer_that_loops_without_end_plays_on() {
 
 /// With `MURAMASA_AT9_DIR` set: a voice whose config changes mid-superframe to one of shorter superframes starts a new
 /// superframe where it stands, instead of reading back from the old one's start; the stream then plays on if it
-/// decodes under the new config, and ends if not (this one does not), but the update returns either way.
+/// decodes there under the new config, and ends if not, and the update returns either way.
 #[test]
 fn an_atrac9_voice_whose_config_changes_mid_superframe_starts_a_new_superframe() {
     let Some(dir) = std::env::var_os("MURAMASA_AT9_DIR") else {
@@ -1071,7 +1071,15 @@ fn an_atrac9_voice_whose_config_changes_mid_superframe_starts_a_new_superframe()
     assert_ne!(words[23], u32::from_le_bytes(config));
     m.params(voice, 0, &words);
     m.update();
-    assert_eq!(m.state(voice), 0);
+    // The first grain decoded two frames (it renders 256 and looks one ahead), so the next superframe starts after
+    // them; the voice plays on exactly when the stream decodes there under the new config.
+    let frame_bytes = atrac9::Decoder::new(config).unwrap().info().frame_bytes;
+    let mut decoder = atrac9::Decoder::new(words[23].to_le_bytes()).unwrap();
+    let mut out = vec![0i16; 2 * decoder.info().frame_samples];
+    let decodes = decoder
+        .decode_frame(&stream[2 * frame_bytes..0xc00], &mut out)
+        .is_ok();
+    assert_eq!(m.state(voice), if decodes { STATE_ACTIVE } else { 0 });
 }
 
 #[test]

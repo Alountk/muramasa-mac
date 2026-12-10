@@ -115,7 +115,10 @@ pub struct Ngs {
     /// Voice -> which play it is in (a number no other play has had), so that a callback queued in one play is not
     /// called in another.
     plays: HashMap<u32, u64>,
-    plays_started: u64,
+    serials_given: u64,
+    /// System -> a number no other system has had, so that an update suspended in a callback does not go on with a
+    /// system made later under the same handle.
+    system_serials: HashMap<u32, u64>,
     /// Behind a cell so that an observer holding the system only to read it can take the lines.
     trace: Option<std::cell::RefCell<Trace>>,
 }
@@ -135,6 +138,7 @@ pub(crate) struct Notification {
 #[derive(Debug)]
 pub(crate) struct Resume {
     system: u32,
+    serial: Option<u64>,
     queue: std::collections::VecDeque<Notification>,
 }
 
@@ -215,6 +219,7 @@ impl Kernel {
         self.ngs.master_output.remove(&handle);
         self.ngs.callbacks.retain(|key, _| key.0 != handle);
         self.ngs.plays.remove(&handle);
+        self.ngs.system_serials.remove(&handle);
         // What the trace remembers of the object ends with it: a handle given out again is a new object.
         if let Some(t) = self.ngs.trace.as_mut() {
             let t = t.get_mut();
@@ -600,6 +605,10 @@ impl Kernel {
                 memory.write_u32(a3, handle).map_err(Error::Memory)?;
                 self.ngs_take_handle();
                 self.ngs.systems.push(handle);
+                self.ngs.serials_given += 1;
+                self.ngs
+                    .system_serials
+                    .insert(handle, self.ngs.serials_given);
                 self.ngs.system_params.insert(
                     handle,
                     (
@@ -641,8 +650,11 @@ impl Kernel {
                 }
                 // The run after one of this update's callbacks goes on with its queue; any other run mixes a grain.
                 let uid = self.cur_uid();
+                let serial = self.ngs.system_serials.get(&a0).copied();
                 let mut queue = match self.resuming.remove(&uid) {
-                    Some(r) if r.system == a0 => r.queue,
+                    Some(r) if r.system == a0 && r.serial == serial => r.queue,
+                    // The system this update was calling back for is gone, whatever now has its handle.
+                    Some(r) if r.system == a0 => return ret(0),
                     _ => self.ngs_mix(a0, memory),
                 };
                 // One callback per run, each still as it was raised: its voice alive, in the same play, with the same
@@ -664,7 +676,11 @@ impl Kernel {
                     return Ok(Some(Res::CallGuest {
                         function: n.function,
                         data,
-                        resume: Some(Resume { system: a0, queue }),
+                        resume: Some(Resume {
+                            system: a0,
+                            serial,
+                            queue,
+                        }),
                     }));
                 }
                 ret(0)
@@ -767,8 +783,8 @@ impl Kernel {
                 match nid {
                     // A player starts from its first buffer.
                     SCE_NGS_VOICE_PLAY => {
-                        self.ngs.plays_started += 1;
-                        self.ngs.plays.insert(a0, self.ngs.plays_started);
+                        self.ngs.serials_given += 1;
+                        self.ngs.plays.insert(a0, self.ngs.serials_given);
                         let player = match self.ngs_voice_definition(a0) {
                             Some(ATRAC9) => Some(Player::new(Kind::Atrac9)),
                             Some(TEMPLATE1) => Some(Player::new(Kind::Pcm)),
