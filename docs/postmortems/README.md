@@ -22,3 +22,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [013 Boot copy loops](013-boot-copy-loops.md) | The start-up ran at half speed because the interpreter ran the game's copy and fill loops one element at a time |
 | [014 Load decompression](014-load-decompression.md) | Loading froze the picture for up to 900 ms because the interpreter ran the game's decompression routine |
 | [015 Virtual clock too slow](015-virtual-clock-too-slow.md) | Loading hitched because the virtual clock ran the game at 44 % of the console's speed |
+| [016 Loading too long in game time](016-clock-faster.md) | Loading and heavy frames stayed over 50 ms at a clock of 450; 700 gives most of the gain |

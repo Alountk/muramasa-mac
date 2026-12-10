@@ -14,11 +14,13 @@ use cpu::Cpu;
 
 /// A thread whose entry function returns lands here, and the kernel ends the thread with `r0` as its status.
 pub const EXIT_SENTINEL: u32 = 0xffff_ffe0;
-/// Instructions per virtual microsecond: one Cortex-A9 core at the console's 444 MHz retiring about one instruction
-/// a cycle is about 444 a microsecond, rounded here to 450. The game's threads share this one clock, where the console runs them on separate cores, so it is a
-/// floor of what the console does, not a measure of it. (It was 200, a placeholder; at that speed the game's
-/// loading showed as hitches of up to 300 ms in the game's own time.)
-pub const STEPS_PER_US: u64 = 450;
+/// Instructions per virtual microsecond. One Cortex-A9 core at the console's 444 MHz retiring about one instruction a
+/// cycle is about 444 a microsecond, and the console runs the game's threads on separate cores, where they share this
+/// one clock: a floor of what the console does in a frame. 700 is a compromise measured on the recorded combat session
+/// (the game's own loading and heavy frames are 36 % shorter in game time than at 450; longest stall 209 ms down to
+/// 133 ms; 1000 gains little more) that the host can still keep up with. (It was 200, then 450; see postmortems 015 and
+/// 016.)
+pub const STEPS_PER_US: u64 = 700;
 /// Instructions a thread runs before an equal-priority thread gets its turn.
 pub const SLICE_STEPS: u64 = 20_000;
 /// A ready thread that was passed over this many times gets a turn whatever its priority. The console has four
@@ -272,7 +274,10 @@ impl Kernel {
                 .filter_map(|t| t.deadline)
                 .min();
             match earliest {
-                Some(deadline) => self.steps = self.steps.max(deadline * STEPS_PER_US),
+                Some(deadline) => match steps_at(deadline) {
+                    Some(steps) => self.steps = self.steps.max(steps),
+                    None => return Err(Error::Deadlock),
+                },
                 None => return Err(Error::Deadlock),
             }
         }
@@ -571,5 +576,35 @@ fn user_priority(value: u32) -> i32 {
         MAIN_PRIORITY + (value & 0xfff) as i32 - 0x100
     } else {
         value as i32
+    }
+}
+
+/// The step count at which the virtual clock reads `microseconds`, or `None` when the clock cannot count that far: no
+/// thread could ever wake at such a deadline, and an idle jump to a saturated count would repeat without progress.
+pub(crate) fn steps_at(microseconds: u64) -> Option<u64> {
+    microseconds.checked_mul(STEPS_PER_US)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deadline_beyond_the_clocks_range_has_no_step_count() {
+        assert_eq!(steps_at(10), Some(10 * STEPS_PER_US));
+        assert_eq!(
+            steps_at(u64::MAX / STEPS_PER_US),
+            Some(u64::MAX / STEPS_PER_US * STEPS_PER_US)
+        );
+        assert_eq!(steps_at(u64::MAX / STEPS_PER_US + 1), None);
+    }
+
+    /// The clock is a measured compromise (postmortem 016): a change of it changes how long the game's loading and heavy
+    /// frames are in game time, and invalidates recorded pad scripts, so it must be a decision, not a drift.
+    #[test]
+    fn the_virtual_clock_is_the_measured_700_instructions_a_microsecond() {
+        assert_eq!(STEPS_PER_US, 700);
+        // A 20 ms stretch of the console's loading code (about 9 million instructions) is 12.9 ms of game time.
+        assert_eq!(9_000_000 / STEPS_PER_US, 12_857);
     }
 }
