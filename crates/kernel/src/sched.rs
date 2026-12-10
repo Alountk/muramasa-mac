@@ -1,13 +1,14 @@
 //! Threads and the scheduler. Every guest thread has its own register state; the CPU the caller owns always holds
 //! the running thread's, and a switch swaps it with the saved context of the next one. Scheduling is cooperative and
-//! deterministic: the highest-priority runnable thread runs (a lower number is a higher priority), threads of equal
-//! priority take turns every [`SLICE_STEPS`] instructions, and a thread that blocks lets the others run.
+//! deterministic. The console runs the game's threads on [`CORES`] cores, so the runnable threads of the best three
+//! priorities (a lower number is a higher priority) run at once there; here they take turns every [`SLICE_STEPS`]
+//! instructions, and the clock counts an instruction as a share of that time. A thread that blocks lets the others run.
 //!
 //! A blocking call leaves the thread's pc at the import stub, so waking the thread runs the call again and the call
 //! re-checks its condition; this keeps every blocking function a plain function of the kernel's tables.
 //!
-//! Time is virtual: [`STEPS_PER_US`] instructions make a microsecond, and when every thread is waiting the clock
-//! jumps to the earliest deadline, so a sleeping game never makes the host wait.
+//! Time is virtual: [`STEPS_PER_US`] instructions of one core make a microsecond, and when every thread is waiting the
+//! clock jumps to the earliest deadline, so a sleeping game never makes the host wait.
 
 use crate::{Block, Error, Kernel};
 use cpu::Cpu;
@@ -21,6 +22,12 @@ pub const EXIT_SENTINEL: u32 = 0xffff_ffe0;
 /// 133 ms; 1000 gains little more) that the host can still keep up with. (It was 200, then 450; see postmortems 015 and
 /// 016.)
 pub const STEPS_PER_US: u64 = 700;
+/// The console's cores the game's threads run on (the fourth is the system's): the best `CORES` runnable priorities run
+/// at once there. Here they take turns a slice at a time, and while `k` of them do, an instruction is `1/k` of an
+/// instruction's time (postmortem 020).
+pub const CORES: usize = 3;
+/// The clock counts in these parts of an instruction, so a share of one, two or three cores is a whole number.
+pub(crate) const SHARE_UNIT: u64 = 6;
 /// Instructions a thread runs before an equal-priority thread gets its turn.
 pub const SLICE_STEPS: u64 = 20_000;
 /// A ready thread that was passed over this many times gets a turn whatever its priority. The console has four
@@ -115,7 +122,7 @@ impl Thread {
 impl Kernel {
     /// Virtual time since the start, in microseconds.
     pub fn now_us(&self) -> u64 {
-        self.steps / STEPS_PER_US
+        (self.clock / u128::from(SHARE_UNIT * STEPS_PER_US)) as u64
     }
 
     pub(crate) fn cur(&mut self) -> &mut Thread {
@@ -135,6 +142,7 @@ impl Kernel {
     #[inline]
     pub fn tick(&mut self) -> bool {
         self.steps += 1;
+        self.clock += u128::from(self.share);
         self.need_switch || self.steps - self.slice_start >= SLICE_STEPS
     }
 
@@ -150,6 +158,7 @@ impl Kernel {
     #[inline]
     pub fn advance(&mut self, n: u64) -> bool {
         self.steps += n;
+        self.clock += u128::from(n) * u128::from(self.share);
         self.need_switch || self.steps - self.slice_start >= SLICE_STEPS
     }
 
@@ -187,16 +196,37 @@ impl Kernel {
         self.check_preempt();
     }
 
-    /// Asks for a reschedule when a runnable thread outranks the running one.
+    /// Asks for a reschedule when a runnable thread outranks the running one, or when the threads sharing the cores
+    /// are now more or fewer (a free core takes a thread at once, and the clock's rate changes with it).
     pub(crate) fn check_preempt(&mut self) {
         let priority = self.threads[self.current].priority;
+        let sharing = self.sharing();
         if self
             .threads
             .iter()
             .any(|t| t.state == State::Ready && t.priority < priority)
+            || (sharing > 0 && self.share != SHARE_UNIT / sharing.min(CORES) as u64)
         {
             self.need_switch = true;
         }
+    }
+
+    /// The runnable threads of the best [`CORES`] priorities, and all those tied with the last: the ones that share the
+    /// cores, and the priority that admits them.
+    fn sharing_cut(&self) -> Option<(usize, i32)> {
+        let mut runnable: Vec<i32> = self
+            .threads
+            .iter()
+            .filter(|t| matches!(t.state, State::Ready | State::Running))
+            .map(|t| t.priority)
+            .collect();
+        runnable.sort_unstable();
+        let cut = *runnable.get(CORES - 1).or(runnable.last())?;
+        Some((runnable.iter().filter(|&&p| p <= cut).count(), cut))
+    }
+
+    fn sharing(&self) -> usize {
+        self.sharing_cut().map_or(0, |(n, _)| n)
     }
 
     fn wake_expired(&mut self) {
@@ -209,8 +239,9 @@ impl Kernel {
         }
     }
 
-    /// The thread that should run next: the best priority, equals in turn after the current one, which goes last.
-    fn pick(&self) -> Option<usize> {
+    /// The thread that should run next, and how many threads share the console's cores now: the runnable threads of the
+    /// best [`CORES`] priorities (all those tied with the last) take turns, after the current one, which goes last.
+    fn pick(&self) -> Option<(usize, usize)> {
         let n = self.threads.len();
         let starved = (0..n)
             .filter(|&i| self.threads[i].state == State::Ready)
@@ -221,13 +252,27 @@ impl Kernel {
                     std::cmp::Reverse(self.threads[i].priority),
                 )
             });
-        if starved.is_some() {
-            return starved;
+        let (sharing, cut) = self.sharing_cut()?;
+        if let Some(i) = starved {
+            return Some((i, sharing));
         }
+        // Among them, the one that waited longest, then the best priority (a thread just woken gets a core at once on
+        // the console), then the order after the current one.
         (1..=n)
             .map(|k| (self.current + k) % n)
-            .filter(|&i| matches!(self.threads[i].state, State::Ready | State::Running))
-            .min_by_key(|&i| self.threads[i].priority)
+            .filter(|&i| {
+                matches!(self.threads[i].state, State::Ready | State::Running)
+                    && self.threads[i].priority <= cut
+            })
+            .enumerate()
+            .min_by_key(|&(order, i)| {
+                (
+                    std::cmp::Reverse(self.threads[i].passed_over),
+                    self.threads[i].priority,
+                    order,
+                )
+            })
+            .map(|(_, i)| (i, sharing))
     }
 
     /// Chooses the thread to run and swaps its registers into `cpu`. When none can run, virtual time jumps to the
@@ -237,7 +282,8 @@ impl Kernel {
         self.slice_start = self.steps;
         loop {
             self.wake_expired();
-            if let Some(next) = self.pick() {
+            if let Some((next, sharing)) = self.pick() {
+                self.share = SHARE_UNIT / sharing.min(CORES) as u64;
                 for (i, t) in self.threads.iter_mut().enumerate() {
                     if i == next {
                         t.passed_over = 0;
@@ -275,7 +321,9 @@ impl Kernel {
                 .min();
             match earliest {
                 Some(deadline) => match steps_at(deadline) {
-                    Some(steps) => self.steps = self.steps.max(steps),
+                    Some(steps) => {
+                        self.clock = self.clock.max(u128::from(steps) * u128::from(SHARE_UNIT))
+                    }
                     None => return Err(Error::Deadlock),
                 },
                 None => return Err(Error::Deadlock),
@@ -599,6 +647,110 @@ mod tests {
             Some(u64::MAX / STEPS_PER_US * STEPS_PER_US)
         );
         assert_eq!(steps_at(u64::MAX / STEPS_PER_US + 1), None);
+    }
+
+    /// Four runnable threads, the running one at `priorities[0]`.
+    fn runnable(priorities: &[i32]) -> (Kernel, Vec<usize>) {
+        let (mut kernel, mut memory) = (Kernel::new(), Memory::new());
+        let mut indices = Vec::new();
+        for _ in priorities {
+            let uid = kernel.spawn_thread(0x8100_0001, &[], &mut memory).unwrap();
+            indices.push(kernel.thread_index(uid).unwrap());
+        }
+        // Only these threads exist for the scheduler.
+        for t in &mut kernel.threads {
+            t.state = State::Dormant;
+        }
+        for (&i, &p) in indices.iter().zip(priorities) {
+            kernel.threads[i].priority = p;
+            kernel.threads[i].state = State::Ready;
+        }
+        kernel.current = indices[0];
+        kernel.threads[indices[0]].state = State::Running;
+        kernel.threads[indices[0]].context = None;
+        for &i in &indices[1..] {
+            kernel.threads[i]
+                .context
+                .get_or_insert_with(|| Cpu::new(0x8100_0000));
+        }
+        (kernel, indices)
+    }
+
+    #[test]
+    fn the_best_three_priorities_share_the_cores_and_a_fourth_waits() {
+        let (mut kernel, t) = runnable(&[160, 200, 100, 150]);
+        let mut cpu = Cpu::new(0x8100_0000);
+        let mut ran = Vec::new();
+        // Fewer turns than it takes the passed-over thread to starve (`STARVATION_SLICES`).
+        for _ in 0..24 {
+            kernel.reschedule(&mut cpu).unwrap();
+            ran.push(kernel.current);
+            assert_eq!(kernel.share, SHARE_UNIT / 3);
+        }
+        // 100 first (just as good a claim, better priority), then all three in turn; 200 never.
+        assert_eq!(ran[0], t[2]);
+        for i in [t[0], t[2], t[3]] {
+            assert_eq!(ran.iter().filter(|&&r| r == i).count(), 8, "{ran:?}");
+        }
+        assert!(!ran.contains(&t[1]));
+        // Three at once: three instructions make the time of one.
+        let before = kernel.now_us();
+        kernel.advance(3 * STEPS_PER_US * 10);
+        assert_eq!(kernel.now_us() - before, 10);
+    }
+
+    #[test]
+    fn with_fewer_threads_than_cores_a_low_priority_one_runs_too() {
+        let (mut kernel, t) = runnable(&[160, 200]);
+        let mut cpu = Cpu::new(0x8100_0000);
+        // Turn about: the second core is free for the worse priority.
+        let mut ran = Vec::new();
+        for _ in 0..4 {
+            kernel.reschedule(&mut cpu).unwrap();
+            ran.push(kernel.current);
+            assert_eq!(kernel.share, SHARE_UNIT / 2);
+        }
+        assert_eq!(ran, [t[0], t[1], t[0], t[1]]);
+        // Alone, an instruction is a whole one again.
+        kernel.threads[t[0]].state = State::Waiting(Wait::Sleep);
+        kernel.threads[t[0]].deadline = Some(u64::MAX / 2);
+        kernel.reschedule(&mut cpu).unwrap();
+        assert_eq!((kernel.current, kernel.share), (t[1], SHARE_UNIT));
+        let before = kernel.now_us();
+        kernel.advance(STEPS_PER_US * 10);
+        assert_eq!(kernel.now_us() - before, 10);
+    }
+
+    #[test]
+    fn a_thread_that_becomes_ready_gets_its_share_of_the_cores_at_once() {
+        // Main runs alone, then wakes a worse-priority thread: a free core takes it, so the clock goes at half rate from
+        // now on, not from the end of the slice.
+        let (mut kernel, t) = runnable(&[160, 200]);
+        let mut cpu = Cpu::new(0x8100_0000);
+        kernel.threads[t[1]].state = State::Waiting(Wait::Sleep);
+        kernel.threads[t[1]].deadline = Some(u64::MAX / 2);
+        kernel.reschedule(&mut cpu).unwrap();
+        assert_eq!(kernel.share, SHARE_UNIT);
+        kernel.wake_thread(t[1]);
+        assert!(
+            kernel.need_switch,
+            "the scheduler is not asked to look again"
+        );
+        kernel.reschedule(&mut cpu).unwrap();
+        assert_eq!(kernel.share, SHARE_UNIT / 2);
+    }
+
+    #[test]
+    fn the_latest_deadline_the_clock_could_reach_before_still_wakes_its_thread() {
+        let (mut kernel, t) = runnable(&[160, 200]);
+        let mut cpu = Cpu::new(0x8100_0000);
+        for &i in &t {
+            kernel.threads[i].state = State::Waiting(Wait::Sleep);
+        }
+        kernel.threads[t[0]].deadline = Some(u64::MAX / STEPS_PER_US);
+        kernel.reschedule(&mut cpu).unwrap();
+        assert_eq!(kernel.current, t[0]);
+        assert_eq!(kernel.now_us(), u64::MAX / STEPS_PER_US);
     }
 
     #[test]

@@ -210,6 +210,10 @@ pub struct Kernel {
     current: usize,
     /// Instructions executed so far (virtual time is derived from it), and when the running slice began.
     steps: u64,
+    /// Virtual time, in [`sched::SHARE_UNIT`]ths of an instruction: an instruction counts the whole unit when one thread
+    /// runs, and a share of it while several run on the console's cores at once (`share`).
+    clock: u128,
+    share: u64,
     slice_start: u64,
     need_switch: bool,
 }
@@ -261,6 +265,8 @@ impl Kernel {
             threads: vec![main],
             current: 0,
             steps: 0,
+            clock: 0,
+            share: sched::SHARE_UNIT,
             slice_start: 0,
             need_switch: false,
         }
