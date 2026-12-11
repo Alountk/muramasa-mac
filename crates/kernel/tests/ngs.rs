@@ -579,7 +579,12 @@ impl Mix {
 
     /// A patch from `voice` to the master bus with `gains` (`matrix[in][out]`, row by row).
     fn patch(&mut self, voice: u32, gains: Option<[f32; 4]>) -> u32 {
-        for (i, w) in [voice, 0, 0, self.master, 0].iter().enumerate() {
+        self.patch_between(voice, self.master, gains)
+    }
+
+    /// A patch from `voice` to `to` with `gains`.
+    fn patch_between(&mut self, voice: u32, to: u32, gains: Option<[f32; 4]>) -> u32 {
+        for (i, w) in [voice, 0, 0, to, 0].iter().enumerate() {
             self.r
                 .memory
                 .write_u32(P + 0x40 + 4 * i as u32, *w)
@@ -1127,4 +1132,224 @@ fn a_rack_whose_handle_is_written_over_its_description_keeps_its_definition() {
     let voice = m.r.voice(rack, 0);
     play_linked(&mut m, voice, &[(DATA, 4, 0x0000_ffff)], 1.0);
     assert_eq!(m.update()[255], [7, -7]);
+}
+
+/// The reverb's parameter block as the game writes it, here with no attenuation: `mb` are levels in millibels,
+/// times in seconds.
+fn reverb_words(
+    reflections_mb: f32,
+    reflections_delay: f32,
+    reverb_mb: f32,
+    decay: f32,
+) -> Vec<u32> {
+    let f = f32::to_bits;
+    vec![
+        0x0101_5ce7,
+        0x4c,
+        f(0.0),            // room
+        f(0.0),            // room at high frequencies
+        f(decay),          // decay time
+        f(1.0),            // high frequency decay ratio
+        f(reflections_mb), // early reflections
+        f(reflections_delay),
+        f(reverb_mb), // late reverberation
+        f(0.0),       // its delay after the reflections
+        f(100.0),     // diffusion
+        f(100.0),     // density
+        f(5000.0),    // high frequency reference
+        0,
+        1,
+        f(100.0),
+        f(80.0),
+        0,
+        f(-10000.0), // dry
+    ]
+}
+
+/// A voice playing one grain of loud noise into a reverb bus that plays into the master bus.
+fn reverberated(words: &[u32]) -> (Mix, u32) {
+    let mut m = Mix::new();
+    let mut seed = 1u32;
+    let noise: Vec<[i16; 2]> = (0..256)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let v = if seed & 0x4000_0000 == 0 {
+                12_000
+            } else {
+                -12_000
+            };
+            [v, v]
+        })
+        .collect();
+    m.samples(DATA, &noise);
+    let voice = m.pcm(&[(DATA, 0x400, -1)], 48000.0);
+    let reverb = m.voice(SCE_NGS_VOICE_DEF_GET_REVERB_BUSS);
+    let identity = Some([1.0, 0.0, 0.0, 1.0]);
+    m.patch_between(voice, reverb, identity);
+    m.patch(reverb, identity);
+    m.params(reverb, 1, words);
+    m.play(reverb);
+    m.play(voice);
+    (m, reverb)
+}
+
+/// The energy of each of the next `grains` grains of the master bus.
+fn energies(m: &mut Mix, grains: usize) -> Vec<f64> {
+    (0..grains)
+        .map(|_| {
+            m.update()
+                .iter()
+                .flatten()
+                .map(|&v| f64::from(v) * f64::from(v))
+                .sum()
+        })
+        .collect()
+}
+
+/// Grains in a second.
+const SECOND: usize = 48000 / 256;
+
+#[test]
+fn a_reverb_bus_answers_a_sound_after_the_reflections_delay() {
+    // Reflections 0.1 s after the sound: 18.75 grains.
+    let (mut m, _) = reverberated(&reverb_words(0.0, 0.1, 0.0, 1.0));
+    let e = energies(&mut m, SECOND / 2);
+    assert!(
+        e[..18].iter().all(|&e| e == 0.0),
+        "silent before: {:?}",
+        &e[..18]
+    );
+    assert!(e[18..24].iter().any(|&e| e > 0.0), "then the reflections");
+    assert!(
+        e[60..90].iter().sum::<f64>() > 0.0,
+        "and a tail after the sound"
+    );
+}
+
+#[test]
+fn a_reverb_tail_dies_away_in_its_decay_time() {
+    let tail = |decay: f32| {
+        let (mut m, _) = reverberated(&reverb_words(-10000.0, 0.0, 0.0, decay));
+        let e = energies(&mut m, 2 * SECOND);
+        let near = |at: usize| e[at..at + 20].iter().sum::<f64>();
+        (near(10), near(SECOND), near(2 * SECOND - 20))
+    };
+    // 60 dB in the decay time: a millionth of the energy. With 1 s, 1 s later next to nothing is left.
+    let (early, after_one, after_two) = tail(1.0);
+    assert!(after_one < early / 10_000.0, "{early} {after_one}");
+    assert!(after_two <= after_one);
+    // With 4 s it is only 15 dB down.
+    let (early, after_one, _) = tail(4.0);
+    assert!(after_one > early / 200.0, "{early} {after_one}");
+}
+
+#[test]
+fn a_reverbs_level_is_in_millibels() {
+    let total = |mb: f32| {
+        let (mut m, _) = reverberated(&reverb_words(-10000.0, 0.0, mb, 1.0));
+        energies(&mut m, 2 * SECOND).iter().sum::<f64>()
+    };
+    // The sound that went in: 256 frames of two channels at 12000.
+    let sent = 512.0 * 12000.0 * 12000.0;
+    // At 0 mB the tail carries about as much energy as the sound.
+    let full = total(0.0);
+    assert!(full > sent / 4.0 && full < sent * 4.0, "{full} for {sent}");
+    // 20 dB down is a hundredth of the energy.
+    let quiet = total(-2000.0);
+    assert!(
+        quiet > full / 130.0 && quiet < full / 75.0,
+        "{quiet} of {full}"
+    );
+}
+
+#[test]
+fn a_bypassed_reverb_bus_gives_nothing() {
+    let (mut m, reverb) = reverberated(&reverb_words(0.0, 0.0, 0.0, 1.0));
+    assert_eq!(m.r.call(SCE_NGS_VOICE_BYPASS_MODULE, [reverb, 1, 2, 0]), 0);
+    assert!(energies(&mut m, 40).iter().all(|&e| e == 0.0));
+}
+
+#[test]
+fn a_reverb_bus_comes_back_when_its_bypass_is_lifted_and_stops_when_killed() {
+    let (mut m, reverb) = reverberated(&reverb_words(0.0, 0.0, 0.0, 2.0));
+    assert_eq!(m.r.call(SCE_NGS_VOICE_BYPASS_MODULE, [reverb, 1, 2, 0]), 0);
+    assert_eq!(m.r.call(SCE_NGS_VOICE_BYPASS_MODULE, [reverb, 1, 0, 0]), 0);
+    assert!(energies(&mut m, 40).iter().sum::<f64>() > 0.0);
+    assert_eq!(m.r.call(SCE_NGS_VOICE_KILL, [reverb, 0, 0, 0]), 0);
+    assert!(energies(&mut m, 4).iter().all(|&e| e == 0.0));
+    // Played again, nothing of the old tail is left.
+    m.play(reverb);
+    assert!(energies(&mut m, 4).iter().all(|&e| e == 0.0));
+}
+
+#[test]
+fn a_reverb_with_nonsense_parameters_stays_within_bounds() {
+    let mut words = reverb_words(0.0, 0.0, 0.0, 1.0);
+    for w in &mut words[2..13] {
+        *w = f32::NAN.to_bits();
+    }
+    let (mut m, _) = reverberated(&words);
+    energies(&mut m, 8);
+    let mut words = reverb_words(0.0, 0.0, 0.0, 1.0);
+    for w in &mut words[2..13] {
+        *w = f32::MAX.to_bits();
+    }
+    let (mut m, _) = reverberated(&words);
+    energies(&mut m, 8);
+}
+
+#[test]
+fn the_late_reverberation_starts_when_its_delay_says() {
+    // No reflections; the tail 0.1 s after the sound, which is 18.75 grains.
+    let mut words = reverb_words(-10000.0, 0.0, 0.0, 1.0);
+    words[9] = 0.1f32.to_bits();
+    let (mut m, _) = reverberated(&words);
+    let e = energies(&mut m, 30);
+    assert!(
+        e[..18].iter().all(|&e| e == 0.0),
+        "silent before: {:?}",
+        &e[..18]
+    );
+    assert!(
+        e[18..21].iter().any(|&e| e > 0.0),
+        "then at once: {:?}",
+        &e[18..24]
+    );
+}
+
+#[test]
+fn a_gain_that_is_no_number_does_not_stay_in_the_reverb() {
+    let (mut m, reverb) = reverberated(&reverb_words(0.0, 0.0, 0.0, 1.0));
+    // The good sound goes in first.
+    energies(&mut m, 1);
+    let bad = m.pcm(&[(DATA, 0x400, -1)], 48000.0);
+    let patch = m.patch_between(bad, reverb, Some([f32::NAN, f32::INFINITY, 0.0, 0.0]));
+    m.play(bad);
+    energies(&mut m, 1);
+    assert_eq!(m.r.call(SCE_NGS_PATCH_REMOVE_ROUTING, [patch, 0, 0, 0]), 0);
+    // The good sound still rings.
+    assert!(energies(&mut m, 40)[20..].iter().sum::<f64>() > 0.0);
+}
+
+/// Each reverb holds its delay lines: there are only so many.
+#[test]
+fn only_a_few_reverb_busses_reverberate() {
+    let mut m = Mix::new();
+    m.samples(DATA, &ramp(10_000));
+    let busses: Vec<u32> = (0..5)
+        .map(|_| {
+            let reverb = m.voice(SCE_NGS_VOICE_DEF_GET_REVERB_BUSS);
+            m.params(reverb, 1, &reverb_words(0.0, 0.0, 0.0, 1.0));
+            m.play(reverb);
+            reverb
+        })
+        .collect();
+    // Only the last one reaches the master bus.
+    m.patch(busses[4], Some([1.0, 0.0, 0.0, 1.0]));
+    let voice = m.pcm(&[(DATA, 0x400, -1)], 48000.0);
+    for &reverb in &busses {
+        m.patch_between(voice, reverb, Some([1.0, 0.0, 0.0, 1.0]));
+    }
+    m.play(voice);
+    assert!(energies(&mut m, 20).iter().all(|&e| e == 0.0));
 }

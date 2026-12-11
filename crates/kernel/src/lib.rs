@@ -19,6 +19,7 @@ mod lz;
 mod ngs;
 mod ngs_hevag;
 mod ngs_hevag_table;
+mod ngs_reverb;
 mod ngs_voice;
 mod patcher;
 mod program;

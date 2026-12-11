@@ -79,13 +79,41 @@ Since voices report themselves active and play their buffers (2026-12-10), a voi
 - **Playback at another rate:** the rate is the frequency times the word after it, resampled linearly. The word after it is 1.0 for the music and between about 0.5 and 0.7 for the template 1 sound effects, which are mono HE-VAG ADPCM (`01000001` in place of `00010002`: channels in the low byte, format in the high byte, 1 for HE-VAG). Their buffers hold 16-byte frames: as 16-bit samples, two samples in a row differed by about 13 000 on average, which is noise. Each frame gives 28 samples; its filter index is split across its first two bytes (up to 127), and flag 7 makes it silence. The filters are vgmstream's (ISC).
 - **Patches:** each patch adds its source's output, through its gains, to its destination's input. The gains are `matrix[in][out]`: a mono sound effect pans with its first row (`0.269 0.429 0 0`). `ngs.h` names them `matrix[out][in]`, but read that way such a patch sent the whole effect, summed, to the left channel. In a recorded fight the left channel clipped 4789 times and the right none. A patch whose gains were never set carries nothing.
 - **The master bus:** its input, clamped to 16 bits, is its module 1 state data.
-- **The effect busses give nothing yet.**
+- **The reverb bus:** while it is played and its module 1 is not bypassed, it gives the reverberation of its input through its own patches, and goes on ringing when nothing feeds it. See below.
+- **The delay and distortion busses give nothing.** The game bypasses both when it sets them up and never switches them on (175 s of loading, walking and fighting, 2026-12-11).
 - **Module callbacks:**
   - When a player finishes a buffer, the update calls its module 0 callback.
   - The callback runs on the thread inside `sceNgsSystemUpdate`, as `ngs.h` says.
   - It receives a `SceNgsCallbackInfo` on that thread's stack, with reason 1 and the finished buffer's index as the second reason.
   - The game's callback (`0x8123bba7`) treats reason 3 apart, and otherwise refills the stream, passing on the second reason. The values 1 and the index are inferred from that; the header does not give them.
 - **`sceNgsVoiceGetInfo`:** a played voice is `ACTIVE`, with `PAUSED` added while paused. Kill and key-off end it at once, since there is no envelope.
+
+## The reverb (2026-12-11)
+
+The game bypasses the reverb's module 1 (`sceNgsVoiceBypassModule(voice, 1, 2)`), writes its parameters and switches it on (flag 0). Effects send to it at about half what they send to the master bus (`0.060 0.043` against `0.120 0.087`).
+
+The block (interface `0x1015ce7`, 0x4c bytes), with the values the game wrote:
+
+| Word | Value | Read as |
+|---|---|---|
+| 2 | -850.0 | room level, millibels |
+| 3 | -3300.0 | room level at high frequencies, millibels |
+| 4 | 1.49 | decay time, seconds |
+| 5 | 0.54 | decay time at high frequencies, as a ratio |
+| 6 | -2560.0 | early reflections, millibels |
+| 7 | 0.162 | their delay, seconds |
+| 8 | -613.0 | late reverberation, millibels |
+| 9 | 0.088 | its delay after the reflections, seconds |
+| 10 | 79.0 | diffusion, per cent |
+| 11 | 30.0 | density, per cent |
+| 12 | 5000.0 | high frequency reference, Hz |
+| 13, 14 | 0, 1 | unknown (early reflection patterns?) |
+| 15, 16, 17 | 100.0, 80.0, 0.0 | unknown |
+| 18 | -10000.0 | dry level, millibels (silent) |
+
+These are the parameters of I3DL2: words 3 to 7 and 9 are those of its published "forest" preset. The names are inferred from that match.
+
+The reverb itself is our own (`crates/kernel/src/ngs_reverb.rs`): six early reflections a side, two all-passes and a network of eight delay lines. It honours the levels, times, ratio, diffusion and reference; not the density or the unknown words. It is not a copy of how the console's reverb sounds.
 
 ## Sources
 

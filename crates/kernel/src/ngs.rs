@@ -6,6 +6,7 @@
 //!
 //! Handles are addresses in a small zeroed guest region (so a stray read finds zeros); the voice definitions the
 //! `sceNgsVoiceDefGet*` functions return live in the same region and are zeroed too.
+use crate::ngs_reverb::{self, Reverb};
 use crate::ngs_voice::{Kind, Player};
 use crate::{Error, Kernel, Res};
 use loader::Memory;
@@ -77,9 +78,16 @@ const DEFAULT_RATE: u32 = 48000;
 /// The definitions' indices in the definitions region (see `DEFINITION_NAMES`).
 const ATRAC9: u32 = 0;
 const MASTER: u32 = 3;
+const REVERB: u32 = 4;
 const TEMPLATE1: u32 = 5;
 /// The master bus's output is its module 1 state data.
 const MASTER_OUTPUT_MODULE: u32 = 1;
+/// An effect bus's effect is its module 1.
+const EFFECT_MODULE: u32 = 1;
+/// The flag of `sceNgsVoiceBypassModule` that the game sets to switch a module off; 0 switches it on again.
+const BYPASSED: u32 = 2;
+/// How many reverb busses reverberate at once, each holding some 200 KB of delay lines. The game has one.
+const MAX_REVERBS: usize = 4;
 
 #[derive(Debug)]
 struct Rack {
@@ -115,6 +123,10 @@ pub struct Ngs {
     master_output: HashMap<u32, Vec<i16>>,
     /// (voice, module) -> the module callback and its user data.
     callbacks: HashMap<(u32, u32), (u32, u32)>,
+    /// (voice, module) pairs the game has switched off.
+    bypassed: HashSet<(u32, u32)>,
+    /// Reverb bus voice -> what it has heard and what still rings. Starts afresh with each play.
+    reverbs: HashMap<u32, Reverb>,
     /// Voice -> which play it is in (a number no other play has had), so that a callback queued in one play is not
     /// called in another.
     plays: HashMap<u32, u64>,
@@ -240,6 +252,8 @@ impl Kernel {
         self.ngs.rack_definitions.remove(&rack);
         for voice in r.voices {
             self.ngs.voices.remove(&voice);
+            self.ngs.reverbs.remove(&voice);
+            self.ngs.bypassed.retain(|key| key.0 != voice);
             // A patch ends with either of its voices.
             let patches: Vec<u32> = self
                 .ngs
@@ -373,19 +387,16 @@ impl Kernel {
             outputs.insert(voice, out);
         }
         let mut inputs: HashMap<u32, Vec<[f32; 2]>> = HashMap::new();
-        for (patch, setup) in &self.ngs.patches {
-            let (Some(source), Some(g)) = (outputs.get(&setup[0]), self.ngs.gains.get(patch))
-            else {
-                continue;
-            };
-            let input = inputs
-                .entry(setup[3])
-                .or_insert_with(|| vec![[0.0; 2]; grain]);
-            for (to, from) in input.iter_mut().zip(source) {
-                to[0] += g[0] * from[0] + g[2] * from[1];
-                to[1] += g[1] * from[0] + g[3] * from[1];
+        self.ngs_route(&outputs, &mut inputs, grain);
+        // The reverb runs after the players have fed it, and what it gives goes on through its own patches.
+        let mut effects = HashMap::new();
+        for &voice in &voices {
+            if let Some(out) = self.ngs_reverberate(voice, inputs.get(&voice), grain, rate, memory)
+            {
+                effects.insert(voice, out);
             }
         }
+        self.ngs_route(&effects, &mut inputs, grain);
         for &voice in &voices {
             if self.ngs_voice_definition(voice) != Some(MASTER) {
                 continue;
@@ -403,6 +414,69 @@ impl Kernel {
             self.ngs.master_output.insert(voice, pcm);
         }
         callbacks
+    }
+
+    /// Adds what each source gave to the inputs its patches lead to, through their gains.
+    fn ngs_route(
+        &self,
+        sources: &HashMap<u32, Vec<[f32; 2]>>,
+        inputs: &mut HashMap<u32, Vec<[f32; 2]>>,
+        grain: usize,
+    ) {
+        for (patch, setup) in &self.ngs.patches {
+            let (Some(source), Some(g)) = (sources.get(&setup[0]), self.ngs.gains.get(patch))
+            else {
+                continue;
+            };
+            let input = inputs
+                .entry(setup[3])
+                .or_insert_with(|| vec![[0.0; 2]; grain]);
+            for (to, from) in input.iter_mut().zip(source) {
+                to[0] += g[0] * from[0] + g[2] * from[1];
+                to[1] += g[1] * from[0] + g[3] * from[1];
+            }
+        }
+    }
+
+    /// A grain from `voice` if it is a reverb bus that is playing, switched on and set up. It rings on when nothing
+    /// feeds it.
+    fn ngs_reverberate(
+        &mut self,
+        voice: u32,
+        input: Option<&Vec<[f32; 2]>>,
+        grain: usize,
+        rate: u32,
+        memory: &Memory,
+    ) -> Option<Vec<[f32; 2]>> {
+        if self.ngs_voice_definition(voice) != Some(REVERB)
+            || self.ngs.playing.get(&voice).is_none_or(|p| p.paused)
+            || self.ngs.bypassed.contains(&(voice, EFFECT_MODULE))
+        {
+            return None;
+        }
+        let at = PARAMS + self.ngs.params.get(&(voice, EFFECT_MODULE))? * PARAMS_SIZE;
+        let mut words = [0u32; ngs_reverb::PARAMS_WORDS];
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = memory.read_u32(at + 4 * i as u32).ok()?;
+        }
+        let settings = ngs_reverb::Settings::from_words(&words)?;
+        if !self.ngs.reverbs.contains_key(&voice) && self.ngs.reverbs.len() >= MAX_REVERBS {
+            return None;
+        }
+        let silence;
+        let input = match input {
+            Some(input) => input,
+            None => {
+                silence = vec![[0.0; 2]; grain];
+                &silence
+            }
+        };
+        let reverb = self
+            .ngs
+            .reverbs
+            .entry(voice)
+            .or_insert_with(|| Reverb::new(rate));
+        Some(reverb.process(&settings, input))
     }
 
     fn ngs_voice_label(&self, voice: u32) -> &'static str {
@@ -792,6 +866,7 @@ impl Kernel {
                     SCE_NGS_VOICE_PLAY => {
                         self.ngs.serials_given += 1;
                         self.ngs.plays.insert(a0, self.ngs.serials_given);
+                        self.ngs.reverbs.remove(&a0);
                         let player = match self.ngs_voice_definition(a0) {
                             Some(ATRAC9) => Some(Player::new(Kind::Atrac9)),
                             Some(TEMPLATE1) => Some(Player::new(Kind::Pcm)),
@@ -813,6 +888,7 @@ impl Kernel {
                     // With no envelope, a key-off ends the voice as a kill does.
                     _ => {
                         self.ngs.playing.remove(&a0);
+                        self.ngs.reverbs.remove(&a0);
                     }
                 }
                 ret(0)
@@ -829,13 +905,24 @@ impl Kernel {
                 }
                 ret(0)
             }
-            SCE_NGS_VOICE_UNLOCK_PARAMS | SCE_NGS_VOICE_BYPASS_MODULE => {
-                ret(if self.ngs.voices.contains_key(&a0) {
-                    0
+            // `sceNgsVoiceBypassModule(voice, module, flag)`.
+            SCE_NGS_VOICE_BYPASS_MODULE => {
+                if !self.ngs.voices.contains_key(&a0) {
+                    return ret(ERR_INVALID_HANDLE);
+                }
+                // Only the effects' bypass changes what is mixed; others are not kept.
+                if a2 & BYPASSED != 0 && a1 == EFFECT_MODULE {
+                    self.ngs.bypassed.insert((a0, a1));
                 } else {
-                    ERR_INVALID_HANDLE
-                })
+                    self.ngs.bypassed.remove(&(a0, a1));
+                }
+                ret(0)
             }
+            SCE_NGS_VOICE_UNLOCK_PARAMS => ret(if self.ngs.voices.contains_key(&a0) {
+                0
+            } else {
+                ERR_INVALID_HANDLE
+            }),
             // `sceNgsVoiceGetInfo(voice, SceNgsVoiceInfo *info)`: the voice's state is its first word.
             SCE_NGS_VOICE_GET_INFO => {
                 if !self.ngs.voices.contains_key(&a0) {
