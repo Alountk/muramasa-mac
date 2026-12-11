@@ -361,9 +361,24 @@ struct App {
 const POLL: Duration = Duration::from_millis(4);
 
 impl App {
-    /// Opens the menu over the game, which waits with no button held.
+    fn new(config: Config) -> App {
+        App {
+            config,
+            fresh: false,
+            cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
+            graphics: None,
+            held: Held::default(),
+            menu: None,
+            scene: None,
+            redraw: false,
+            failure: None,
+        }
+    }
+
+    /// Opens the menu over the game's picture; the game waits with no button held.
     fn open_menu(&mut self) {
-        let Some(font) = &self.config.menu_font else {
+        // With no picture yet there is nothing to draw the menu over: the game would wait with no menu in sight.
+        let (Some(font), Some(_)) = (&self.config.menu_font, &self.scene) else {
             return;
         };
         let menu = Menu::default();
@@ -588,17 +603,7 @@ impl ApplicationHandler for App {
 /// Opens the window and runs it until it is closed (or the emulator stops).
 pub fn run(config: Config) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("cannot start the event loop: {e}"))?;
-    let mut app = App {
-        config,
-        fresh: false,
-        cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
-        graphics: None,
-        held: Held::default(),
-        menu: None,
-        scene: None,
-        redraw: false,
-        failure: None,
-    };
+    let mut app = App::new(config);
     event_loop
         .run_app(&mut app)
         .map_err(|e| format!("the event loop failed: {e}"))?;
@@ -631,6 +636,47 @@ mod tests {
             assert!(!counts(key, true));
             assert!(counts(key, false));
         }
+    }
+
+    /// An app with no window yet, and the flag that pauses the game.
+    fn app() -> Option<(App, Arc<AtomicBool>)> {
+        let font =
+            ab_glyph::FontVec::try_from_vec(std::fs::read(crate::SYSTEM_SERIF).ok()?).ok()?;
+        let paused = Arc::new(AtomicBool::new(false));
+        let app = App::new(Config {
+            shot: None,
+            scale: 1,
+            settings: Settings::default(),
+            settings_file: None,
+            menu_font: Some(font),
+            controls: Controls {
+                live: Arc::default(),
+                paused: paused.clone(),
+                volume: Arc::default(),
+            },
+            quit: Arc::default(),
+            mailbox: Arc::default(),
+            gpu: std::sync::mpsc::channel().0,
+        });
+        Some((app, paused))
+    }
+
+    #[test]
+    fn the_menu_opens_only_when_there_is_a_picture_to_show_it_over() {
+        let Some((mut app, paused)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        app.open_menu();
+        assert!(app.menu.is_none() && !paused.load(Ordering::Relaxed));
+        app.scene = Some(Frame::Scene(PreparedScene {
+            draws: Vec::new(),
+            textures: Vec::new(),
+        }));
+        app.open_menu();
+        assert!(app.menu.is_some() && paused.load(Ordering::Relaxed));
+        app.close_menu();
+        assert!(app.menu.is_none() && !paused.load(Ordering::Relaxed));
     }
 
     #[test]
