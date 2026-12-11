@@ -364,6 +364,8 @@ struct App {
     held: Held,
     /// The controller button pressed while an action waits for one.
     armed: Option<(usize, Button)>,
+    /// The last save of the settings failed.
+    unsaved: bool,
     /// The settings menu and its picture, while it is open.
     menu: Option<(Menu, render::Texture)>,
     /// The newest scene taken from the mailbox, drawn again when the window is resized.
@@ -392,6 +394,7 @@ impl App {
             graphics: None,
             held: Held::default(),
             armed: None,
+            unsaved: false,
             menu: None,
             scene: None,
             redraw: false,
@@ -511,7 +514,10 @@ impl App {
         let (Some(font), Some(_)) = (&self.config.menu_font, &self.scene) else {
             return;
         };
-        let menu = self.config.menu.opening(self.config.settings);
+        let mut menu = self.config.menu.opening(self.config.settings);
+        if self.unsaved {
+            menu.not_saved();
+        }
         let picture = crate::overlay::draw(font, &menu, self.config.settings);
         self.menu = Some((menu, picture));
         self.release_buttons();
@@ -539,6 +545,10 @@ impl App {
             return;
         };
         let outcome = take(menu, &mut self.config.settings);
+        // A button pressed during this wait does not answer a later one.
+        if !menu.waiting() {
+            self.armed = None;
+        }
         if let (Outcome::Moved | Outcome::Changed, Some(font)) = (outcome, &self.config.menu_font) {
             *picture = crate::overlay::draw(font, menu, self.config.settings);
             self.redraw = true;
@@ -594,14 +604,24 @@ impl App {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // Written aside and moved into place, so that a save cut short leaves the old file whole.
-        let new = file.with_extension("tmp");
-        std::fs::write(&new, self.config.saved.to_text())?;
-        std::fs::rename(&new, file)
+        // Written aside and moved into place, so that a save cut short leaves the old file whole. The name is the
+        // whole file name and more, and it must not exist yet: no other file is written over.
+        let mut aside = file.clone().into_os_string();
+        aside.push(format!(".{}.new", std::process::id()));
+        let aside = std::path::PathBuf::from(aside);
+        let mut new = std::fs::File::create_new(&aside)?;
+        let written = new
+            .write_all(self.config.saved.to_text().as_bytes())
+            .and_then(|()| std::fs::rename(&aside, file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&aside);
+        }
+        written
     }
 
     /// Tells the open menu whether the last save worked.
     fn note_save(&mut self, worked: bool) {
+        self.unsaved = !worked;
         let Some((menu, picture)) = &mut self.menu else {
             return;
         };
@@ -1031,18 +1051,58 @@ mod tests {
         let file = dir.join("settings.txt");
         std::fs::write(&file, "volume=3\n").unwrap();
         // A folder where the new file would be written first.
-        std::fs::create_dir_all(dir.join("settings.tmp")).unwrap();
+        let aside = dir.join(format!("settings.txt.{}.new", std::process::id()));
+        std::fs::create_dir_all(&aside).unwrap();
         app.config.settings_file = Some(file.clone());
         showing_a_picture(&mut app);
         app.open_menu();
         app.apply_settings();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "volume=3\n");
         assert!(app.menu.as_ref().unwrap().0.is_unsaved());
-        std::fs::remove_dir_all(dir.join("settings.tmp")).unwrap();
+        // Closing the menu does not make the change saved.
+        app.close_menu();
+        app.open_menu();
+        assert!(app.menu.as_ref().unwrap().0.is_unsaved());
+        std::fs::remove_dir_all(&aside).unwrap();
         app.apply_settings();
         assert!(!app.menu.as_ref().unwrap().0.is_unsaved());
         assert_ne!(std::fs::read_to_string(&file).unwrap(), "volume=3\n");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_leaves_the_other_files_beside_the_settings_alone() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.tmp"), "not ours").unwrap();
+        app.config.settings_file = Some(dir.join("settings.txt"));
+        app.save().unwrap();
+        let beside = std::fs::read_to_string(dir.join("settings.tmp")).unwrap();
+        assert_eq!(beside, "not ours");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_button_held_from_a_cancelled_wait_does_not_answer_the_next_one() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        waiting_for_a_button(&mut app);
+        let before = app.config.settings;
+        app.pad_button(0, Button::West, true);
+        app.capture(|menu, settings| menu.capture_key(KeyCode::Escape, settings));
+        let (menu, _) = app.menu.as_mut().expect("still open");
+        menu.press(Press::Down, &mut app.config.settings);
+        menu.press(Press::Confirm, &mut app.config.settings);
+        app.pad_button(0, Button::West, false);
+        assert!(app.menu.as_ref().expect("still open").0.waiting());
+        assert_eq!(app.config.settings, before);
     }
 
     #[test]
