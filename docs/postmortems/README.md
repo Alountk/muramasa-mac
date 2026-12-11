@@ -30,3 +30,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [021 Radial blur copies](021-radial-blur-copies.md) | The opening's sword sweeps showed repeated blocks: the blur's copy passes keep their coordinates in register 4 |
 | [022 Soft serif text](022-soft-serif-text.md) | Descriptions and statistics looked blurred: the font's cells are 32 texels, stretched over four times that |
 | [023 Soft brush lettering](023-soft-brush-lettering.md) | Titles and kanji were blurred: pictures made for 960 x 544, now enlarged with a smooth sharp outline |
+| [024 Slow load menu](024-slow-load-game-menu.md) | A new 4096 x 4096 texture for every read of an offscreen buffer; each buffer now keeps one |
