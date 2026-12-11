@@ -1,7 +1,7 @@
 //! How the settings menu looks: a panel drawn into a picture that is laid over the paused game. What the menu does
 //! is in `menu.rs`, so this look can be replaced without touching it.
 use crate::bindings::ACTIONS;
-use crate::drawing::{art, lit, spot, Art, Controller, View};
+use crate::drawing::{art, lit, logo, spot, Art, Controller, View};
 use crate::menu::{
     Language, Menu, Row, Settings, BACK_ROW, FULL_VOLUME, MATCH_WINDOW, RESTORE_ROW, ROWS,
 };
@@ -276,6 +276,17 @@ fn controller(canvas: &mut Canvas, drawn: Controller, lit: &[gilrs::Button]) {
     }
 }
 
+/// What the window shows while the game loads: the logo, in the middle of white.
+pub fn splash() -> render::Texture {
+    let mut canvas = Canvas {
+        rgba: vec![255; WIDTH * HEIGHT * 4],
+    };
+    let logo = logo();
+    let (x, y) = ((WIDTH - logo.width) / 2, (HEIGHT - logo.height) / 2);
+    canvas.lay(&logo, x, y);
+    canvas.picture()
+}
+
 /// The menu as it stands, as a picture the size of the screen: see-through outside the panel.
 pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture {
     let mut canvas = Canvas {
@@ -425,6 +436,33 @@ mod tests {
         menu.capture_key(winit::keyboard::KeyCode::Space, &mut settings);
         let changed = draw(&font, &menu, settings);
         assert!(changed.rgba != screen.rgba, "the new key is shown");
+    }
+
+    #[test]
+    fn the_splash_is_the_logo_in_the_middle_of_white() {
+        let picture = splash();
+        assert_eq!((picture.width, picture.height), (WIDTH, HEIGHT));
+        let at = |x: usize, y: usize| picture.rgba[(y * WIDTH + x) * 4..][..4].to_vec();
+        for (x, y) in [
+            (0, 0),
+            (WIDTH - 1, 0),
+            (0, HEIGHT - 1),
+            (WIDTH - 1, HEIGHT - 1),
+        ] {
+            assert_eq!(at(x, y), [255, 255, 255, 255], "{x},{y}");
+        }
+        // Ink and blue glow in the middle, and the picture is opaque everywhere.
+        let inked = picture.rgba.chunks(4).filter(|p| p[0] < 128).count();
+        assert!(inked > 20_000, "{inked} dark pixels");
+        assert!(picture.rgba.chunks(4).all(|p| p[3] == 255));
+        // `MURAMASA_SPLASH_PNG=file.png` writes the picture, to look at it.
+        if let Some(file) = std::env::var_os("MURAMASA_SPLASH_PNG") {
+            std::fs::write(
+                file,
+                render::encode_png(WIDTH as u32, HEIGHT as u32, &picture.rgba),
+            )
+            .expect("write the picture");
+        }
     }
 
     #[test]

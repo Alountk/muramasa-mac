@@ -1,0 +1,53 @@
+# Installer and first run
+
+Objective: a first-run installer inside the player that asks for the game, optionally installs the translation,
+lets the user choose where the program is installed, and shows the Muramasa Mac logo when the game is launched.
+Branch `feat/installer-*`, one pull request per task, delivery strategy `ask-on-risk`. Tests:
+`cargo test -p player -p kernel -p render -p gpu`.
+
+Engram mirror `odd/installer/tasks`: pending (the memory tool cannot tell the project apart in this workspace).
+
+## Specs
+
+- S1: "cuando se lanza el instalador tiene que pedir el juego"
+- S2: "y como opcional le traduccion (de momento la de castellano, podriamos reflejar la pagina.)" The user confirmed
+  that "reflejar la pagina" means showing the translation's page (answer: "2-si, me referia a eso", to showing the
+  team's page with its credit and link).
+- S3: without a translation the language cannot be changed and stays English ("me imagino que no permitimos
+  modificar el idioma y se queda en ingles siempre, no?": checked in `menu.rs`, already so).
+- S4: the installer is a screen inside the player ("1-sip", to a screen inside the player, with the menu's own look).
+- S5: "podriamos prepara para las dos cosas? si pasa la carpeta trabajaremos con ella": the folder of the game already
+  decrypted, and the game as it comes off the console. Assumption: decrypting is not done yet; the second form is
+  recognised and the screen says what is missing.
+- S6: "lo ideal es que el eliga donde instalar nuestro programa"
+- S7: "daremos la opcion de mover el juego dentro de la instalacion para que todo este junto y el dia de mañana si hay
+  que borrar algo sea limpio e indoloro."
+- S8: "(recordemos que las partidas salvadas deberian estar en otro lado)": saves outside the installation.
+- S9: "para cuando se lanza el juego retocado hay 5 logos, quiero que utilices el primero de todos, es el que más me
+  gusta." The first of the five "MURAMASA MAC" logos (top left) of `external-assets/muramasa-mac.jpeg`.
+
+## Tasks
+
+- T1 (S9): the logo, shown while the game loads. Inline. Done: tests for the picture and for when it is shown; the user is to see it in the game.
+- T2 (S5, S6, S7, S8): the installation's layout and what makes a game folder valid, as plain logic with tests. Pending.
+- T3 (S1, S4, S6): the setup screen: the game folder dropped on the window or chosen, the place to install. Pending.
+- T4 (S2, S3): the translation step: the team's page, the patch applied to the user's own file. Pending.
+- T5 (S7): moving the game into the installation. Pending.
+- T6 (S5): the game as it comes off the console (decrypted self files to the ELF the player reads). Pending, and it
+  needs the user's decision on keys.
+
+## Log
+
+- L1 (2026-12-11, user): "el siguiente step me imagino que es el instalador, hay que recordar que cuando se lanza el
+  instalador tiene que pedir el juego, y como opcional le traduccion (de momento la de castellano, podriamos reflejar
+  la pagina.) por cierto como manejamos cuando no hay traduccion, me imagino que no permitimos modificar el idioma y se
+  queda en ingles siempre, no?"
+- L2 (2026-12-11, user): "1-sip. 2-si, me referia a eso"
+- L3 (2026-12-11, user): "podriamos prepara para las dos cosas? si pasa la carpeta trabajaremos con ella y lo ideal
+  es que el eliga donde instalar nuestro programa y daremos la opcion de mover el juego dentro de la instalacion para
+  que todo este junto y el dia de mañana si hay que borrar algo sea limpio e indoloro. (recordemos que las partidas
+  salvadas deberian estar en otro lado) He adjuntado tambien un jpg con los logos para cuando se lanza el juego
+  retocado hay 5 logos, quiero que utilices el primero de todos, es el que más me gusta."
+- Today's game launch needs, from the user's own dump: `eboot.bin.elf` and the five module ELFs, the game's folder with
+  `NinPri.cpk` (`app0`), the update's `NinPriPatch.cpk` (`MURAMASA_APP0` names a folder holding it) and the add-on
+  content (`MURAMASA_ADDCONT`). Nothing in the repository decrypts anything.
