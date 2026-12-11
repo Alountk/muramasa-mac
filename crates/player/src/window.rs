@@ -366,6 +366,8 @@ struct App {
     cadence: Option<Cadence>,
     graphics: Option<Graphics>,
     held: Held,
+    /// What the window shows until the game has something to show.
+    splash: render::Texture,
     /// When the player started, for the times `MURAMASA_TRACE_PAD` prints.
     started: Instant,
     /// What each Xbox controller held the last time it was read.
@@ -408,6 +410,7 @@ impl App {
             cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
             graphics: None,
             held: Held::default(),
+            splash: crate::overlay::splash(),
             started: Instant::now(),
             natives: Vec::new(),
             native_ids: 0,
@@ -662,6 +665,11 @@ impl App {
         self.release_buttons();
         self.config.controls.paused.store(true, Ordering::Relaxed);
         self.redraw = true;
+    }
+
+    /// Whether the game has not shown anything yet, so that the window shows the logo.
+    fn splash_shown(&self) -> bool {
+        self.scene.is_none()
     }
 
     fn close_menu(&mut self) {
@@ -973,9 +981,18 @@ impl ApplicationHandler for App {
                 self.publish_input();
             }
             WindowEvent::RedrawRequested => {
+                let splash = self.splash_shown();
                 self.redraw = match (&mut self.graphics, &self.scene) {
                     (Some(g), Some(scene)) => {
                         g.draw(scene, self.menu.as_ref().map(|(_, picture)| picture))
+                    }
+                    // Nothing from the game yet: its logo, on an empty scene.
+                    (Some(g), None) if splash => {
+                        let empty = Frame::Scene(PreparedScene {
+                            draws: Vec::new(),
+                            textures: Vec::new(),
+                        });
+                        g.draw(&empty, Some(&self.splash))
                     }
                     _ => false,
                 };
@@ -1197,6 +1214,17 @@ mod tests {
             held: held.to_vec(),
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn the_logo_is_shown_until_the_game_has_a_picture_of_its_own() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        assert!(app.splash_shown());
+        showing_a_picture(&mut app);
+        assert!(!app.splash_shown());
     }
 
     #[test]

@@ -73,6 +73,11 @@ pub fn art(controller: Controller, view: View) -> Art {
         (Controller::Xbox, View::Face) => include_bytes!("../assets/xbox_front.png"),
         (Controller::Xbox, View::Top) => include_bytes!("../assets/xbox_top.png"),
     };
+    decode(file)
+}
+
+/// The pixels of a picture built into the player, which are RGBA.
+fn decode(file: &[u8]) -> Art {
     let mut reader = png::Decoder::new(std::io::Cursor::new(file))
         .read_info()
         .expect("a drawing built into the player");
@@ -86,6 +91,11 @@ pub fn art(controller: Controller, view: View) -> Art {
         height: frame.height as usize,
         rgba,
     }
+}
+
+/// The "Muramasa Mac" logo: the first of the five the project owner made.
+pub fn logo() -> Art {
+    decode(include_bytes!("../assets/logo.png"))
 }
 
 /// Where a button is on a controller's drawings.
