@@ -110,6 +110,10 @@ type PipelineCache = HashMap<(usize, Option<StencilKey>), Arc<wgpu::RenderPipeli
 /// The format of the colour buffers: the game's four bytes a pixel, in the order the CPU rasteriser keeps them.
 const BUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// How many sizes of itself a buffer keeps as textures. The game reads a buffer at one or two; the limit is for
+/// what it could ask, at 64 MB a texture.
+const RESOLVED_KEPT: usize = 4;
+
 /// A colour buffer of the game kept on the GPU, at a whole multiple of its size.
 pub struct GpuBuffer {
     texture: wgpu::Texture,
@@ -118,7 +122,7 @@ pub struct GpuBuffer {
     scale: u32,
     width: u32,
     height: u32,
-    /// The textures [`Gpu::resolve`] has copied this buffer into, one per size asked for.
+    /// The textures [`Gpu::resolve`] has copied this buffer into, one per size, the most recently used last.
     resolved: Mutex<Vec<wgpu::Texture>>,
 }
 
@@ -882,8 +886,8 @@ impl Gpu {
 
     /// The top left `width` x `height` game pixels of `buffer` as a texture of that many pixels (times the buffer's
     /// scale), transparent where the buffer is smaller: the texture a draw reads when it samples the buffer.
-    /// Asking again for the same size gives the same texture with the buffer's picture of now, so draw with it
-    /// before asking again.
+    /// The texture belongs to the buffer: only read it. Asking again for the same size usually gives the same one
+    /// with the buffer's picture of then, so draw with it before asking again.
     pub fn resolve(
         &self,
         buffer: &GpuBuffer,
@@ -900,14 +904,17 @@ impl Gpu {
                 "a {width}x{height} texture of a buffer is over this GPU's limit"
             ));
         };
-        // A new texture has to be cleared where the copy does not reach (64 MB for a 4096 x 4096 one), so each
-        // is kept and copied into again. What lies outside the buffer is never written and stays clear.
+        // A new texture has to be cleared where the copy does not reach (64 MB for a 4096 x 4096 one), so they
+        // are kept and copied into again. What lies outside the buffer is never written and stays clear.
         let texture = {
             let mut kept = buffer.resolved.lock().unwrap_or_else(|e| e.into_inner());
-            match kept.iter().find(|t| (t.width(), t.height()) == (w, h)) {
-                Some(texture) => texture.clone(),
+            let texture = match kept.iter().position(|t| (t.width(), t.height()) == (w, h)) {
+                Some(at) => kept.remove(at),
                 None => {
-                    let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    if kept.len() == RESOLVED_KEPT {
+                        kept.remove(0);
+                    }
+                    self.device.create_texture(&wgpu::TextureDescriptor {
                         label: Some("buffer as texture"),
                         size: wgpu::Extent3d {
                             width: w,
@@ -922,11 +929,11 @@ impl Gpu {
                             | wgpu::TextureUsages::COPY_DST
                             | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
-                    });
-                    kept.push(texture.clone());
-                    texture
+                    })
                 }
-            }
+            };
+            kept.push(texture.clone());
+            texture
         };
         let (bw, bh) = buffer.size();
         let mut encoder = self

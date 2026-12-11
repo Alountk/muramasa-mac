@@ -1040,3 +1040,20 @@ fn a_buffer_read_again_at_the_same_size_reuses_its_texture_with_the_new_picture(
     let other = gpu.resolve(&source, 512, 512).unwrap();
     assert_eq!((other.width(), other.height()), (512, 512));
 }
+
+/// The sizes a buffer is read at come from the game: only the last few are kept.
+#[test]
+fn a_buffer_read_at_many_sizes_keeps_only_the_last_ones() {
+    let Some(gpu) = gpu() else { return };
+    let source = buffer(&gpu);
+    let read = |height| gpu.resolve(&source, 64, height).unwrap();
+    let (first, second) = (read(1), read(2));
+    for height in 3..=4 {
+        read(height);
+    }
+    // Used again, so it is no longer the oldest.
+    assert_eq!(read(1), first);
+    read(5);
+    assert_eq!(read(1), first, "used recently: kept");
+    assert_ne!(read(2), second, "the least recently used: dropped");
+}

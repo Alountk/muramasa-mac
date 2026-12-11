@@ -18,7 +18,8 @@ scenes covered little of the picture; a sample of the render thread showed it cl
 
 ## Fix
 
-Each buffer keeps the texture it is read through, one per size, and copies into it again (`Gpu::resolve`). The part
+Each buffer keeps the textures it is read through, one for each of the last four sizes, and copies into them again
+(`Gpu::resolve`). The part
 outside the buffer is never written, so it stays clear.
 
 Measured on the menu, unpaced, three runs each: 0.92 to 1.08 times real time before, 3.63 to 3.74 after. The play
