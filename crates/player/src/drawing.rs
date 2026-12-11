@@ -23,6 +23,13 @@ impl Controller {
     }
 }
 
+impl Controller {
+    /// The drawing for the first of the connected controllers, given their names; none with nothing connected.
+    pub fn first<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Controller> {
+        names.into_iter().next().map(Controller::named)
+    }
+}
+
 /// The two drawings of a controller: its face, and its top edge with the shoulder buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -156,6 +163,13 @@ mod tests {
         ] {
             assert_eq!(Controller::named(name), drawn, "{name}");
         }
+    }
+
+    #[test]
+    fn the_first_connected_controller_picks_the_drawing() {
+        let two = ["Xbox Wireless Controller", "PS4 Controller"];
+        assert_eq!(Controller::first(two), Some(Controller::Xbox));
+        assert_eq!(Controller::first([]), None);
     }
 
     #[test]

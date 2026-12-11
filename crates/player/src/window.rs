@@ -508,6 +508,8 @@ impl App {
                 EventType::Disconnected => {
                     self.pads.remove(id);
                     self.publish_input();
+                    // Its drawing gives way to that of a controller still there.
+                    self.draw_connected_controller(Some(event.id));
                 }
                 _ => {}
             }
@@ -549,6 +551,18 @@ impl App {
     fn draw_controller_of(&mut self, id: gilrs::GamepadId) {
         if let Some(devices) = &self.devices {
             let drawn = Controller::named(devices.gamepad(id).name());
+            self.show_controller(drawn);
+        }
+    }
+
+    /// Draws the first controller connected, other than `gone`.
+    fn draw_connected_controller(&mut self, gone: Option<gilrs::GamepadId>) {
+        let Some(devices) = &self.devices else {
+            return;
+        };
+        let there = devices.gamepads().filter(|(id, _)| Some(*id) != gone);
+        let names: Vec<String> = there.map(|(_, pad)| pad.name().to_string()).collect();
+        if let Some(drawn) = Controller::first(names.iter().map(String::as_str)) {
             self.show_controller(drawn);
         }
     }
@@ -878,6 +892,8 @@ pub fn run(config: Config) -> Result<bool, String> {
                 eprintln!("-- controller: {}", controller.name());
             }
             app.devices = Some(devices);
+            // Those already connected may send no event of their own.
+            app.draw_connected_controller(None);
         }
         Err(e) => eprintln!("-- no controllers: {e}"),
     }
