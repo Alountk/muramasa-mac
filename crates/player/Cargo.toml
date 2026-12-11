@@ -1,7 +1,7 @@
 [package]
 name = "player"
 version = "0.0.1"
-description = "Runs the user's own game in a window: scenes drawn on the GPU at the window's size, the keyboard as the controller"
+description = "Runs the user's own game in a window: scenes drawn on the GPU at the window's size, the keyboard or a game controller as the input"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -17,6 +17,8 @@ winit = "0.30"
 pollster = "1"
 cpal = "0.18"
 ab_glyph = "0.2.32"
+gilrs = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSObject"] }
+objc2-game-controller = "0.3"

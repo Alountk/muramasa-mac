@@ -440,3 +440,20 @@ fn every_reading_thread_takes_each_blanks_sample_once() {
         );
     }
 }
+
+#[test]
+fn a_controller_s_sticks_reach_the_game_as_they_are_unless_a_key_pushes_them() {
+    let mut r = Rig::new();
+    let at = u32::from_le_bytes([10, 200, 60, 250]);
+    r.system.kernel.live_sticks = Some(std::sync::Arc::new(std::sync::atomic::AtomicU32::new(at)));
+    assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(sticks(&r), [10, 200, 60, 250]);
+    // A key (or the script) pushing the left stick wins over the controller on that axis.
+    r.system.kernel.pad_script = vec![PadPress {
+        from_us: 0,
+        until_us: u64::MAX,
+        buttons: button::STICK_RIGHT,
+    }];
+    assert_eq!(r.invoke(SCE_CTRL_PEEK_BUFFER_POSITIVE, [0, DATA, 1]), 1);
+    assert_eq!(sticks(&r), [255, 200, 60, 250]);
+}

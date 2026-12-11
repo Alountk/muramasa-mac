@@ -38,14 +38,20 @@
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
 //! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, Escape = quit.
 //!
+//! A game controller (PlayStation, Xbox) works as it is plugged in, with its sticks analogue; both buttons of a
+//! shoulder act as the console's one. Its PlayStation or Xbox button, or Start and Select together, opens the menu,
+//! where the directions choose and change, Cross (A) confirms and Circle (B) goes back.
+//!
 //! F1, or Start and Select together, opens the settings menu (pre-beta) and pauses the game: volume, full screen,
 //! resolution, enhanced text and language, remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
 //! choose and change, X confirms, and Z, Escape or F1 go back to the game. Spanish can be chosen once the translation
 //! is installed with `scripts/install-spanish.sh` (into `lang/es/` beside the settings file); it applies at the next
 //! start.
 mod audio;
+mod home_button;
 mod menu;
 mod overlay;
+mod pad;
 mod window;
 
 use cpu::Cpu;
@@ -110,6 +116,7 @@ fn main() {
     let controls = Controls {
         translation: spanish.filter(|_| running == menu::Language::Spanish),
         live: Arc::new(AtomicU32::new(0)),
+        sticks: Arc::new(AtomicU32::new(pad::Pad::default().sticks())),
         paused: Arc::new(AtomicBool::new(false)),
         volume: Arc::new(AtomicU32::new(settings.volume)),
     };
@@ -234,6 +241,8 @@ pub struct Controls {
     pub translation: Option<PathBuf>,
     /// The buttons held on the keyboard.
     pub live: Arc<AtomicU32>,
+    /// Where the controller's sticks are, as `Kernel::live_sticks` has them.
+    pub sticks: Arc<AtomicU32>,
     /// Set while the settings menu is open: the game waits.
     pub paused: Arc<AtomicBool>,
     /// `0..=menu::FULL_VOLUME`.
@@ -767,6 +776,7 @@ fn emulate(
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
     system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
     system.kernel.live_buttons = Some(controls.live.clone());
+    system.kernel.live_sticks = Some(controls.sticks.clone());
     // MURAMASA_PLAYER_CALLS=1 counts the calls of each import and prints the counts with every scene described.
     if std::env::var_os("MURAMASA_PLAYER_CALLS").is_some() {
         system.kernel.call_counts = Some(HashMap::new());

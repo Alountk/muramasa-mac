@@ -289,9 +289,19 @@ impl Kernel {
         buffer[..8].copy_from_slice(&now.to_le_bytes());
         let held = self.scripted_buttons(now);
         buffer[8..12].copy_from_slice(&(held & !button::STICKS).to_le_bytes());
-        buffer[0xc..0x10].fill(STICK_CENTRE);
-        buffer[0xc] = axis(held, button::STICK_LEFT, button::STICK_RIGHT);
-        buffer[0xd] = axis(held, button::STICK_UP, button::STICK_DOWN);
+        let sticks = self.live_sticks.as_ref().map_or([STICK_CENTRE; 4], |s| {
+            s.load(std::sync::atomic::Ordering::Relaxed).to_le_bytes()
+        });
+        buffer[0xc..0x10].copy_from_slice(&sticks);
+        // A key or the script pushing the left stick wins over the controller, axis by axis.
+        for (at, low, high) in [
+            (0xc, button::STICK_LEFT, button::STICK_RIGHT),
+            (0xd, button::STICK_UP, button::STICK_DOWN),
+        ] {
+            if held & (low | high) != 0 {
+                buffer[at] = axis(held, low, high);
+            }
+        }
         memory.write(data, &buffer).map_err(Error::Memory)?;
         // One buffer is a valid answer to a request for several.
         Ok(Some(Res::Ret(1)))
