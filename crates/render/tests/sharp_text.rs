@@ -127,6 +127,38 @@ fn with_a_font_a_latin_glyph_fills_the_box_the_old_one_filled() {
     );
 }
 
+/// The Spanish translation puts `á` where the atlas had `¬` (and `í`, `é` where it had `{`, `}`): the cell holds the
+/// very picture of the letter, wherever in the cell. It must be redrawn as that letter, not as the symbol.
+#[test]
+fn a_symbol_cell_holding_the_picture_of_an_accented_letter_is_redrawn_as_the_letter() {
+    let Ok(bytes) = std::fs::read("/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf")
+    else {
+        eprintln!("skipped: the system has no Times New Roman Bold");
+        return;
+    };
+    let font = render::Font::new(bytes).expect("a font");
+    let mut rgba = atlas();
+    // á (code 225: column 1 of row 6): an accent over a body.
+    ink(&mut rgba, 1, 6, [14, 8, 17, 11]);
+    ink(&mut rgba, 1, 6, [10, 13, 19, 24]);
+    // The same picture, one texel lower, in the cell of ¬ (code 172: column 12 of row 4).
+    ink(&mut rgba, 12, 4, [14, 9, 17, 12]);
+    ink(&mut rgba, 12, 4, [10, 14, 19, 25]);
+    // Another picture in the cell of § (code 167: column 7 of row 4) stays the symbol.
+    ink(&mut rgba, 7, 4, [10, 8, 19, 24]);
+    let big = redraw_font_atlas(&texture(rgba, SIDE), Some(&font));
+    let cell = |column: usize, row: usize, lower: usize| -> Vec<u8> {
+        (0..100)
+            .flat_map(|y| {
+                let at = ((row * 128 + y + lower) * 4096 + column * 128) * 4;
+                big.rgba[at..at + 128 * 4].to_vec()
+            })
+            .collect()
+    };
+    assert!(cell(12, 4, 4) == cell(1, 6, 0), "¬ is drawn as á");
+    assert!(cell(7, 4, 0) != cell(1, 6, 0), "§ is not");
+}
+
 #[test]
 fn bytes_that_are_no_font_are_refused() {
     assert!(render::Font::new(vec![0; 64]).is_none());
