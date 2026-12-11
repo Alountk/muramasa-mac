@@ -65,6 +65,30 @@ impl Settings {
         settings
     }
 
+    /// Takes into the saved settings what the user changed from `before` to `after`, and nothing else: what the
+    /// environment forced for one session is not saved as the user's choice.
+    pub fn take_changes(&mut self, before: Settings, after: Settings) {
+        // Taken apart field by field, so that a new setting cannot be left out.
+        let Settings {
+            volume,
+            fullscreen,
+            resolution,
+            sharp_text,
+        } = after;
+        if volume != before.volume {
+            self.volume = volume;
+        }
+        if fullscreen != before.fullscreen {
+            self.fullscreen = fullscreen;
+        }
+        if resolution != before.resolution {
+            self.resolution = resolution;
+        }
+        if sharp_text != before.sharp_text {
+            self.sharp_text = sharp_text;
+        }
+    }
+
     pub fn to_text(self) -> String {
         format!(
             "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\n",
@@ -234,6 +258,43 @@ mod tests {
         assert_eq!(Settings::parse("volume=99").volume, FULL_VOLUME);
         assert_eq!(Settings::parse("resolution=99").resolution, MOST_RESOLUTION);
         assert_eq!(Settings::parse(""), Settings::default());
+    }
+
+    #[test]
+    fn only_what_the_user_changes_is_saved() {
+        let mut saved = Settings::default();
+        // The environment starts this session in full screen and with the game's own text.
+        let session = Settings {
+            fullscreen: true,
+            sharp_text: false,
+            ..saved
+        };
+        let quieter = Settings {
+            volume: 3,
+            ..session
+        };
+        saved.take_changes(session, quieter);
+        assert_eq!(
+            saved,
+            Settings {
+                volume: 3,
+                ..Settings::default()
+            }
+        );
+        // Changed by hand, it is the user's choice.
+        let windowed = Settings {
+            fullscreen: false,
+            resolution: 2,
+            ..quieter
+        };
+        saved.take_changes(quieter, windowed);
+        assert_eq!((saved.fullscreen, saved.resolution), (false, 2));
+        let sharp = Settings {
+            sharp_text: true,
+            ..windowed
+        };
+        saved.take_changes(windowed, sharp);
+        assert!(saved.sharp_text);
     }
 
     #[test]

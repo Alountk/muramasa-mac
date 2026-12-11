@@ -124,8 +124,11 @@ pub struct Config {
     /// The window starts at this many times 960 x 544 (logical pixels); on a high-density display the picture is
     /// drawn at the window's real pixels.
     pub scale: u32,
-    /// The settings as loaded; full screen opens covering the whole display (borderless), and F11 switches.
+    /// The settings of this session: those saved, with what the environment forces. Full screen opens covering the
+    /// whole display (borderless), and F11 switches.
     pub settings: Settings,
+    /// The settings as saved, which only the user's changes go into.
+    pub saved: Settings,
     /// Where the settings are saved when they change.
     pub settings_file: Option<std::path::PathBuf>,
     /// The font of the settings menu; without it the menu does not open.
@@ -357,6 +360,8 @@ impl Cadence {
 
 struct App {
     config: Config,
+    /// The session's settings as last applied, to know what the user changed since.
+    applied: Settings,
     /// Set when the picture in `scene` has not been presented yet.
     fresh: bool,
     cadence: Option<Cadence>,
@@ -377,6 +382,7 @@ const POLL: Duration = Duration::from_millis(4);
 impl App {
     fn new(config: Config) -> App {
         App {
+            applied: config.settings,
             config,
             fresh: false,
             cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
@@ -435,6 +441,8 @@ impl App {
     /// Puts the settings into effect and saves them.
     fn apply_settings(&mut self) {
         let settings = self.config.settings;
+        self.config.saved.take_changes(self.applied, settings);
+        self.applied = settings;
         self.config
             .controls
             .volume
@@ -459,7 +467,7 @@ impl App {
             let saved = file
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(file, settings.to_text()));
+                .and_then(|()| std::fs::write(file, self.config.saved.to_text()));
             if let Err(e) = saved {
                 eprintln!("-- the settings were not saved: {}: {e}", file.display());
             }
@@ -666,6 +674,7 @@ mod tests {
             shot: None,
             scale: 1,
             settings: Settings::default(),
+            saved: Settings::default(),
             settings_file: None,
             menu_font: Some(font),
             controls: Controls {

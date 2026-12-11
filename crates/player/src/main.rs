@@ -84,10 +84,12 @@ fn main() {
         std::env::var_os("MURAMASA_SETTINGS"),
         std::env::var_os("HOME"),
     );
-    let mut settings = settings_file
+    let saved = settings_file
         .as_ref()
         .and_then(|f| std::fs::read_to_string(f).ok())
         .map_or_else(menu::Settings::default, |t| menu::Settings::parse(&t));
+    // The environment forces some of them for this session only.
+    let mut settings = saved;
     settings.fullscreen |= std::env::var_os("MURAMASA_PLAYER_FULLSCREEN").is_some();
     if std::env::var("MURAMASA_SHARP_TEXT").ok().as_deref() == Some("0") {
         settings.sharp_text = false;
@@ -143,6 +145,7 @@ fn main() {
         shot,
         scale,
         settings,
+        saved,
         settings_file,
         menu_font: menu_font(std::env::var_os("MURAMASA_FONT")),
         controls,
@@ -452,6 +455,13 @@ struct RenderStats {
     long_gaps: AtomicU64,
 }
 
+/// The newest of what `requests` holds, waiting for one first when `wait`. Only the newest counts: going through
+/// the ones it replaced would resample the buffers down and up again, and lose detail on the way.
+fn latest<T>(requests: &std::sync::mpsc::Receiver<T>, wait: bool) -> Option<T> {
+    let first = wait.then(|| requests.recv().ok()).flatten();
+    requests.try_iter().last().or(first)
+}
+
 /// The render thread: owns the colour buffers, draws every ended scene onto its buffer (the game's buffers keep what
 /// they hold from one scene to the next), and hands the picture of a presented frame to the window, or to the dump.
 /// The emulator prepares the scenes, which needs the game's memory, and goes on while this draws them.
@@ -488,14 +498,9 @@ fn render_thread(
                 export,
             } => {
                 if let Some(rx) = &gpu_rx {
-                    // The first scene waits for the window to open; after that, a window that grew sends the
-                    // bigger scale its pixels need, and what the buffers hold is carried over to it.
-                    let mut news = Vec::new();
-                    if gpu.is_none() {
-                        news.extend(rx.recv().ok());
-                    }
-                    news.extend(rx.try_iter());
-                    for (opened, at) in news {
+                    // The first scene waits for the window to open; after that, a window that grew or a resolution
+                    // chosen in the menu sends another scale, and what the buffers hold is carried over to it.
+                    if let Some((opened, at)) = latest(rx, gpu.is_none()) {
                         // A scale is adopted only when every buffer could be carried over to it: the buffers
                         // stay at one scale, the last one all of them reached.
                         let mut adopt = true;
@@ -1152,6 +1157,21 @@ fn emulate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_newest_scale_asked_for_is_taken() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert_eq!(latest::<u32>(&rx, false), None);
+        for scale in [1, 2, 3, 4] {
+            tx.send(scale).unwrap();
+        }
+        assert_eq!(latest(&rx, false), Some(4));
+        assert_eq!(latest(&rx, false), None);
+        tx.send(2).unwrap();
+        assert_eq!(latest(&rx, true), Some(2));
+        drop(tx);
+        assert_eq!(latest(&rx, true), None);
+    }
 
     #[test]
     fn text_is_redrawn_with_the_system_serif_unless_told_otherwise() {
