@@ -2,6 +2,7 @@
 //! The emulator thread prepares scenes and leaves the newest in a mailbox; nothing here waits for it.
 use crate::drawing::{self, Controller};
 use crate::menu::{Menu, Outcome, Press, Settings, MATCH_WINDOW};
+use crate::native_pad::{self, Snapshot};
 use crate::pad;
 use crate::Controls;
 use gilrs::{Axis, Button, EventType};
@@ -351,6 +352,8 @@ struct App {
     /// What the controller holds, and where its events come from (none before the window runs).
     pads: pad::Pads,
     devices: Option<gilrs::Gilrs>,
+    /// `MURAMASA_TRACE_PAD` is set: every button and pushed stick of the controllers is printed.
+    trace_pad: bool,
     /// Whether the window is in front.
     focused: bool,
     /// When the controllers' home button was last claimed from macOS, and how many had it claimed.
@@ -363,6 +366,10 @@ struct App {
     cadence: Option<Cadence>,
     graphics: Option<Graphics>,
     held: Held,
+    /// When the player started, for the times `MURAMASA_TRACE_PAD` prints.
+    started: Instant,
+    /// What each Xbox controller held the last time it was read.
+    natives: Vec<Snapshot>,
     /// The controller button pressed while an action waits for one.
     armed: Option<(usize, Button)>,
     /// The controller whose drawing the controls screen shows.
@@ -380,6 +387,8 @@ struct App {
 
 /// How often the window looks in the mailbox when nothing else wakes it.
 const POLL: Duration = Duration::from_millis(4);
+/// The ids the Xbox controllers read natively get among the controllers, apart from those of `gilrs`.
+const NATIVE_PADS: usize = 1000;
 
 impl App {
     fn new(config: Config) -> App {
@@ -388,6 +397,7 @@ impl App {
             restart: false,
             pads: pad::Pads::default(),
             devices: None,
+            trace_pad: std::env::var_os("MURAMASA_TRACE_PAD").is_some(),
             focused: true,
             claimed_at: None,
             claimed: 0,
@@ -396,6 +406,8 @@ impl App {
             cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
             graphics: None,
             held: Held::default(),
+            started: Instant::now(),
+            natives: Vec::new(),
             armed: None,
             drawn_from: None,
             unsaved: false,
@@ -479,13 +491,100 @@ impl App {
     }
 
     /// Takes what the controller did since the last look. While another application is in front it is not ours.
+    /// What the Xbox controllers hold now, read through the system's own framework.
+    fn poll_native_pads(&mut self, event_loop: &ActiveEventLoop) {
+        let now = native_pad::read();
+        let count = now.len();
+        for (index, snapshot) in now.into_iter().enumerate() {
+            for press in self.native_pad(index, snapshot) {
+                self.menu_press(press, event_loop);
+            }
+        }
+        while self.natives.len() > count {
+            self.natives.pop();
+            let id = NATIVE_PADS + self.natives.len();
+            self.pads.remove(id);
+            self.publish_input();
+            if self.drawn_from == Some(id) {
+                self.draw_connected_controller(Some(id));
+            }
+        }
+    }
+
+    /// Takes what Xbox controller `index` holds now, as what changed since the last time. Returns the menu's presses.
+    fn native_pad(&mut self, index: usize, now: Snapshot) -> Vec<Press> {
+        let id = NATIVE_PADS + index;
+        let before = self.natives.get(index).cloned().unwrap_or_default();
+        if self.trace_pad && before != now {
+            let ms = self.started.elapsed().as_millis();
+            eprintln!(
+                "-- {ms} ms native pad {index}: {now:?} (focused: {})",
+                self.focused
+            );
+        }
+        let mut presses = Vec::new();
+        for (button, down) in native_pad::changes(&before, &now) {
+            // As with the others: a press while the window is not in front is not for the game.
+            if down && !self.focused {
+                continue;
+            }
+            if down {
+                self.drawn_from = Some(id);
+                self.show_controller(Controller::Xbox);
+            }
+            presses.extend(self.pad_button(id, button, down));
+        }
+        let axes = [
+            Axis::LeftStickX,
+            Axis::LeftStickY,
+            Axis::RightStickX,
+            Axis::RightStickY,
+        ];
+        for (at, axis) in axes.into_iter().enumerate() {
+            if self.focused && before.sticks[at] != now.sticks[at] {
+                if pad::tilted(now.sticks[at]) {
+                    self.drawn_from = Some(id);
+                    self.show_controller(Controller::Xbox);
+                }
+                self.pad_stick(id, axis, now.sticks[at]);
+            }
+        }
+        if self.natives.len() <= index {
+            self.natives.resize(index + 1, Snapshot::default());
+        }
+        self.natives[index] = now;
+        presses
+    }
+
     fn poll_pad(&mut self, event_loop: &ActiveEventLoop) {
+        self.poll_native_pads(event_loop);
         while let Some(event) = self.devices.as_mut().and_then(gilrs::Gilrs::next_event) {
             // The menu asked to quit or restart: what came after it is for nobody.
             if event_loop.exiting() {
                 return;
             }
             let id = usize::from(event.id);
+            // macOS hands the buttons of an Xbox pad to its own framework, which `poll_native_pads` reads: gilrs
+            // only sees the pad come and go.
+            let silent = cfg!(target_os = "macos")
+                && self.devices.as_ref().is_some_and(|d| {
+                    d.gamepad(event.id).vendor_id() == Some(native_pad::MICROSOFT)
+                })
+                && !matches!(event.event, EventType::Connected | EventType::Disconnected);
+            if self.trace_pad {
+                let at_rest =
+                    matches!(event.event, EventType::AxisChanged(_, v, _) if !pad::tilted(v));
+                if !at_rest {
+                    let ms = self.started.elapsed().as_millis();
+                    eprintln!(
+                        "-- {ms} ms pad {id}: {:?} (focused: {})",
+                        event.event, self.focused
+                    );
+                }
+            }
+            if silent {
+                continue;
+            }
             match event.event {
                 EventType::ButtonPressed(button, _) if self.focused => {
                     self.draw_controller_of(event.id);
@@ -1054,6 +1153,36 @@ mod tests {
         }
         menu.press(Press::Confirm, &mut app.config.settings);
         menu.press(Press::Confirm, &mut app.config.settings);
+    }
+
+    #[test]
+    fn an_xbox_controller_read_natively_plays_and_works_the_menu() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        let holding = |held: &[Button]| Snapshot {
+            held: held.to_vec(),
+            ..Snapshot::default()
+        };
+        app.focused = true;
+        // A is Cross for the game.
+        app.native_pad(0, holding(&[Button::South]));
+        assert_eq!(
+            app.config.controls.live.load(Ordering::Relaxed),
+            button::CROSS
+        );
+        app.native_pad(0, holding(&[]));
+        assert_eq!(app.config.controls.live.load(Ordering::Relaxed), 0);
+        // Menu and View together open the menu, which the d-pad then walks.
+        app.native_pad(0, holding(&[Button::Start]));
+        app.native_pad(0, holding(&[Button::Start, Button::Select]));
+        assert!(app.menu.is_some());
+        assert_eq!(app.menu.as_ref().unwrap().0.controller, Controller::Xbox);
+        app.native_pad(0, holding(&[]));
+        let presses = app.native_pad(0, holding(&[Button::DPadDown]));
+        assert_eq!(presses, [Press::Down]);
     }
 
     #[test]

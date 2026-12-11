@@ -23,6 +23,19 @@ pub fn claim() -> usize {
                 }
                 claimed += 1;
             }
+            // The system may hold back any other button it has a gesture for (a tap or a hold of the one that
+            // takes a screenshot, say) until it knows which: so the player claims those too.
+            for key in buttons.allKeys() {
+                let Some(button) = buttons.objectForKey(&key) else {
+                    continue;
+                };
+                if button.isBoundToSystemGesture()
+                    && button.preferredSystemGestureState() != GCSystemGestureState::Disabled
+                {
+                    button.setPreferredSystemGestureState(GCSystemGestureState::Disabled);
+                    eprintln!("-- the system's gesture on \"{key}\" is the player's");
+                }
+            }
         }
     }
     claimed
