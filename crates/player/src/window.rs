@@ -981,12 +981,13 @@ impl ApplicationHandler for App {
                 self.publish_input();
             }
             WindowEvent::RedrawRequested => {
+                let splash = self.splash_shown();
                 self.redraw = match (&mut self.graphics, &self.scene) {
                     (Some(g), Some(scene)) => {
                         g.draw(scene, self.menu.as_ref().map(|(_, picture)| picture))
                     }
                     // Nothing from the game yet: its logo, on an empty scene.
-                    (Some(g), None) => {
+                    (Some(g), None) if splash => {
                         let empty = Frame::Scene(PreparedScene {
                             draws: Vec::new(),
                             textures: Vec::new(),
