@@ -1,7 +1,9 @@
 //! The window: winit for the window and the keys, wgpu for drawing the newest prepared scene at the window's size.
 //! The emulator thread prepares scenes and leaves the newest in a mailbox; nothing here waits for it.
 use crate::menu::{Menu, Outcome, Press, Settings, MATCH_WINDOW};
+use crate::pad;
 use crate::Controls;
+use gilrs::{Axis, Button, EventType};
 use gpu::Gpu;
 use kernel::button;
 use render::{PreparedScene, HEIGHT, WIDTH};
@@ -88,8 +90,13 @@ fn counts(key: KeyCode, repeat: bool) -> bool {
 /// Whether pressing `key`, with the buttons `held` after it, opens the settings menu: F1, or Start and Select
 /// together.
 fn opens_menu(key: KeyCode, held: u32) -> bool {
+    key == KeyCode::F1 || completes_the_pair(button_for(key), held)
+}
+
+/// Whether `pressed` is Start or Select, and now both are held.
+fn completes_the_pair(pressed: u32, held: u32) -> bool {
     let both = button::START | button::SELECT;
-    key == KeyCode::F1 || (button_for(key) & both != 0 && held & both == both)
+    pressed & both != 0 && held & both == both
 }
 
 /// The buttons held right now. A key released while another application is in front is never reported to this
@@ -364,6 +371,11 @@ struct App {
     config: Config,
     /// The menu asked for the game to start again.
     restart: bool,
+    /// What the controller holds, and where its events come from (none before the window runs).
+    pad: pad::Pad,
+    devices: Option<gilrs::Gilrs>,
+    /// Whether the window is in front.
+    focused: bool,
     /// The session's settings as last applied, to know what the user changed since.
     applied: Settings,
     /// Set when the picture in `scene` has not been presented yet.
@@ -388,6 +400,9 @@ impl App {
         App {
             applied: config.settings,
             restart: false,
+            pad: pad::Pad::default(),
+            devices: None,
+            focused: true,
             config,
             fresh: false,
             cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
@@ -397,6 +412,66 @@ impl App {
             scene: None,
             redraw: false,
             failure: None,
+        }
+    }
+
+    /// A button of the controller going down or up; what it asks of the menu, when that is open.
+    fn pad_button(&mut self, button: Button, down: bool) -> Option<Press> {
+        self.pad.press(button, down);
+        if self.menu.is_some() {
+            return pad::press_for(button).filter(|_| down);
+        }
+        let held = self.held.bits() | self.pad.buttons();
+        // The PlayStation or Xbox button opens the menu on its own.
+        if down && (button == Button::Mode || completes_the_pair(pad::button_for(button), held)) {
+            self.open_menu();
+            if self.menu.is_some() {
+                return None;
+            }
+        }
+        self.publish_input();
+        None
+    }
+
+    fn pad_stick(&mut self, axis: Axis, value: f32) {
+        self.pad.tilt(axis, value);
+        self.publish_input();
+    }
+
+    /// Hands the game what the keyboard and the controller hold.
+    fn publish_input(&self) {
+        let controls = &self.config.controls;
+        let buttons = self.held.bits() | self.pad.buttons();
+        controls.live.store(buttons, Ordering::Relaxed);
+        controls.sticks.store(self.pad.sticks(), Ordering::Relaxed);
+    }
+
+    /// Takes what the controller did since the last look. While another application is in front it is not ours.
+    fn poll_pad(&mut self, event_loop: &ActiveEventLoop) {
+        while let Some(event) = self.devices.as_mut().and_then(gilrs::Gilrs::next_event) {
+            match event.event {
+                EventType::ButtonPressed(button, _) if self.focused => {
+                    if let Some(press) = self.pad_button(button, true) {
+                        self.menu_press(press, event_loop);
+                    }
+                }
+                EventType::ButtonReleased(button, _) => {
+                    self.pad_button(button, false);
+                }
+                EventType::AxisChanged(axis, value, _) if self.focused => {
+                    self.pad_stick(axis, value);
+                }
+                EventType::Connected => {
+                    if let Some(devices) = &self.devices {
+                        eprintln!("-- controller: {}", devices.gamepad(event.id).name());
+                    }
+                }
+                EventType::Disconnected => {
+                    self.pad.clear();
+                    self.publish_input();
+                }
+                _ => {}
+            }
         }
     }
 
@@ -423,7 +498,8 @@ impl App {
 
     fn release_buttons(&mut self) {
         self.held.clear();
-        self.config.controls.live.store(0, Ordering::Relaxed);
+        self.pad.release();
+        self.publish_input();
     }
 
     fn menu_press(&mut self, press: Press, event_loop: &ActiveEventLoop) {
@@ -572,7 +648,13 @@ impl ApplicationHandler for App {
             }
             // Shown again after being hidden or minimised: the picture that could not be drawn meanwhile.
             WindowEvent::Occluded(false) => self.redraw = true,
-            WindowEvent::Focused(false) => self.release_buttons(),
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                if !focused {
+                    self.pad.clear();
+                    self.release_buttons();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -611,10 +693,7 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
-                self.config
-                    .controls
-                    .live
-                    .store(self.held.bits(), Ordering::Relaxed);
+                self.publish_input();
             }
             WindowEvent::RedrawRequested => {
                 self.redraw = match (&mut self.graphics, &self.scene) {
@@ -643,6 +722,7 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
+        self.poll_pad(event_loop);
         if let Some(scene) = self.config.mailbox.lock().expect("scene mailbox").take() {
             self.scene = Some(scene);
             self.redraw = true;
@@ -665,6 +745,15 @@ impl ApplicationHandler for App {
 pub fn run(config: Config) -> Result<bool, String> {
     let event_loop = EventLoop::new().map_err(|e| format!("cannot start the event loop: {e}"))?;
     let mut app = App::new(config);
+    match gilrs::Gilrs::new() {
+        Ok(devices) => {
+            for (_, controller) in devices.gamepads() {
+                eprintln!("-- controller: {}", controller.name());
+            }
+            app.devices = Some(devices);
+        }
+        Err(e) => eprintln!("-- no controllers: {e}"),
+    }
     event_loop
         .run_app(&mut app)
         .map_err(|e| format!("the event loop failed: {e}"))?;
@@ -715,6 +804,7 @@ mod tests {
             controls: Controls {
                 translation: None,
                 live: Arc::default(),
+                sticks: Arc::default(),
                 paused: paused.clone(),
                 volume: Arc::default(),
             },
@@ -767,6 +857,49 @@ mod tests {
         assert!(app.save_for_restart());
         assert!(app.restart);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn showing_a_picture(app: &mut App) {
+        app.scene = Some(Frame::Scene(PreparedScene {
+            draws: Vec::new(),
+            textures: Vec::new(),
+        }));
+    }
+
+    #[test]
+    fn the_controller_s_buttons_reach_the_game_together_with_the_keyboard_s() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let live = app.config.controls.live.clone();
+        app.held.press(KeyCode::KeyX);
+        assert_eq!(app.pad_button(Button::DPadUp, true), None);
+        assert_eq!(live.load(Ordering::Relaxed), button::CROSS | button::UP);
+        app.pad_button(Button::DPadUp, false);
+        assert_eq!(live.load(Ordering::Relaxed), button::CROSS);
+        app.pad_stick(Axis::LeftStickX, -1.0);
+        let sticks = app.config.controls.sticks.load(Ordering::Relaxed);
+        assert_eq!(sticks.to_le_bytes(), [0, 0x80, 0x80, 0x80]);
+    }
+
+    #[test]
+    fn the_controller_opens_the_menu_and_then_works_it_without_the_game_seeing() {
+        for combo in [&[Button::Mode][..], &[Button::Start, Button::Select]] {
+            let Some((mut app, paused)) = app() else {
+                eprintln!("skipped: no system font");
+                return;
+            };
+            showing_a_picture(&mut app);
+            for pad in combo {
+                app.pad_button(*pad, true);
+            }
+            assert!(app.menu.is_some() && paused.load(Ordering::Relaxed));
+            assert_eq!(app.pad_button(Button::DPadDown, true), Some(Press::Down));
+            // Letting go asks nothing, and the game gets none of it.
+            assert_eq!(app.pad_button(Button::DPadDown, false), None);
+            assert_eq!(app.config.controls.live.load(Ordering::Relaxed), 0);
+        }
     }
 
     #[test]
