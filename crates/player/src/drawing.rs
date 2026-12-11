@@ -23,11 +23,20 @@ impl Controller {
     }
 }
 
-impl Controller {
-    /// The drawing for the first of the connected controllers, given their names; none with nothing connected.
-    pub fn first<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Controller> {
-        names.into_iter().next().map(Controller::named)
+/// Which controller to draw instead, and its drawing, when `gone` was disconnected (none: at startup). Only the
+/// loss of the one drawn from (`drawn`) changes it; then the first still connected takes its place.
+pub fn replacement(
+    drawn: Option<usize>,
+    gone: Option<usize>,
+    connected: &[(usize, String)],
+) -> Option<(usize, Controller)> {
+    if gone.is_some() && gone != drawn {
+        return None;
     }
+    connected
+        .iter()
+        .find(|(id, _)| Some(*id) != gone)
+        .map(|(id, name)| (*id, Controller::named(name)))
 }
 
 /// The two drawings of a controller: its face, and its top edge with the shoulder buttons.
@@ -166,10 +175,18 @@ mod tests {
     }
 
     #[test]
-    fn the_first_connected_controller_picks_the_drawing() {
-        let two = ["Xbox Wireless Controller", "PS4 Controller"];
-        assert_eq!(Controller::first(two), Some(Controller::Xbox));
-        assert_eq!(Controller::first([]), None);
+    fn only_losing_the_controller_drawn_changes_the_drawing() {
+        let there = [
+            (0, "PS4 Controller".to_string()),
+            (1, "Xbox Wireless Controller".to_string()),
+        ];
+        let playstation = Some((0, Controller::PlayStation));
+        let xbox = Some((1, Controller::Xbox));
+        assert_eq!(replacement(None, None, &there), playstation);
+        assert_eq!(replacement(Some(1), Some(2), &there), None);
+        assert_eq!(replacement(Some(0), Some(0), &there), xbox);
+        assert_eq!(replacement(Some(0), Some(0), &there[..1]), None);
+        assert_eq!(replacement(None, None, &[]), None);
     }
 
     #[test]

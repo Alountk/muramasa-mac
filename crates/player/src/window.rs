@@ -1,6 +1,6 @@
 //! The window: winit for the window and the keys, wgpu for drawing the newest prepared scene at the window's size.
 //! The emulator thread prepares scenes and leaves the newest in a mailbox; nothing here waits for it.
-use crate::drawing::Controller;
+use crate::drawing::{self, Controller};
 use crate::menu::{Menu, Outcome, Press, Settings, MATCH_WINDOW};
 use crate::pad;
 use crate::Controls;
@@ -365,6 +365,8 @@ struct App {
     held: Held,
     /// The controller button pressed while an action waits for one.
     armed: Option<(usize, Button)>,
+    /// The controller whose drawing the controls screen shows.
+    drawn_from: Option<usize>,
     /// The last save of the settings failed.
     unsaved: bool,
     /// The settings menu and its picture, while it is open.
@@ -395,6 +397,7 @@ impl App {
             graphics: None,
             held: Held::default(),
             armed: None,
+            drawn_from: None,
             unsaved: false,
             menu: None,
             scene: None,
@@ -509,7 +512,7 @@ impl App {
                     self.pads.remove(id);
                     self.publish_input();
                     // Its drawing gives way to that of a controller still there.
-                    self.draw_connected_controller(Some(event.id));
+                    self.draw_connected_controller(Some(id));
                 }
                 _ => {}
             }
@@ -551,18 +554,23 @@ impl App {
     fn draw_controller_of(&mut self, id: gilrs::GamepadId) {
         if let Some(devices) = &self.devices {
             let drawn = Controller::named(devices.gamepad(id).name());
+            self.drawn_from = Some(usize::from(id));
             self.show_controller(drawn);
         }
     }
 
-    /// Draws the first controller connected, other than `gone`.
-    fn draw_connected_controller(&mut self, gone: Option<gilrs::GamepadId>) {
+    /// At startup, or when `gone` is disconnected: draws a controller that is connected, if the drawing has to
+    /// change.
+    fn draw_connected_controller(&mut self, gone: Option<usize>) {
         let Some(devices) = &self.devices else {
             return;
         };
-        let there = devices.gamepads().filter(|(id, _)| Some(*id) != gone);
-        let names: Vec<String> = there.map(|(_, pad)| pad.name().to_string()).collect();
-        if let Some(drawn) = Controller::first(names.iter().map(String::as_str)) {
+        let connected: Vec<(usize, String)> = devices
+            .gamepads()
+            .map(|(id, pad)| (usize::from(id), pad.name().to_string()))
+            .collect();
+        if let Some((id, drawn)) = drawing::replacement(self.drawn_from, gone, &connected) {
+            self.drawn_from = Some(id);
             self.show_controller(drawn);
         }
     }
