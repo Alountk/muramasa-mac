@@ -182,10 +182,11 @@ fn main() {
 }
 
 /// The variables naming files a run records into: a second run would write over them.
-const RECORDINGS: [&str; 5] = [
+const RECORDINGS: [&str; 6] = [
     "MURAMASA_PAD_RECORD",
     "MURAMASA_PLAYER_DUMP",
     "MURAMASA_PLAYER_PCM",
+    "MURAMASA_PLAYER_SCENEINFO_TEX",
     "MURAMASA_PLAYER_SHOT",
     "MURAMASA_PLAYER_TIMELINE",
 ];
@@ -1216,6 +1217,7 @@ mod tests {
     #[test]
     fn starting_again_does_not_write_over_this_run_s_recordings() {
         let again = again(std::path::Path::new("player"), Vec::new());
+        assert!(RECORDINGS.contains(&"MURAMASA_PLAYER_SCENEINFO_TEX"));
         for name in RECORDINGS {
             assert!(
                 again.get_envs().any(|(k, v)| k == name && v.is_none()),
