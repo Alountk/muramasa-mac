@@ -7,6 +7,11 @@ use gilrs::{Axis, Button};
 /// How far a stick must leave the middle to count: a stick at rest is rarely exactly there.
 const DEAD: f32 = 0.12;
 
+/// Whether an axis is pushed far enough to mean somebody is using the controller.
+pub fn tilted(value: f32) -> bool {
+    value.abs() > DEAD
+}
+
 /// What a controller's button does in the settings menu.
 pub fn press_for(pad: Button) -> Option<Press> {
     match pad {
@@ -147,6 +152,14 @@ mod tests {
         assert_eq!(pads.sticks().to_le_bytes(), [255, 255, 0x80, 0x80]);
         pads.remove(1);
         assert_eq!(pads.buttons(&Bindings::default()), 0);
+    }
+
+    #[test]
+    fn a_stick_pushed_counts_as_using_the_controller_and_one_at_rest_does_not() {
+        assert!(tilted(0.5));
+        assert!(tilted(-1.0));
+        assert!(!tilted(0.0));
+        assert!(!tilted(-0.05));
     }
 
     #[test]

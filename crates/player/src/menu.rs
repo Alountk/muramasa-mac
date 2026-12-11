@@ -1,5 +1,6 @@
 //! The settings menu (pre-beta): what it holds and what each key does. `overlay.rs` decides how it looks.
 use crate::bindings::{Bindings, ACTIONS};
+use crate::drawing::Controller;
 use gilrs::Button;
 use winit::keyboard::KeyCode;
 
@@ -207,6 +208,8 @@ pub struct Menu {
     mapping: Option<usize>,
     /// The selected action is waiting for the key or button it is to have.
     waiting: bool,
+    /// The controller the controls screen draws.
+    pub controller: Controller,
 }
 
 impl Menu {

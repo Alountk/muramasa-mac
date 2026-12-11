@@ -235,13 +235,23 @@ impl Bindings {
         KEYS.iter().find(|(k, _)| *k == key).map_or("?", |(_, n)| n)
     }
 
-    /// The names of the controller's buttons of an action; a dash when it has none.
-    pub fn pad_names(&self, action: usize) -> String {
-        let names: Vec<&str> = PAD_BUTTONS
+    /// The controller's buttons of an action.
+    pub fn pad_buttons(&self, action: usize) -> Vec<Button> {
+        PAD_BUTTONS
             .iter()
             .zip(self.pad)
             .filter(|(_, bits)| *bits == ACTIONS[action].0)
-            .map(|((.., name), _)| *name)
+            .map(|((button, ..), _)| *button)
+            .collect()
+    }
+
+    /// The names of the controller's buttons of an action; a dash when it has none.
+    pub fn pad_names(&self, action: usize) -> String {
+        let names: Vec<&str> = self
+            .pad_buttons(action)
+            .into_iter()
+            .filter_map(|wanted| PAD_BUTTONS.iter().find(|(b, ..)| *b == wanted))
+            .map(|(.., name)| *name)
             .collect();
         if names.is_empty() {
             "-".to_string()

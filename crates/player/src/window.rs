@@ -1,5 +1,6 @@
 //! The window: winit for the window and the keys, wgpu for drawing the newest prepared scene at the window's size.
 //! The emulator thread prepares scenes and leaves the newest in a mailbox; nothing here waits for it.
+use crate::drawing::{self, Controller};
 use crate::menu::{Menu, Outcome, Press, Settings, MATCH_WINDOW};
 use crate::pad;
 use crate::Controls;
@@ -364,6 +365,8 @@ struct App {
     held: Held,
     /// The controller button pressed while an action waits for one.
     armed: Option<(usize, Button)>,
+    /// The controller whose drawing the controls screen shows.
+    drawn_from: Option<usize>,
     /// The last save of the settings failed.
     unsaved: bool,
     /// The settings menu and its picture, while it is open.
@@ -394,6 +397,7 @@ impl App {
             graphics: None,
             held: Held::default(),
             armed: None,
+            drawn_from: None,
             unsaved: false,
             menu: None,
             scene: None,
@@ -484,6 +488,7 @@ impl App {
             let id = usize::from(event.id);
             match event.event {
                 EventType::ButtonPressed(button, _) if self.focused => {
+                    self.draw_controller_of(event.id);
                     if let Some(press) = self.pad_button(id, button, true) {
                         self.menu_press(press, event_loop);
                     }
@@ -492,16 +497,22 @@ impl App {
                     self.pad_button(id, button, false);
                 }
                 EventType::AxisChanged(axis, value, _) if self.focused => {
+                    if pad::tilted(value) {
+                        self.draw_controller_of(event.id);
+                    }
                     self.pad_stick(id, axis, value);
                 }
                 EventType::Connected => {
                     if let Some(devices) = &self.devices {
                         eprintln!("-- controller: {}", devices.gamepad(event.id).name());
                     }
+                    self.draw_controller_of(event.id);
                 }
                 EventType::Disconnected => {
                     self.pads.remove(id);
                     self.publish_input();
+                    // Its drawing gives way to that of a controller still there.
+                    self.draw_connected_controller(Some(id));
                 }
                 _ => {}
             }
@@ -537,6 +548,46 @@ impl App {
         self.held.clear();
         self.pads.release();
         self.publish_input();
+    }
+
+    /// The controls screen draws the controller last connected or used.
+    fn draw_controller_of(&mut self, id: gilrs::GamepadId) {
+        if let Some(devices) = &self.devices {
+            let drawn = Controller::named(devices.gamepad(id).name());
+            self.drawn_from = Some(usize::from(id));
+            self.show_controller(drawn);
+        }
+    }
+
+    /// At startup, or when `gone` is disconnected: draws a controller that is connected, if the drawing has to
+    /// change.
+    fn draw_connected_controller(&mut self, gone: Option<usize>) {
+        let Some(devices) = &self.devices else {
+            return;
+        };
+        let connected: Vec<(usize, String)> = devices
+            .gamepads()
+            .map(|(id, pad)| (usize::from(id), pad.name().to_string()))
+            .collect();
+        if let Some((id, drawn)) = drawing::replacement(self.drawn_from, gone, &connected) {
+            self.drawn_from = Some(id);
+            self.show_controller(drawn);
+        }
+    }
+
+    fn show_controller(&mut self, drawn: Controller) {
+        self.config.menu.controller = drawn;
+        let Some((menu, picture)) = &mut self.menu else {
+            return;
+        };
+        if menu.controller == drawn {
+            return;
+        }
+        menu.controller = drawn;
+        if let Some(font) = &self.config.menu_font {
+            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            self.redraw = true;
+        }
     }
 
     /// Hands the menu the key or button an action is waiting for.
@@ -849,6 +900,8 @@ pub fn run(config: Config) -> Result<bool, String> {
                 eprintln!("-- controller: {}", controller.name());
             }
             app.devices = Some(devices);
+            // Those already connected may send no event of their own.
+            app.draw_connected_controller(None);
         }
         Err(e) => eprintln!("-- no controllers: {e}"),
     }
@@ -1103,6 +1156,21 @@ mod tests {
         app.pad_button(0, Button::West, false);
         assert!(app.menu.as_ref().expect("still open").0.waiting());
         assert_eq!(app.config.settings, before);
+    }
+
+    #[test]
+    fn the_controller_in_use_is_the_one_the_menu_draws_even_while_open() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        app.show_controller(Controller::Xbox);
+        app.open_menu();
+        assert_eq!(app.menu.as_ref().unwrap().0.controller, Controller::Xbox);
+        app.show_controller(Controller::PlayStation);
+        let drawn = app.menu.as_ref().unwrap().0.controller;
+        assert_eq!(drawn, Controller::PlayStation);
     }
 
     #[test]
