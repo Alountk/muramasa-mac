@@ -128,6 +128,37 @@ fn character(column: usize, row: usize) -> Option<char> {
     }
 }
 
+/// Whether two cells hold the same picture of a glyph's face, wherever in its cell each one sits.
+fn same_face(texture: &Texture, a: ([usize; 2], InkBox), b: ([usize; 2], InkBox)) -> bool {
+    if (a.1.width(), a.1.height()) != (b.1.width(), b.1.height()) {
+        return false;
+    }
+    let inked = |([column, row], ink): ([usize; 2], InkBox), x: usize, y: usize| {
+        let at = ((row * CELL + ink.top + y) * ATLAS + column * CELL + ink.left + x) * 4;
+        let p = &texture.rgba[at..at + 4];
+        u32::from(p[0]) * u32::from(p[3]) > INK
+    };
+    (0..a.1.height()).all(|y| (0..a.1.width()).all(|x| inked(a, x, y) == inked(b, x, y)))
+}
+
+/// The character to draw in a cell. A translation may put a letter it needs where the atlas had a symbol (the Spanish
+/// one has `á`, `é` and `í` in the cells of `¬`, `}` and `{`): a symbol's cell holding the very picture of an accented
+/// letter of its block is that letter.
+fn shown_character(texture: &Texture, column: usize, row: usize, ink: InkBox) -> Option<char> {
+    let c = character(column, row)?;
+    if c.is_alphanumeric() {
+        return Some(c);
+    }
+    let block = row / BLOCK_ROWS * BLOCK_ROWS;
+    let letter = (0xc0..=0xff).find_map(|code: usize| {
+        let at = [(code - 32) % COLUMNS, block + (code - 32) / COLUMNS];
+        let letter = character(at[0], at[1]).filter(|l| l.is_alphabetic())?;
+        let theirs = ink_box(texture, at[0], at[1])?;
+        same_face(texture, ([column, row], ink), (at, theirs)).then_some(letter)
+    });
+    Some(letter.unwrap_or(c))
+}
+
 /// The coverage of `c`, stretched to fill `ink` (given in texels of the original cell), over a big cell. `None` when
 /// the font has no outline for the character.
 fn glyph(font: &Font, c: char, ink: InkBox) -> Option<Vec<f32>> {
@@ -279,8 +310,8 @@ fn redraw_row(texture: &Texture, font: Option<&Font>, row: usize, strip: &mut [u
     let side = ATLAS * SCALE;
     for column in 0..COLUMNS {
         let redrawn = font.and_then(|font| {
-            let c = character(column, row)?;
             let ink = ink_box(texture, column, row)?;
+            let c = shown_character(texture, column, row, ink)?;
             Some(shade(&glyph(font, c, ink)?))
         });
         let cell = redrawn.unwrap_or_else(|| enlarge(texture, column, row));

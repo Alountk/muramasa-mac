@@ -31,6 +31,23 @@ const STAT_SIZE: u32 = 0x58;
 #[derive(Debug, Default)]
 pub struct Vfs {
     mounts: HashMap<String, Vec<PathBuf>>,
+    /// Single files read from elsewhere, by device and path in it.
+    replaced: HashMap<(String, PathBuf), PathBuf>,
+}
+
+/// The device of a guest path such as `app0:/data/a.bin`, and the path in it. Paths that climb out of their device
+/// (`..`) are nothing.
+fn split(guest: &str) -> Option<(String, PathBuf)> {
+    let (device, rest) = guest.split_once(':')?;
+    let mut relative = PathBuf::new();
+    for part in Path::new(rest.trim_start_matches('/')).components() {
+        match part {
+            Component::Normal(p) => relative.push(p),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some((device.to_string(), relative))
 }
 
 impl Vfs {
@@ -75,19 +92,22 @@ impl Vfs {
         self.mounts.insert(device.to_string(), roots);
     }
 
+    /// Reads the host file `with` wherever `guest` (such as `app0:data.bin`) is asked for, while `with` is there.
+    pub fn replace_file(&mut self, guest: &str, with: PathBuf) {
+        if let Some(key) = split(guest) {
+            self.replaced.insert(key, with);
+        }
+    }
+
     /// The host path of a guest path such as `app0:/data/a.bin`, if it exists. Paths that climb out of their
     /// device (`..`) resolve to nothing.
     fn resolve(&self, guest: &str) -> Option<PathBuf> {
-        let (device, rest) = guest.split_once(':')?;
-        let mut relative = PathBuf::new();
-        for part in Path::new(rest.trim_start_matches('/')).components() {
-            match part {
-                Component::Normal(p) => relative.push(p),
-                Component::CurDir => {}
-                _ => return None,
-            }
+        let key = split(guest)?;
+        if let Some(with) = self.replaced.get(&key).filter(|with| with.is_file()) {
+            return Some(with.clone());
         }
-        self.mounts.get(device)?.iter().find_map(|root| {
+        let (device, relative) = key;
+        self.mounts.get(&device)?.iter().find_map(|root| {
             // Symbolic links must not lead out of the mounted directory.
             let root = root.canonicalize().ok()?;
             let found = root.join(&relative).canonicalize().ok()?;
@@ -193,6 +213,12 @@ impl Kernel {
     /// Makes `device` (for example `app0`) stand for the host directories `roots`, first match wins.
     pub fn mount(&mut self, device: &str, roots: Vec<PathBuf>) {
         self.vfs.mount(device, roots);
+    }
+
+    /// Reads the host file `with` wherever the game asks for `guest`, while `with` is there: one file of a mounted
+    /// device replaced (a translation's), the rest left as they are.
+    pub fn replace_file(&mut self, guest: &str, with: PathBuf) {
+        self.vfs.replace_file(guest, with);
     }
 
     /// `SceUID sceIoOpen(const char *file, int flags, SceMode mode)`.
