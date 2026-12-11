@@ -14,7 +14,9 @@ Engram mirror `odd/installer/tasks`: pending (the memory tool cannot tell the pr
   that "reflejar la pagina" means showing the translation's page (answer: "2-si, me referia a eso", to showing the
   team's page with its credit and link).
 - S3: without a translation the language cannot be changed and stays English ("me imagino que no permitimos
-  modificar el idioma y se queda en ingles siempre, no?": checked in `menu.rs`, already so).
+  modificar el idioma y se queda en ingles siempre, no?"). Checked in `menu.rs`: a fresh setting is so. Exception
+  still open: if Spanish was saved and the translation is later removed, the game runs in English while the menu
+  shows Spanish and lets the user change it to English; the installer's translation step has to deal with it.
 - S4: the installer is a screen inside the player ("1-sip", to a screen inside the player, with the menu's own look).
 - S5: "podriamos prepara para las dos cosas? si pasa la carpeta trabajaremos con ella": the folder of the game already
   decrypted, and the game as it comes off the console. Assumption: decrypting is not done yet; the second form is
@@ -49,5 +51,6 @@ Engram mirror `odd/installer/tasks`: pending (the memory tool cannot tell the pr
   salvadas deberian estar en otro lado) He adjuntado tambien un jpg con los logos para cuando se lanza el juego
   retocado hay 5 logos, quiero que utilices el primero de todos, es el que más me gusta."
 - Today's game launch needs, from the user's own dump: `eboot.bin.elf` and the five module ELFs, the game's folder with
-  `NinPri.cpk` (`app0`), the update's `NinPriPatch.cpk` (`MURAMASA_APP0` names a folder holding it) and the add-on
-  content (`MURAMASA_ADDCONT`). Nothing in the repository decrypts anything.
+  `NinPri.cpk` (`app0`) and the update's `NinPriPatch.cpk`; `MURAMASA_APP0` is a list of folders, the one holding
+  the update first and then the one holding the base game (both files in one folder also works). The add-on content
+  (`MURAMASA_ADDCONT`) is optional: without it the player goes straight to the story. Nothing in the repository decrypts anything.

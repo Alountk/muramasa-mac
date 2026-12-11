@@ -992,8 +992,7 @@ impl ApplicationHandler for App {
                             draws: Vec::new(),
                             textures: Vec::new(),
                         });
-                        g.draw(&empty, Some(&self.splash));
-                        false
+                        g.draw(&empty, Some(&self.splash))
                     }
                     _ => false,
                 };
