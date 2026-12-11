@@ -17,7 +17,7 @@ Exporting the textures of the play style screen: one 1024 x 1024 atlas held all 
 
 Such an atlas is enlarged four times, its outline smoothed by well under one original texel and cut sharp
 (`crates/render/src/lettering.rs`). Where the original fades softly the plain enlargement stays. The look was chosen
-by the user among mock-ups. The finest dry-brush hairs are lost to the smoothing.
+by the user among mock-ups. The smoothing and the cut were later removed: see [027](027-thin-strokes-lost.md).
 
 `MURAMASA_SHARP_TEXT=0` turns it off together with the serif text.
 
