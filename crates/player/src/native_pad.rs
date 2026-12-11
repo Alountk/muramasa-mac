@@ -9,6 +9,9 @@ pub const MICROSOFT: u16 = 0x045e;
 /// What a controller holds at one moment.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// Which controller this is, for as long as it is connected (its position in the system's list is not: it
+    /// moves when another one is unplugged).
+    pub identity: usize,
     pub held: Vec<Button>,
     /// Left stick x and y, right stick x and y, each from -1 to 1 with up positive, as `gilrs` gives them.
     pub sticks: [f32; 4],
@@ -21,6 +24,12 @@ pub fn changes(before: &Snapshot, now: &Snapshot) -> Vec<(Button, bool)> {
     up.map(|b| (*b, false))
         .chain(down.map(|b| (*b, true)))
         .collect()
+}
+
+/// Whether what `gilrs` says of a controller is left out, because the system's framework is read for it instead.
+/// Only when that framework has an Xbox controller to read: a Microsoft pad it does not cover keeps `gilrs`.
+pub fn ignore_gilrs(vendor: Option<u16>, native_pads: usize) -> bool {
+    cfg!(target_os = "macos") && vendor == Some(MICROSOFT) && native_pads > 0
 }
 
 /// What each Xbox controller macOS knows of holds now, in the order the system lists them.
@@ -40,6 +49,8 @@ pub fn read() -> Vec<Snapshot> {
             let Some(pad) = controller.extendedGamepad().filter(|_| xbox) else {
                 continue;
             };
+            // The framework keeps one object for a controller as long as it is connected.
+            let identity = std::ptr::from_ref::<GCController>(&controller) as usize;
             let mut held = Vec::new();
             let mut hold = |down: bool, button: Button| {
                 if down {
@@ -67,11 +78,16 @@ pub fn read() -> Vec<Snapshot> {
             }
             // Menu is the small button on the right, like Options; View (the framework's "options") the left, like Share.
             hold(pad.buttonMenu().isPressed(), Button::Start);
+            // The Xbox button: with the system's gesture claimed, it opens the menu.
+            if let Some(home) = pad.buttonHome() {
+                hold(home.isPressed(), Button::Mode);
+            }
             if let Some(view) = pad.buttonOptions() {
                 hold(view.isPressed(), Button::Select);
             }
             let (left, right) = (pad.leftThumbstick(), pad.rightThumbstick());
             all.push(Snapshot {
+                identity,
                 held,
                 sticks: [
                     left.xAxis().value(),
@@ -112,6 +128,15 @@ mod tests {
         assert!(changes(&ab, &rest).contains(&(Button::South, false)));
         assert!(changes(&ab, &rest).contains(&(Button::East, false)));
         assert_eq!(changes(&ab, &ab), []);
+    }
+
+    #[test]
+    fn gilrs_is_left_out_only_for_a_microsoft_pad_while_the_framework_has_one() {
+        let on_a_mac = cfg!(target_os = "macos");
+        assert_eq!(ignore_gilrs(Some(MICROSOFT), 1), on_a_mac);
+        assert!(!ignore_gilrs(Some(MICROSOFT), 0));
+        assert!(!ignore_gilrs(Some(0x054c), 1));
+        assert!(!ignore_gilrs(None, 1));
     }
 
     #[test]

@@ -369,7 +369,9 @@ struct App {
     /// When the player started, for the times `MURAMASA_TRACE_PAD` prints.
     started: Instant,
     /// What each Xbox controller held the last time it was read.
-    natives: Vec<Snapshot>,
+    natives: Vec<(usize, usize, Snapshot)>,
+    /// How many ids the Xbox controllers have been given so far.
+    native_ids: usize,
     /// The controller button pressed while an action waits for one.
     armed: Option<(usize, Button)>,
     /// The controller whose drawing the controls screen shows.
@@ -408,6 +410,7 @@ impl App {
             held: Held::default(),
             started: Instant::now(),
             natives: Vec::new(),
+            native_ids: 0,
             armed: None,
             drawn_from: None,
             unsaved: false,
@@ -494,15 +497,30 @@ impl App {
     /// What the Xbox controllers hold now, read through the system's own framework.
     fn poll_native_pads(&mut self, event_loop: &ActiveEventLoop) {
         let now = native_pad::read();
-        let count = now.len();
-        for (index, snapshot) in now.into_iter().enumerate() {
-            for press in self.native_pad(index, snapshot) {
-                self.menu_press(press, event_loop);
-            }
+        let present: Vec<usize> = now.iter().map(|s| s.identity).collect();
+        // Those unplugged go first, so that what is left is compared with its own past and not with a neighbour's.
+        self.forget_gone_natives(&present);
+        for snapshot in now {
+            self.native_pad(snapshot, &mut |app, press| {
+                // The menu asked to quit or restart: what came after it is for nobody.
+                if !event_loop.exiting() {
+                    app.menu_press(press, event_loop);
+                }
+            });
         }
-        while self.natives.len() > count {
-            self.natives.pop();
-            let id = NATIVE_PADS + self.natives.len();
+    }
+
+    /// Forgets the Xbox controllers that are not among `present` (by identity).
+    fn forget_gone_natives(&mut self, present: &[usize]) {
+        let gone: Vec<usize> = self
+            .natives
+            .iter()
+            .filter(|(identity, ..)| !present.contains(identity))
+            .map(|(_, id, _)| *id)
+            .collect();
+        self.natives
+            .retain(|(identity, ..)| present.contains(identity));
+        for id in gone {
             self.pads.remove(id);
             self.publish_input();
             if self.drawn_from == Some(id) {
@@ -511,18 +529,31 @@ impl App {
         }
     }
 
-    /// Takes what Xbox controller `index` holds now, as what changed since the last time. Returns the menu's presses.
-    fn native_pad(&mut self, index: usize, now: Snapshot) -> Vec<Press> {
-        let id = NATIVE_PADS + index;
-        let before = self.natives.get(index).cloned().unwrap_or_default();
+    /// Takes what an Xbox controller holds now, as what changed since the last time. Each press for the menu is
+    /// handed to `act` before the next change is looked at, as the menu's state decides what that one means.
+    fn native_pad(&mut self, now: Snapshot, act: &mut dyn FnMut(&mut App, Press)) {
+        let at = match self.natives.iter().position(|(i, ..)| *i == now.identity) {
+            Some(at) => at,
+            None => {
+                let id = NATIVE_PADS + self.native_ids;
+                self.native_ids += 1;
+                let new = Snapshot {
+                    identity: now.identity,
+                    ..Snapshot::default()
+                };
+                self.natives.push((now.identity, id, new));
+                self.natives.len() - 1
+            }
+        };
+        let (_, id, before) = self.natives[at].clone();
         if self.trace_pad && before != now {
             let ms = self.started.elapsed().as_millis();
             eprintln!(
-                "-- {ms} ms native pad {index}: {now:?} (focused: {})",
+                "-- {ms} ms native pad {id}: {now:?} (focused: {})",
                 self.focused
             );
         }
-        let mut presses = Vec::new();
+        self.natives[at].2 = now.clone();
         for (button, down) in native_pad::changes(&before, &now) {
             // As with the others: a press while the window is not in front is not for the game.
             if down && !self.focused {
@@ -532,7 +563,9 @@ impl App {
                 self.drawn_from = Some(id);
                 self.show_controller(Controller::Xbox);
             }
-            presses.extend(self.pad_button(id, button, down));
+            if let Some(press) = self.pad_button(id, button, down) {
+                act(self, press);
+            }
         }
         let axes = [
             Axis::LeftStickX,
@@ -549,11 +582,6 @@ impl App {
                 self.pad_stick(id, axis, now.sticks[at]);
             }
         }
-        if self.natives.len() <= index {
-            self.natives.resize(index + 1, Snapshot::default());
-        }
-        self.natives[index] = now;
-        presses
     }
 
     fn poll_pad(&mut self, event_loop: &ActiveEventLoop) {
@@ -566,10 +594,11 @@ impl App {
             let id = usize::from(event.id);
             // macOS hands the buttons of an Xbox pad to its own framework, which `poll_native_pads` reads: gilrs
             // only sees the pad come and go.
-            let silent = cfg!(target_os = "macos")
-                && self.devices.as_ref().is_some_and(|d| {
-                    d.gamepad(event.id).vendor_id() == Some(native_pad::MICROSOFT)
-                })
+            let vendor = self
+                .devices
+                .as_ref()
+                .and_then(|d| d.gamepad(event.id).vendor_id());
+            let silent = native_pad::ignore_gilrs(vendor, self.natives.len())
                 && !matches!(event.event, EventType::Connected | EventType::Disconnected);
             if self.trace_pad {
                 let at_rest =
@@ -1155,6 +1184,21 @@ mod tests {
         menu.press(Press::Confirm, &mut app.config.settings);
     }
 
+    /// Hands an Xbox controller's snapshot to the player and returns the menu's presses it caused.
+    fn feed(app: &mut App, snapshot: Snapshot) -> Vec<Press> {
+        let mut presses = Vec::new();
+        app.native_pad(snapshot, &mut |_, press| presses.push(press));
+        presses
+    }
+
+    fn holding(identity: usize, held: &[Button]) -> Snapshot {
+        Snapshot {
+            identity,
+            held: held.to_vec(),
+            ..Snapshot::default()
+        }
+    }
+
     #[test]
     fn an_xbox_controller_read_natively_plays_and_works_the_menu() {
         let Some((mut app, _)) = app() else {
@@ -1162,27 +1206,85 @@ mod tests {
             return;
         };
         showing_a_picture(&mut app);
-        let holding = |held: &[Button]| Snapshot {
-            held: held.to_vec(),
-            ..Snapshot::default()
-        };
         app.focused = true;
         // A is Cross for the game.
-        app.native_pad(0, holding(&[Button::South]));
+        feed(&mut app, holding(7, &[Button::South]));
         assert_eq!(
             app.config.controls.live.load(Ordering::Relaxed),
             button::CROSS
         );
-        app.native_pad(0, holding(&[]));
+        feed(&mut app, holding(7, &[]));
         assert_eq!(app.config.controls.live.load(Ordering::Relaxed), 0);
         // Menu and View together open the menu, which the d-pad then walks.
-        app.native_pad(0, holding(&[Button::Start]));
-        app.native_pad(0, holding(&[Button::Start, Button::Select]));
+        feed(&mut app, holding(7, &[Button::Start]));
+        feed(&mut app, holding(7, &[Button::Start, Button::Select]));
         assert!(app.menu.is_some());
         assert_eq!(app.menu.as_ref().unwrap().0.controller, Controller::Xbox);
-        app.native_pad(0, holding(&[]));
-        let presses = app.native_pad(0, holding(&[Button::DPadDown]));
+        feed(&mut app, holding(7, &[]));
+        let presses = feed(&mut app, holding(7, &[Button::DPadDown]));
         assert_eq!(presses, [Press::Down]);
+    }
+
+    #[test]
+    fn the_xbox_button_opens_the_menu() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        app.focused = true;
+        feed(&mut app, holding(7, &[Button::Mode]));
+        assert!(app.menu.is_some());
+    }
+
+    #[test]
+    fn a_controller_unplugged_does_not_press_for_the_one_that_stays() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        app.focused = true;
+        app.open_menu();
+        // Controller 2 is holding the d-pad down, which has already moved the menu once.
+        feed(&mut app, holding(1, &[]));
+        assert_eq!(
+            feed(&mut app, holding(2, &[Button::DPadDown])),
+            [Press::Down]
+        );
+        // Controller 1 is unplugged: 2 is first in the system's list now, and still holding.
+        app.forget_gone_natives(&[2]);
+        assert_eq!(feed(&mut app, holding(2, &[Button::DPadDown])), []);
+        assert_eq!(app.natives.len(), 1);
+    }
+
+    #[test]
+    fn two_presses_in_one_reading_each_see_the_menu_the_one_before_left() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        app.focused = true;
+        app.open_menu();
+        let (menu, _) = app.menu.as_mut().expect("the menu");
+        while menu.selected() != crate::menu::Row::Controls {
+            menu.press(Press::Down, &mut app.config.settings);
+        }
+        menu.press(Press::Confirm, &mut app.config.settings);
+        // A and B together while a controls row is selected: A starts the wait, and B is then a button for it.
+        let mut handed = Vec::new();
+        app.native_pad(
+            holding(7, &[Button::South, Button::East]),
+            &mut |app, press| {
+                let (menu, _) = app.menu.as_mut().expect("the menu");
+                menu.press(press, &mut app.config.settings);
+                handed.push(press);
+            },
+        );
+        assert_eq!(handed, [Press::Confirm]);
+        let menu = &app.menu.as_ref().expect("still open").0;
+        assert!(menu.waiting() && menu.mapping().is_some());
     }
 
     #[test]
