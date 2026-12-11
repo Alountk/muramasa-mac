@@ -73,11 +73,6 @@ impl Pad {
         self.held.clear();
     }
 
-    /// Lets go of everything, sticks included.
-    pub fn clear(&mut self) {
-        *self = Pad::default();
-    }
-
     /// The console's buttons held.
     pub fn buttons(&self) -> u32 {
         self.held.iter().fold(0, |all, b| all | button_for(*b))
@@ -96,9 +91,76 @@ impl Pad {
     }
 }
 
+/// Every controller connected, each with what it holds: one letting go, or leaving, takes nothing from another.
+#[derive(Default)]
+pub struct Pads(Vec<(usize, Pad)>);
+
+impl Pads {
+    /// The controller `id`, noted from its first event on.
+    pub fn of(&mut self, id: usize) -> &mut Pad {
+        let at = self
+            .0
+            .iter()
+            .position(|(known, _)| *known == id)
+            .unwrap_or_else(|| {
+                self.0.push((id, Pad::default()));
+                self.0.len() - 1
+            });
+        &mut self.0[at].1
+    }
+
+    pub fn remove(&mut self, id: usize) {
+        self.0.retain(|(known, _)| *known != id);
+    }
+
+    pub fn release(&mut self) {
+        self.0.iter_mut().for_each(|(_, pad)| pad.release());
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The buttons any of them holds.
+    pub fn buttons(&self) -> u32 {
+        self.0.iter().fold(0, |all, (_, pad)| all | pad.buttons())
+    }
+
+    /// Each axis from whichever controller has it furthest from the middle.
+    pub fn sticks(&self) -> u32 {
+        let mut out = Pad::default().sticks().to_le_bytes();
+        for (_, pad) in &self.0 {
+            for (axis, byte) in out.iter_mut().zip(pad.sticks().to_le_bytes()) {
+                if byte.abs_diff(0x80) > axis.abs_diff(0x80) {
+                    *axis = byte;
+                }
+            }
+        }
+        u32::from_le_bytes(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_controller_letting_go_or_leaving_takes_nothing_from_another() {
+        let mut pads = Pads::default();
+        assert_eq!(pads.sticks().to_le_bytes(), [0x80; 4]);
+        pads.of(0).press(Button::South, true);
+        pads.of(1).press(Button::South, true);
+        pads.of(1).tilt(Axis::LeftStickX, 1.0);
+        pads.of(0).press(Button::South, false);
+        assert_eq!(pads.buttons(), button::CROSS);
+        pads.remove(0);
+        assert_eq!(pads.buttons(), button::CROSS);
+        // The one at rest does not hide the one pushed.
+        pads.of(2).tilt(Axis::LeftStickY, -1.0);
+        assert_eq!(pads.sticks().to_le_bytes(), [255, 255, 0x80, 0x80]);
+        pads.remove(1);
+        assert_eq!(pads.buttons(), 0);
+    }
 
     #[test]
     fn buttons_stand_where_they_are_on_the_console() {
@@ -151,7 +213,9 @@ mod tests {
         pad.tilt(Axis::LeftStickX, 0.5);
         pad.tilt(Axis::LeftStickY, 0.05);
         assert_eq!(pad.sticks().to_le_bytes()[..2], [191, 0x80]);
-        pad.clear();
+        pad.tilt(Axis::LeftStickX, 0.0);
+        pad.tilt(Axis::RightStickX, 0.0);
+        pad.tilt(Axis::RightStickY, 0.0);
         assert_eq!(pad.sticks().to_le_bytes(), [0x80; 4]);
     }
 

@@ -372,7 +372,7 @@ struct App {
     /// The menu asked for the game to start again.
     restart: bool,
     /// What the controller holds, and where its events come from (none before the window runs).
-    pad: pad::Pad,
+    pads: pad::Pads,
     devices: Option<gilrs::Gilrs>,
     /// Whether the window is in front.
     focused: bool,
@@ -403,7 +403,7 @@ impl App {
         App {
             applied: config.settings,
             restart: false,
-            pad: pad::Pad::default(),
+            pads: pad::Pads::default(),
             devices: None,
             focused: true,
             claimed_at: None,
@@ -421,12 +421,12 @@ impl App {
     }
 
     /// A button of the controller going down or up; what it asks of the menu, when that is open.
-    fn pad_button(&mut self, button: Button, down: bool) -> Option<Press> {
-        self.pad.press(button, down);
+    fn pad_button(&mut self, id: usize, button: Button, down: bool) -> Option<Press> {
+        self.pads.of(id).press(button, down);
         if self.menu.is_some() {
             return pad::press_for(button).filter(|_| down);
         }
-        let held = self.held.bits() | self.pad.buttons();
+        let held = self.held.bits() | self.pads.buttons();
         // The PlayStation or Xbox button opens the menu on its own.
         if down && (button == Button::Mode || completes_the_pair(pad::button_for(button), held)) {
             self.open_menu();
@@ -438,17 +438,21 @@ impl App {
         None
     }
 
-    fn pad_stick(&mut self, axis: Axis, value: f32) {
-        self.pad.tilt(axis, value);
+    fn pad_stick(&mut self, id: usize, axis: Axis, value: f32) {
+        self.pads.of(id).tilt(axis, value);
         self.publish_input();
     }
 
-    /// Hands the game what the keyboard and the controller hold.
+    /// Hands the game what the keyboard and the controllers hold: nothing while the menu is open.
     fn publish_input(&self) {
+        let (buttons, sticks) = if self.menu.is_some() {
+            (0, pad::Pad::default().sticks())
+        } else {
+            (self.held.bits() | self.pads.buttons(), self.pads.sticks())
+        };
         let controls = &self.config.controls;
-        let buttons = self.held.bits() | self.pad.buttons();
         controls.live.store(buttons, Ordering::Relaxed);
-        controls.sticks.store(self.pad.sticks(), Ordering::Relaxed);
+        controls.sticks.store(sticks, Ordering::Relaxed);
     }
 
     /// Keeps the controllers' PlayStation or Xbox button for the player, looking for new controllers once a second.
@@ -470,17 +474,22 @@ impl App {
     /// Takes what the controller did since the last look. While another application is in front it is not ours.
     fn poll_pad(&mut self, event_loop: &ActiveEventLoop) {
         while let Some(event) = self.devices.as_mut().and_then(gilrs::Gilrs::next_event) {
+            // The menu asked to quit or restart: what came after it is for nobody.
+            if event_loop.exiting() {
+                return;
+            }
+            let id = usize::from(event.id);
             match event.event {
                 EventType::ButtonPressed(button, _) if self.focused => {
-                    if let Some(press) = self.pad_button(button, true) {
+                    if let Some(press) = self.pad_button(id, button, true) {
                         self.menu_press(press, event_loop);
                     }
                 }
                 EventType::ButtonReleased(button, _) => {
-                    self.pad_button(button, false);
+                    self.pad_button(id, button, false);
                 }
                 EventType::AxisChanged(axis, value, _) if self.focused => {
-                    self.pad_stick(axis, value);
+                    self.pad_stick(id, axis, value);
                 }
                 EventType::Connected => {
                     if let Some(devices) = &self.devices {
@@ -488,7 +497,7 @@ impl App {
                     }
                 }
                 EventType::Disconnected => {
-                    self.pad.clear();
+                    self.pads.remove(id);
                     self.publish_input();
                 }
                 _ => {}
@@ -519,7 +528,7 @@ impl App {
 
     fn release_buttons(&mut self) {
         self.held.clear();
-        self.pad.release();
+        self.pads.release();
         self.publish_input();
     }
 
@@ -672,7 +681,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 if !focused {
-                    self.pad.clear();
+                    self.pads.clear();
                     self.release_buttons();
                 }
             }
@@ -896,13 +905,32 @@ mod tests {
         };
         let live = app.config.controls.live.clone();
         app.held.press(KeyCode::KeyX);
-        assert_eq!(app.pad_button(Button::DPadUp, true), None);
+        assert_eq!(app.pad_button(0, Button::DPadUp, true), None);
         assert_eq!(live.load(Ordering::Relaxed), button::CROSS | button::UP);
-        app.pad_button(Button::DPadUp, false);
+        app.pad_button(0, Button::DPadUp, false);
         assert_eq!(live.load(Ordering::Relaxed), button::CROSS);
-        app.pad_stick(Axis::LeftStickX, -1.0);
+        app.pad_stick(0, Axis::LeftStickX, -1.0);
         let sticks = app.config.controls.sticks.load(Ordering::Relaxed);
         assert_eq!(sticks.to_le_bytes(), [0, 0x80, 0x80, 0x80]);
+    }
+
+    #[test]
+    fn a_stick_moved_in_the_menu_hands_the_game_nothing() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        app.pad_button(0, Button::Mode, true);
+        app.pad_button(0, Button::DPadDown, true);
+        app.pad_stick(0, Axis::LeftStickX, 1.0);
+        let controls = &app.config.controls;
+        assert_eq!(controls.live.load(Ordering::Relaxed), 0);
+        assert_eq!(controls.sticks.load(Ordering::Relaxed), 0x8080_8080);
+        // Back in the game, the stick is where it was left.
+        app.close_menu();
+        let sticks = app.config.controls.sticks.load(Ordering::Relaxed);
+        assert_eq!(sticks.to_le_bytes(), [255, 0x80, 0x80, 0x80]);
     }
 
     #[test]
@@ -914,12 +942,12 @@ mod tests {
             };
             showing_a_picture(&mut app);
             for pad in combo {
-                app.pad_button(*pad, true);
+                app.pad_button(0, *pad, true);
             }
             assert!(app.menu.is_some() && paused.load(Ordering::Relaxed));
-            assert_eq!(app.pad_button(Button::DPadDown, true), Some(Press::Down));
+            assert_eq!(app.pad_button(0, Button::DPadDown, true), Some(Press::Down));
             // Letting go asks nothing, and the game gets none of it.
-            assert_eq!(app.pad_button(Button::DPadDown, false), None);
+            assert_eq!(app.pad_button(0, Button::DPadDown, false), None);
             assert_eq!(app.config.controls.live.load(Ordering::Relaxed), 0);
         }
     }
