@@ -494,6 +494,9 @@ impl App {
                     self.pad_button(id, button, false);
                 }
                 EventType::AxisChanged(axis, value, _) if self.focused => {
+                    if pad::tilted(value) {
+                        self.draw_controller_of(event.id);
+                    }
                     self.pad_stick(id, axis, value);
                 }
                 EventType::Connected => {
