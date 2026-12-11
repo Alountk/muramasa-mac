@@ -37,7 +37,13 @@
 //!
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
 //! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, Escape = quit.
+//!
+//! F1, or Start and Select together, opens the settings menu (pre-beta) and pauses the game: volume and full screen,
+//! remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
+//! choose and change, X confirms, and Z, Escape or F1 go back to the game.
 mod audio;
+mod menu;
+mod overlay;
 mod window;
 
 use cpu::Cpu;
@@ -74,7 +80,20 @@ fn main() {
         .filter(|&n| (1..=8).contains(&n))
         .unwrap_or(2);
 
-    let live = Arc::new(AtomicU32::new(0));
+    let settings_file = settings_file(
+        std::env::var_os("MURAMASA_SETTINGS"),
+        std::env::var_os("HOME"),
+    );
+    let mut settings = settings_file
+        .as_ref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .map_or_else(menu::Settings::default, |t| menu::Settings::parse(&t));
+    settings.fullscreen |= std::env::var_os("MURAMASA_PLAYER_FULLSCREEN").is_some();
+    let controls = Controls {
+        live: Arc::new(AtomicU32::new(0)),
+        paused: Arc::new(AtomicBool::new(false)),
+        volume: Arc::new(AtomicU32::new(settings.volume)),
+    };
     let quit = Arc::new(AtomicBool::new(false));
     let mailbox: Mailbox = Arc::new(Mutex::new(None));
     // The window hands the GPU it opened to the render thread, which keeps the colour buffers on it
@@ -91,7 +110,7 @@ fn main() {
     }
 
     let worker = {
-        let (live, quit, mailbox) = (live.clone(), quit.clone(), mailbox.clone());
+        let (controls, quit, mailbox) = (controls.clone(), quit.clone(), mailbox.clone());
         let render = gpu_rx;
         std::thread::Builder::new()
             .name("emulator".into())
@@ -100,7 +119,7 @@ fn main() {
                 let done = quit.clone();
                 // A failure on this thread (a missing module, a bad ELF) must close the window, not leave it black.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    emulate(eboot, modules_dir, every, live, quit, mailbox, render)
+                    emulate(eboot, modules_dir, every, controls, quit, mailbox, render)
                 }));
                 if result.is_err() {
                     eprintln!("-- the emulator stopped on a failure (see above)");
@@ -122,8 +141,10 @@ fn main() {
     let result = window::run(window::Config {
         shot,
         scale,
-        fullscreen: std::env::var_os("MURAMASA_PLAYER_FULLSCREEN").is_some(),
-        live,
+        settings,
+        settings_file,
+        menu_font: menu_font(std::env::var_os("MURAMASA_FONT")),
+        controls,
         quit: quit.clone(),
         mailbox,
         gpu: gpu_tx,
@@ -153,6 +174,39 @@ fn run_at_full_speed() {
 
 #[cfg(not(target_os = "macos"))]
 fn run_at_full_speed() {}
+
+/// What the window and the emulator share while the game runs.
+#[derive(Clone)]
+pub struct Controls {
+    /// The buttons held on the keyboard.
+    pub live: Arc<AtomicU32>,
+    /// Set while the settings menu is open: the game waits.
+    pub paused: Arc<AtomicBool>,
+    /// `0..=menu::FULL_VOLUME`.
+    pub volume: Arc<AtomicU32>,
+}
+
+/// Where the settings are kept.
+fn settings_file(
+    named: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    named
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| PathBuf::from(h).join(".muramasa-rust").join("settings.txt")))
+}
+
+/// The font the settings menu is written with. Without one there is no menu.
+fn menu_font(named: Option<std::ffi::OsString>) -> Option<ab_glyph::FontVec> {
+    let file = named.map_or_else(|| PathBuf::from(SYSTEM_SERIF), PathBuf::from);
+    let font = std::fs::read(&file)
+        .ok()
+        .and_then(|bytes| ab_glyph::FontVec::try_from_vec(bytes).ok());
+    if font.is_none() {
+        eprintln!("-- no settings menu: no font at {}", file.display());
+    }
+    font
+}
 
 /// The serif font every Mac ships, close to the one the game's text was drawn from.
 const SYSTEM_SERIF: &str = "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf";
@@ -642,7 +696,7 @@ fn emulate(
     eboot: PathBuf,
     modules_dir: PathBuf,
     every: u64,
-    live: Arc<AtomicU32>,
+    controls: Controls,
     quit: Arc<AtomicBool>,
     mailbox: Mailbox,
     render: Option<std::sync::mpsc::Receiver<(Arc<gpu::Gpu>, u32)>>,
@@ -660,7 +714,7 @@ fn emulate(
     }
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
     system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
-    system.kernel.live_buttons = Some(live);
+    system.kernel.live_buttons = Some(controls.live.clone());
     // MURAMASA_PLAYER_CALLS=1 counts the calls of each import and prints the counts with every scene described.
     if std::env::var_os("MURAMASA_PLAYER_CALLS").is_some() {
         system.kernel.call_counts = Some(HashMap::new());
@@ -759,7 +813,7 @@ fn emulate(
     let mut speaker = if std::env::var_os("MURAMASA_PLAYER_MUTE").is_some() {
         None
     } else {
-        match audio::Speaker::open() {
+        match audio::Speaker::open(controls.volume.clone()) {
             Ok(s) => {
                 system.kernel.listen_audio(true);
                 Some(s)
@@ -831,6 +885,10 @@ fn emulate(
     let mut capture = |system: &System| {
         tick = tick.wrapping_add(1);
         if tick.is_multiple_of(2048) {
+            // The settings menu is open: the game waits where it is. The pacer forgets the time spent here.
+            while controls.paused.load(Ordering::Relaxed) && !quit.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let wall = started.elapsed().as_micros() as u64;
             if stats && wall / 5_000_000 != last_stats {
                 last_stats = wall / 5_000_000;
