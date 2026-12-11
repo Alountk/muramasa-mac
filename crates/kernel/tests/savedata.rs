@@ -312,3 +312,32 @@ fn a_trophy_beyond_the_128_the_state_holds_is_accepted_and_not_recorded() {
     assert_eq!(h.memory.read_u32(out).unwrap(), 0);
     let _ = std::fs::remove_dir_all(&h.dir);
 }
+
+#[test]
+fn a_trophy_that_could_not_be_written_is_written_by_the_next_unlock_of_it() {
+    let mut h = Harness::new("trophy-retry", true);
+    // Something in the way of the temporary file the set is written through.
+    std::fs::create_dir(h.dir.join("trophies.bin.new")).unwrap();
+    assert_eq!(h.call(SCE_NP_TROPHY_UNLOCK_TROPHY, [1, 1, 3, 0]), 0);
+    assert!(!h.dir.join("trophies.bin").exists());
+    std::fs::remove_dir(h.dir.join("trophies.bin.new")).unwrap();
+    assert_eq!(h.call(SCE_NP_TROPHY_UNLOCK_TROPHY, [1, 1, 3, 0]), 0);
+    assert_eq!(
+        std::fs::read(h.dir.join("trophies.bin")).unwrap()[0],
+        1 << 3
+    );
+    assert!(
+        !h.dir.join("trophies.bin.new").exists(),
+        "no temporary file is left"
+    );
+    let _ = std::fs::remove_dir_all(&h.dir);
+}
+
+#[test]
+fn a_set_that_cannot_be_read_is_not_taken_for_an_empty_one() {
+    let dir = std::env::temp_dir().join(format!("muramasa-save-unreadable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("trophies.bin")).unwrap();
+    assert!(Kernel::new().set_save_root(dir.clone()).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
