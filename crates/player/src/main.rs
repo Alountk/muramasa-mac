@@ -173,7 +173,23 @@ fn main() {
     // The game may be deep in a loop with no way to stop it from here: end the process, workers and all.
     quit.store(true, Ordering::Relaxed);
     drop(worker);
+    if result == Ok(true) {
+        // Replaces this process, so it only comes back when it could not.
+        eprintln!("-- cannot start again: {}", start_again());
+        std::process::exit(1);
+    }
     std::process::exit(i32::from(result.is_err()));
+}
+
+/// Starts the player again in place of this process, with the same arguments and environment.
+fn start_again() -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    match std::env::current_exe() {
+        Ok(player) => std::process::Command::new(player)
+            .args(std::env::args_os().skip(1))
+            .exec(),
+        Err(e) => e,
+    }
 }
 
 /// macOS throttles the threads of a process with a window that is not in front (they ran at a few percent of a

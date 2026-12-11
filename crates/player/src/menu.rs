@@ -162,6 +162,8 @@ pub enum Outcome {
     /// Back to the game.
     Close,
     Quit,
+    /// Start the game again, for a change that only takes effect then.
+    Restart,
 }
 
 /// The open menu: which row is selected, and what the player knows about the translations.
@@ -172,6 +174,10 @@ pub struct Menu {
     pub spanish_installed: bool,
     /// The language the game is running in.
     pub running: Language,
+    /// The language chosen when the menu was opened, so that only a change just made is asked about.
+    found: Language,
+    /// The question asked on the way out, and whether "restart" is the answer marked.
+    restart: Option<bool>,
 }
 
 impl Menu {
@@ -183,13 +189,37 @@ impl Menu {
         }
     }
 
+    /// This menu as it opens over the settings as they are now.
+    pub fn opening(self, settings: Settings) -> Menu {
+        Menu {
+            found: settings.language,
+            restart: None,
+            ..self
+        }
+    }
+
+    /// While the menu asks whether to restart: whether restarting is the answer marked.
+    pub fn asking_to_restart(&self) -> Option<bool> {
+        self.restart
+    }
+
     pub fn selected(&self) -> Row {
         ROWS[self.selected]
     }
 
     pub fn press(&mut self, press: Press, settings: &mut Settings) -> Outcome {
+        if let Some(restart) = self.restart {
+            return match press {
+                Press::Confirm if restart => Outcome::Restart,
+                Press::Confirm | Press::Back => Outcome::Close,
+                Press::Up | Press::Down | Press::Left | Press::Right => {
+                    self.restart = Some(!restart);
+                    Outcome::Moved
+                }
+            };
+        }
         match (press, self.selected()) {
-            (Press::Back, _) | (Press::Confirm, Row::Resume) => Outcome::Close,
+            (Press::Back, _) | (Press::Confirm, Row::Resume) => self.leave(settings),
             (Press::Confirm, Row::Quit) => Outcome::Quit,
             (Press::Up, _) => self.step(ROWS.len() - 1),
             (Press::Down, _) => self.step(1),
@@ -222,6 +252,16 @@ impl Menu {
             }
             _ => Outcome::None,
         }
+    }
+
+    /// Back to the game, unless the language was just changed: that takes a restart, which is offered first. It is
+    /// not the answer marked, because restarting loses what was not saved in the game.
+    fn leave(&mut self, settings: &Settings) -> Outcome {
+        if settings.language == self.found || settings.language == self.running {
+            return Outcome::Close;
+        }
+        self.restart = Some(false);
+        Outcome::Moved
     }
 
     fn switch_language(&self, settings: &mut Settings) -> Outcome {
@@ -359,6 +399,50 @@ mod tests {
         };
         saved.take_changes(windowed, sharp);
         assert!(saved.sharp_text);
+    }
+
+    /// A menu just opened, with the translation installed and the game in English; then the language is switched.
+    fn after_switching_the_language() -> (Menu, Settings) {
+        let mut s = Settings::default();
+        let mut menu = Menu::new(true, Language::English).opening(s);
+        while menu.selected() != Row::Language {
+            menu.press(Press::Down, &mut s);
+        }
+        assert_eq!(menu.press(Press::Right, &mut s), Outcome::Changed);
+        (menu, s)
+    }
+
+    #[test]
+    fn leaving_after_switching_the_language_asks_to_restart() {
+        let (mut menu, mut s) = after_switching_the_language();
+        assert_eq!(menu.asking_to_restart(), None);
+        assert_eq!(menu.press(Press::Back, &mut s), Outcome::Moved);
+        // Offered, not chosen: restarting loses what was not saved in the game.
+        assert_eq!(menu.asking_to_restart(), Some(false));
+        assert_eq!(menu.press(Press::Confirm, &mut s), Outcome::Close);
+    }
+
+    #[test]
+    fn accepting_restarts_and_going_back_does_not() {
+        let (mut menu, mut s) = after_switching_the_language();
+        menu.press(Press::Back, &mut s);
+        assert_eq!(menu.press(Press::Right, &mut s), Outcome::Moved);
+        assert_eq!(menu.asking_to_restart(), Some(true));
+        assert_eq!(menu.press(Press::Confirm, &mut s), Outcome::Restart);
+        assert_eq!(menu.press(Press::Back, &mut s), Outcome::Close);
+        assert_eq!(s.language, Language::Spanish, "the choice is kept");
+    }
+
+    #[test]
+    fn nothing_is_asked_when_a_restart_would_change_nothing() {
+        // Switched and switched back.
+        let (mut menu, mut s) = after_switching_the_language();
+        menu.press(Press::Left, &mut s);
+        assert_eq!(menu.press(Press::Back, &mut s), Outcome::Close);
+        // Left for later, and the menu opened again for something else.
+        let (_, s) = after_switching_the_language();
+        let mut again = Menu::new(true, Language::English).opening(s);
+        assert_eq!(again.press(Press::Back, &mut s.clone()), Outcome::Close);
     }
 
     #[test]

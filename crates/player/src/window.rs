@@ -362,6 +362,8 @@ impl Cadence {
 
 struct App {
     config: Config,
+    /// The menu asked for the game to start again.
+    restart: bool,
     /// The session's settings as last applied, to know what the user changed since.
     applied: Settings,
     /// Set when the picture in `scene` has not been presented yet.
@@ -385,6 +387,7 @@ impl App {
     fn new(config: Config) -> App {
         App {
             applied: config.settings,
+            restart: false,
             config,
             fresh: false,
             cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
@@ -403,7 +406,7 @@ impl App {
         let (Some(font), Some(_)) = (&self.config.menu_font, &self.scene) else {
             return;
         };
-        let menu = self.config.menu;
+        let menu = self.config.menu.opening(self.config.settings);
         let picture = crate::overlay::draw(font, &menu, self.config.settings);
         self.menu = Some((menu, picture));
         self.release_buttons();
@@ -436,6 +439,11 @@ impl App {
             Outcome::Changed => self.apply_settings(),
             Outcome::Close => self.close_menu(),
             Outcome::Quit => event_loop.exit(),
+            // The game stays paused: it ends here, and `main` starts it again.
+            Outcome::Restart => {
+                self.restart = true;
+                event_loop.exit();
+            }
             Outcome::None | Outcome::Moved => {}
         }
     }
@@ -630,13 +638,14 @@ impl ApplicationHandler for App {
 }
 
 /// Opens the window and runs it until it is closed (or the emulator stops).
-pub fn run(config: Config) -> Result<(), String> {
+/// Runs the window until it closes; true when the user asked for the game to start again.
+pub fn run(config: Config) -> Result<bool, String> {
     let event_loop = EventLoop::new().map_err(|e| format!("cannot start the event loop: {e}"))?;
     let mut app = App::new(config);
     event_loop
         .run_app(&mut app)
         .map_err(|e| format!("the event loop failed: {e}"))?;
-    app.failure.map_or(Ok(()), Err)
+    app.failure.map_or(Ok(app.restart), Err)
 }
 
 #[cfg(test)]
@@ -709,6 +718,14 @@ mod tests {
         assert!(app.menu.is_some() && paused.load(Ordering::Relaxed));
         app.close_menu();
         assert!(app.menu.is_none() && !paused.load(Ordering::Relaxed));
+        // A language left for a later start is not asked about again.
+        app.config.settings.language = crate::menu::Language::Spanish;
+        app.open_menu();
+        let (menu, _) = app.menu.as_mut().expect("the menu");
+        assert_eq!(
+            menu.press(Press::Back, &mut app.config.settings),
+            Outcome::Close
+        );
     }
 
     #[test]
