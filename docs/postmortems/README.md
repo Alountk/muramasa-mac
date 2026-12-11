@@ -35,3 +35,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [026 Broken accents](026-broken-accents-in-translation.md) | The Spanish translation puts letters in the cells of symbols; the enhanced text drew the symbols back |
 | [027 Thin strokes lost](027-thin-strokes-lost.md) | Small words were hard to read: smoothing the outline and cutting it erased strokes one texel wide |
 | [028 Xbox pad drawn as PlayStation](028-xbox-pad-drawn-as-playstation.md) | The drawing was chosen by name, and macOS names a Microsoft pad just "Controller" |
+| [029 Xbox pad silent and slow](029-xbox-pad-silent-and-slow.md) | An Xbox pad gave `gilrs` no events on macOS, and the system held back its View button |

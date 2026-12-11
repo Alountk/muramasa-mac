@@ -42,6 +42,10 @@
 //! shoulder act as the console's one. Its PlayStation or Xbox button, or Start and Select together, opens the menu,
 //! where the directions choose and change, Cross (A) confirms and Circle (B) goes back.
 //!
+//! On macOS an Xbox controller is read through the system's own framework (`native_pad.rs`), as the HID interface
+//! `gilrs` reads gives the player nothing from it. `MURAMASA_TRACE_PAD=1` prints what each controller sends, with
+//! the time, to see what a controller that does nothing, or is slow, is doing.
+//!
 //! Those keys and the controller's buttons can be changed in the menu, under Controls (Escape, F1 and F11 stay as
 //! they are, and the menu's own keys too, so no mapping locks anybody out of it).
 //!
@@ -55,6 +59,7 @@ mod bindings;
 mod drawing;
 mod home_button;
 mod menu;
+mod native_pad;
 mod overlay;
 mod pad;
 mod window;
