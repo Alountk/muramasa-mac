@@ -1,6 +1,9 @@
 //! How the settings menu looks: a panel drawn into a picture that is laid over the paused game. What the menu does
 //! is in `menu.rs`, so this look can be replaced without touching it.
-use crate::menu::{Language, Menu, Row, Settings, FULL_VOLUME, MATCH_WINDOW, ROWS};
+use crate::bindings::ACTIONS;
+use crate::menu::{
+    Language, Menu, Row, Settings, BACK_ROW, FULL_VOLUME, MATCH_WINDOW, RESTORE_ROW, ROWS,
+};
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
 
 /// Twice the game's picture, so the text stays sharp in a large window.
@@ -18,7 +21,10 @@ const LEFT: usize = 460;
 const TOP: usize = 46;
 const PANEL_WIDTH: usize = 1000;
 const PANEL_HEIGHT: usize = 996;
-const ROW_HEIGHT: usize = 96;
+const ROW_HEIGHT: usize = 86;
+/// The controls screen has many more rows.
+const MAPPING_ROW: usize = 40;
+const NOT_SAVED: &str = "Could not save: these changes will be lost on quitting.";
 const FIRST_ROW: usize = TOP + 190;
 
 struct Canvas {
@@ -82,6 +88,7 @@ fn label(row: Row) -> &'static str {
         Row::Resolution => "Resolution",
         Row::SharpText => "Enhanced text",
         Row::Language => "Language",
+        Row::Controls => "Controls",
         Row::Resume => "Resume",
         Row::Quit => "Quit game",
     }
@@ -150,6 +157,50 @@ fn ask_to_restart(canvas: &mut Canvas, font: &FontVec, restart: bool, unsaved: b
     canvas.write(font, 30.0, x, baseline, FAINT, keys);
 }
 
+/// The controls screen: each action with its key and its controller button, and the one waiting for a new one.
+fn mapping(canvas: &mut Canvas, font: &FontVec, menu: &Menu, settings: Settings, selected: usize) {
+    let x = (LEFT + 60) as f32;
+    let (key, pad) = (x + 330.0, x + 610.0);
+    canvas.write(font, 60.0, x, (TOP + 80) as f32, TEXT, "Controls");
+    canvas.write(font, 28.0, key, (TOP + 136) as f32, EDGE, "Keyboard");
+    canvas.write(font, 28.0, pad, (TOP + 136) as f32, EDGE, "Controller");
+    for row in 0..=BACK_ROW {
+        let top = TOP + 156 + row * MAPPING_ROW;
+        if row == selected {
+            canvas.fill(LEFT + 30, top, PANEL_WIDTH - 60, MAPPING_ROW - 2, HIGHLIGHT);
+        }
+        let baseline = (top + 29) as f32;
+        let Some((_, _, name)) = ACTIONS.get(row) else {
+            let name = if row == RESTORE_ROW {
+                "Restore defaults"
+            } else {
+                "Back"
+            };
+            canvas.write(font, 32.0, x, baseline, TEXT, name);
+            continue;
+        };
+        canvas.write(font, 32.0, x, baseline, TEXT, name);
+        if row == selected && menu.waiting() {
+            let ask = "Press a key or a button...";
+            canvas.write(font, 32.0, key, baseline, TEXT, ask);
+        } else {
+            let bindings = settings.bindings;
+            canvas.write(font, 32.0, key, baseline, TEXT, bindings.key_name(row));
+            canvas.write(font, 32.0, pad, baseline, TEXT, &bindings.pad_names(row));
+        }
+    }
+    let baseline = (TOP + PANEL_HEIGHT - 24) as f32;
+    if menu.is_unsaved() {
+        canvas.write(font, 28.0, x, baseline - 40.0, EDGE, NOT_SAVED);
+    }
+    let keys = if menu.waiting() {
+        "Esc, or Options + Share: cancel"
+    } else {
+        "Up, down: choose     X or Cross: change     Esc or Circle: back"
+    };
+    canvas.write(font, 28.0, x, baseline, FAINT, keys);
+}
+
 /// The menu as it stands, as a picture the size of the screen: see-through outside the panel.
 pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture {
     let mut canvas = Canvas {
@@ -159,6 +210,10 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
     canvas.fill(LEFT, TOP, PANEL_WIDTH, PANEL_HEIGHT, PANEL);
     if let Some(restart) = menu.asking_to_restart() {
         ask_to_restart(&mut canvas, font, restart, menu.is_unsaved());
+        return canvas.picture();
+    }
+    if let Some(selected) = menu.mapping() {
+        mapping(&mut canvas, font, menu, settings, selected);
         return canvas.picture();
     }
     let x = (LEFT + 60) as f32;
@@ -196,9 +251,13 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
                     Language::Spanish => "Español".to_string(),
                 }
             }
-            Row::Resume | Row::Quit => continue,
+            Row::Controls | Row::Resume | Row::Quit => continue,
         };
         canvas.write(font, 48.0, value as f32, baseline, TEXT, &shown);
+    }
+    if menu.is_unsaved() {
+        let baseline = (TOP + PANEL_HEIGHT - 80) as f32;
+        canvas.write(font, 30.0, x, baseline, EDGE, NOT_SAVED);
     }
     canvas.write(
         font,
@@ -263,6 +322,34 @@ mod tests {
             let png = render::encode_png(WIDTH as u32, HEIGHT as u32, &later.rgba);
             std::fs::write(file, png).expect("write the picture");
         }
+    }
+
+    #[test]
+    fn the_controls_screen_shows_the_mapping_and_what_it_waits_for() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let mut settings = Settings::default();
+        let mut menu = Menu::default();
+        while menu.selected() != Row::Controls {
+            menu.press(Press::Down, &mut settings);
+        }
+        let rows = draw(&font, &menu, settings);
+        menu.press(Press::Confirm, &mut settings);
+        let screen = draw(&font, &menu, settings);
+        assert!(screen.rgba != rows.rgba, "the controls screen is shown");
+        // `MURAMASA_CONTROLS_PNG=file.png` writes the picture, to look at it.
+        if let Some(file) = std::env::var_os("MURAMASA_CONTROLS_PNG") {
+            let png = render::encode_png(WIDTH as u32, HEIGHT as u32, &screen.rgba);
+            std::fs::write(file, png).expect("write the picture");
+        }
+        menu.press(Press::Confirm, &mut settings);
+        let waiting = draw(&font, &menu, settings);
+        assert!(waiting.rgba != screen.rgba, "it says what it waits for");
+        menu.capture_key(winit::keyboard::KeyCode::Space, &mut settings);
+        let changed = draw(&font, &menu, settings);
+        assert!(changed.rgba != screen.rgba, "the new key is shown");
     }
 
     #[test]

@@ -29,31 +29,6 @@ pub enum Frame {
     Picture(wgpu::Texture),
 }
 
-/// The button a key stands for (the game's controller on the keyboard), or 0 for a key that is not one.
-/// Keys are physical positions, so the layout of the keyboard does not matter.
-pub fn button_for(key: KeyCode) -> u32 {
-    match key {
-        KeyCode::Enter => button::START,
-        KeyCode::ShiftRight => button::SELECT,
-        KeyCode::ArrowUp => button::UP,
-        KeyCode::ArrowDown => button::DOWN,
-        KeyCode::ArrowLeft => button::LEFT,
-        KeyCode::ArrowRight => button::RIGHT,
-        KeyCode::KeyX => button::CROSS,
-        KeyCode::KeyZ => button::CIRCLE,
-        KeyCode::KeyA => button::SQUARE,
-        KeyCode::KeyS => button::TRIANGLE,
-        KeyCode::KeyQ => button::L1,
-        KeyCode::KeyW => button::R1,
-        // The left stick on the I/J/K/L cluster (the arrows are the directional buttons).
-        KeyCode::KeyI => button::STICK_UP,
-        KeyCode::KeyK => button::STICK_DOWN,
-        KeyCode::KeyJ => button::STICK_LEFT,
-        KeyCode::KeyL => button::STICK_RIGHT,
-        _ => 0,
-    }
-}
-
 /// The multiple of 960 x 544 the game is drawn at: the one chosen, or the one that gives at least the window's
 /// real pixels. Never over what the GPU takes (`most`).
 fn buffer_scale(chosen: u32, window_width: u32, most: u32) -> u32 {
@@ -89,8 +64,8 @@ fn counts(key: KeyCode, repeat: bool) -> bool {
 
 /// Whether pressing `key`, with the buttons `held` after it, opens the settings menu: F1, or Start and Select
 /// together.
-fn opens_menu(key: KeyCode, held: u32) -> bool {
-    key == KeyCode::F1 || completes_the_pair(button_for(key), held)
+fn opens_menu(key: KeyCode, pressed: u32, held: u32) -> bool {
+    key == KeyCode::F1 || completes_the_pair(pressed, held)
 }
 
 /// Whether `pressed` is Start or Select, and now both are held.
@@ -105,11 +80,12 @@ fn completes_the_pair(pressed: u32, held: u32) -> bool {
 pub struct Held(u32);
 
 impl Held {
-    pub fn press(&mut self, key: KeyCode) {
-        self.0 |= button_for(key);
+    /// `bits` are the console's buttons the key stands for.
+    pub fn press(&mut self, bits: u32) {
+        self.0 |= bits;
     }
-    pub fn release(&mut self, key: KeyCode) {
-        self.0 &= !button_for(key);
+    pub fn release(&mut self, bits: u32) {
+        self.0 &= !bits;
     }
     pub fn clear(&mut self) {
         self.0 = 0;
@@ -386,6 +362,10 @@ struct App {
     cadence: Option<Cadence>,
     graphics: Option<Graphics>,
     held: Held,
+    /// The controller button pressed while an action waits for one.
+    armed: Option<(usize, Button)>,
+    /// The last save of the settings failed.
+    unsaved: bool,
     /// The settings menu and its picture, while it is open.
     menu: Option<(Menu, render::Texture)>,
     /// The newest scene taken from the mailbox, drawn again when the window is resized.
@@ -413,6 +393,8 @@ impl App {
             cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
             graphics: None,
             held: Held::default(),
+            armed: None,
+            unsaved: false,
             menu: None,
             scene: None,
             redraw: false,
@@ -423,12 +405,32 @@ impl App {
     /// A button of the controller going down or up; what it asks of the menu, when that is open.
     fn pad_button(&mut self, id: usize, button: Button, down: bool) -> Option<Press> {
         self.pads.of(id).press(button, down);
+        // Options and Share themselves, not what they are mapped to, so that no mapping takes the menu away.
+        let menu_pair = down
+            && matches!(button, Button::Start | Button::Select)
+            && self.pads.holds(Button::Start)
+            && self.pads.holds(Button::Select);
+        if self.menu.as_ref().is_some_and(|(menu, _)| menu.waiting()) {
+            // A button is taken when it is let go, so that Options and Share together can still cancel.
+            if menu_pair {
+                self.armed = None;
+                self.capture(|menu, _| menu.stop_waiting());
+            } else if down {
+                self.armed = Some((id, button));
+            } else if self.armed == Some((id, button)) {
+                self.armed = None;
+                self.capture(|menu, settings| menu.capture_pad(button, settings));
+            }
+            return None;
+        }
         if self.menu.is_some() {
             return pad::press_for(button).filter(|_| down);
         }
-        let held = self.held.bits() | self.pads.buttons();
+        let bindings = self.config.settings.bindings;
+        let held = self.held.bits() | self.pads.buttons(&bindings);
         // The PlayStation or Xbox button opens the menu on its own.
-        if down && (button == Button::Mode || completes_the_pair(pad::button_for(button), held)) {
+        let opener = button == Button::Mode || menu_pair;
+        if down && (opener || completes_the_pair(bindings.pad(button), held)) {
             self.open_menu();
             if self.menu.is_some() {
                 return None;
@@ -448,7 +450,8 @@ impl App {
         let (buttons, sticks) = if self.menu.is_some() {
             (0, pad::Pad::default().sticks())
         } else {
-            (self.held.bits() | self.pads.buttons(), self.pads.sticks())
+            let pads = self.pads.buttons(&self.config.settings.bindings);
+            (self.held.bits() | pads, self.pads.sticks())
         };
         let controls = &self.config.controls;
         controls.live.store(buttons, Ordering::Relaxed);
@@ -511,7 +514,10 @@ impl App {
         let (Some(font), Some(_)) = (&self.config.menu_font, &self.scene) else {
             return;
         };
-        let menu = self.config.menu.opening(self.config.settings);
+        let mut menu = self.config.menu.opening(self.config.settings);
+        if self.unsaved {
+            menu.not_saved();
+        }
         let picture = crate::overlay::draw(font, &menu, self.config.settings);
         self.menu = Some((menu, picture));
         self.release_buttons();
@@ -527,9 +533,29 @@ impl App {
     }
 
     fn release_buttons(&mut self) {
+        self.armed = None;
         self.held.clear();
         self.pads.release();
         self.publish_input();
+    }
+
+    /// Hands the menu the key or button an action is waiting for.
+    fn capture(&mut self, take: impl FnOnce(&mut Menu, &mut Settings) -> Outcome) {
+        let Some((menu, picture)) = &mut self.menu else {
+            return;
+        };
+        let outcome = take(menu, &mut self.config.settings);
+        // A button pressed during this wait does not answer a later one.
+        if !menu.waiting() {
+            self.armed = None;
+        }
+        if let (Outcome::Moved | Outcome::Changed, Some(font)) = (outcome, &self.config.menu_font) {
+            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            self.redraw = true;
+        }
+        if outcome == Outcome::Changed {
+            self.apply_settings();
+        }
     }
 
     fn menu_press(&mut self, press: Press, event_loop: &ActiveEventLoop) {
@@ -578,7 +604,39 @@ impl App {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(file, self.config.saved.to_text())
+        // Written aside and moved into place, so that a save cut short leaves the old file whole. The name is the
+        // whole file name and more, and it must not exist yet: no other file is written over.
+        let mut aside = file.clone().into_os_string();
+        aside.push(format!(".{}.new", std::process::id()));
+        let aside = std::path::PathBuf::from(aside);
+        let mut new = std::fs::File::create_new(&aside)?;
+        let written = new
+            .write_all(self.config.saved.to_text().as_bytes())
+            .and_then(|()| std::fs::rename(&aside, file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&aside);
+        }
+        written
+    }
+
+    /// Tells the open menu whether the last save worked.
+    fn note_save(&mut self, worked: bool) {
+        self.unsaved = !worked;
+        let Some((menu, picture)) = &mut self.menu else {
+            return;
+        };
+        if menu.is_unsaved() != worked {
+            return;
+        }
+        if worked {
+            menu.saved();
+        } else {
+            menu.not_saved();
+        }
+        if let Some(font) = &self.config.menu_font {
+            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            self.redraw = true;
+        }
     }
 
     /// Puts the settings into effect and saves them.
@@ -607,9 +665,11 @@ impl App {
             }
         }
         if self.config.settings_file.is_some() {
-            if let Err(e) = self.save() {
+            let result = self.save();
+            if let Err(e) = &result {
                 eprintln!("-- the settings were not saved: {e}");
             }
+            self.note_save(result.is_ok());
         }
     }
 }
@@ -701,6 +761,12 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                if self.menu.as_ref().is_some_and(|(menu, _)| menu.waiting()) {
+                    if pressed && !event.repeat {
+                        self.capture(|menu, settings| menu.capture_key(code, settings));
+                    }
+                    return;
+                }
                 if self.menu.is_some() {
                     let acts = pressed && counts(code, event.repeat);
                     if let (true, Some(press)) = (acts, press_for(code)) {
@@ -712,12 +778,13 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                     return;
                 }
+                let bits = self.config.settings.bindings.key(code);
                 if pressed {
-                    self.held.press(code);
+                    self.held.press(bits);
                 } else {
-                    self.held.release(code);
+                    self.held.release(bits);
                 }
-                if pressed && !event.repeat && opens_menu(code, self.held.bits()) {
+                if pressed && !event.repeat && opens_menu(code, bits, self.held.bits()) {
                     self.open_menu();
                     if self.menu.is_some() {
                         return;
@@ -795,16 +862,25 @@ pub fn run(config: Config) -> Result<bool, String> {
 mod tests {
     use super::*;
 
+    /// The console's button a key stands for, with the keys as they come.
+    fn button_for(key: KeyCode) -> u32 {
+        crate::bindings::Bindings::default().key(key)
+    }
+
+    fn opens(key: KeyCode, held: u32) -> bool {
+        opens_menu(key, button_for(key), held)
+    }
+
     #[test]
     fn f1_or_start_and_select_together_open_the_menu() {
         let mut held = Held::default();
-        assert!(opens_menu(KeyCode::F1, held.bits()));
-        held.press(KeyCode::Enter);
-        assert!(!opens_menu(KeyCode::Enter, held.bits()));
-        held.press(KeyCode::ShiftRight);
-        assert!(opens_menu(KeyCode::ShiftRight, held.bits()));
+        assert!(opens(KeyCode::F1, held.bits()));
+        held.press(button_for(KeyCode::Enter));
+        assert!(!opens(KeyCode::Enter, held.bits()));
+        held.press(button_for(KeyCode::ShiftRight));
+        assert!(opens(KeyCode::ShiftRight, held.bits()));
         // Another key pressed while both are held does not open it again.
-        assert!(!opens_menu(KeyCode::KeyX, held.bits()));
+        assert!(!opens(KeyCode::KeyX, held.bits()));
     }
 
     #[test]
@@ -904,7 +980,7 @@ mod tests {
             return;
         };
         let live = app.config.controls.live.clone();
-        app.held.press(KeyCode::KeyX);
+        app.held.press(button_for(KeyCode::KeyX));
         assert_eq!(app.pad_button(0, Button::DPadUp, true), None);
         assert_eq!(live.load(Ordering::Relaxed), button::CROSS | button::UP);
         app.pad_button(0, Button::DPadUp, false);
@@ -912,6 +988,145 @@ mod tests {
         app.pad_stick(0, Axis::LeftStickX, -1.0);
         let sticks = app.config.controls.sticks.load(Ordering::Relaxed);
         assert_eq!(sticks.to_le_bytes(), [0, 0x80, 0x80, 0x80]);
+    }
+
+    /// The menu open on its controls screen, with the first action (Cross) waiting for its new button.
+    fn waiting_for_a_button(app: &mut App) {
+        showing_a_picture(app);
+        app.open_menu();
+        let (menu, _) = app.menu.as_mut().expect("the menu");
+        while menu.selected() != crate::menu::Row::Controls {
+            menu.press(Press::Down, &mut app.config.settings);
+        }
+        menu.press(Press::Confirm, &mut app.config.settings);
+        menu.press(Press::Confirm, &mut app.config.settings);
+    }
+
+    #[test]
+    fn options_and_share_open_the_menu_however_they_are_mapped() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        let start = crate::bindings::ACTIONS
+            .iter()
+            .position(|(_, name, _)| *name == "start")
+            .unwrap();
+        assert!(app
+            .config
+            .settings
+            .bindings
+            .bind_pad(start, Button::RightThumb));
+        app.pad_button(0, Button::Start, true);
+        assert!(app.menu.is_none());
+        app.pad_button(0, Button::Select, true);
+        assert!(app.menu.is_some());
+    }
+
+    #[test]
+    fn options_and_share_stop_the_wait_for_a_button() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        waiting_for_a_button(&mut app);
+        let before = app.config.settings;
+        app.pad_button(0, Button::Start, true);
+        app.pad_button(0, Button::Select, true);
+        app.pad_button(0, Button::Select, false);
+        app.pad_button(0, Button::Start, false);
+        assert!(!app.menu.as_ref().expect("still open").0.waiting());
+        assert_eq!(app.config.settings, before);
+    }
+
+    #[test]
+    fn a_save_that_fails_keeps_the_old_file_and_the_menu_says_so() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.txt");
+        std::fs::write(&file, "volume=3\n").unwrap();
+        // A folder where the new file would be written first.
+        let aside = dir.join(format!("settings.txt.{}.new", std::process::id()));
+        std::fs::create_dir_all(&aside).unwrap();
+        app.config.settings_file = Some(file.clone());
+        showing_a_picture(&mut app);
+        app.open_menu();
+        app.apply_settings();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "volume=3\n");
+        assert!(app.menu.as_ref().unwrap().0.is_unsaved());
+        // Closing the menu does not make the change saved.
+        app.close_menu();
+        app.open_menu();
+        assert!(app.menu.as_ref().unwrap().0.is_unsaved());
+        std::fs::remove_dir_all(&aside).unwrap();
+        app.apply_settings();
+        assert!(!app.menu.as_ref().unwrap().0.is_unsaved());
+        assert_ne!(std::fs::read_to_string(&file).unwrap(), "volume=3\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_leaves_the_other_files_beside_the_settings_alone() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.tmp"), "not ours").unwrap();
+        app.config.settings_file = Some(dir.join("settings.txt"));
+        app.save().unwrap();
+        let beside = std::fs::read_to_string(dir.join("settings.tmp")).unwrap();
+        assert_eq!(beside, "not ours");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_button_held_from_a_cancelled_wait_does_not_answer_the_next_one() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        waiting_for_a_button(&mut app);
+        let before = app.config.settings;
+        app.pad_button(0, Button::West, true);
+        app.capture(|menu, settings| menu.capture_key(KeyCode::Escape, settings));
+        let (menu, _) = app.menu.as_mut().expect("still open");
+        menu.press(Press::Down, &mut app.config.settings);
+        menu.press(Press::Confirm, &mut app.config.settings);
+        app.pad_button(0, Button::West, false);
+        assert!(app.menu.as_ref().expect("still open").0.waiting());
+        assert_eq!(app.config.settings, before);
+    }
+
+    #[test]
+    fn a_button_mapped_in_the_menu_is_what_the_game_gets_afterwards() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        app.open_menu();
+        let (menu, _) = app.menu.as_mut().expect("the menu");
+        while menu.selected() != crate::menu::Row::Controls {
+            menu.press(Press::Down, &mut app.config.settings);
+        }
+        // Into the screen, and the first action (Cross) waits for its new button.
+        menu.press(Press::Confirm, &mut app.config.settings);
+        menu.press(Press::Confirm, &mut app.config.settings);
+        assert_eq!(app.pad_button(0, Button::RightThumb, true), None);
+        app.pad_button(0, Button::RightThumb, false);
+        assert!(!app.menu.as_ref().expect("still open").0.waiting());
+        app.close_menu();
+        app.pad_button(0, Button::RightThumb, true);
+        let live = app.config.controls.live.load(Ordering::Relaxed);
+        assert_eq!(live, button::CROSS);
     }
 
     #[test]
@@ -995,22 +1210,22 @@ mod tests {
     #[test]
     fn held_keys_combine_and_release_one_by_one() {
         let mut held = Held::default();
-        held.press(KeyCode::KeyX);
-        held.press(KeyCode::ArrowLeft);
+        held.press(button_for(KeyCode::KeyX));
+        held.press(button_for(KeyCode::ArrowLeft));
         assert_eq!(held.bits(), button::CROSS | button::LEFT);
-        held.release(KeyCode::KeyX);
+        held.release(button_for(KeyCode::KeyX));
         assert_eq!(held.bits(), button::LEFT);
         // A key that is not a button changes nothing.
-        held.press(KeyCode::F1);
-        held.release(KeyCode::F1);
+        held.press(button_for(KeyCode::F1));
+        held.release(button_for(KeyCode::F1));
         assert_eq!(held.bits(), button::LEFT);
     }
 
     #[test]
     fn losing_the_focus_lets_go_of_everything() {
         let mut held = Held::default();
-        held.press(KeyCode::KeyX);
-        held.press(KeyCode::KeyI);
+        held.press(button_for(KeyCode::KeyX));
+        held.press(button_for(KeyCode::KeyI));
         held.clear();
         assert_eq!(held.bits(), 0);
     }

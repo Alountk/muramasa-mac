@@ -16,8 +16,8 @@ pull request per task. Tests: `cargo test -p player -p kernel`.
 
 ## Tasks
 
-- T1 (S1, S2, S5): controller input with `gilrs` (MIT or Apache-2.0). Inline. Built and tested; waiting for the user to try it with a controller.
-- T2 (S3, S5): remapping from the menu, saved in the settings. Inline. Pending.
+- T1 (S1, S2, S5): controller input with `gilrs` (MIT or Apache-2.0). Inline. Done (#139), tried by the user with a DualShock 4. macOS opens its Games app on the PlayStation button unless the user allows the override in System Settings; the user chose to rely on Options and Share.
+- T2 (S3, S5): remapping from the menu, saved in the settings. Inline. Done: tests for the mapping, the screen and the window.
 - T3 (S4): the drawings on that screen. Inline. Pending.
 
 ## Log
