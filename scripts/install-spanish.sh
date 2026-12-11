@@ -14,12 +14,13 @@ if [ $# -lt 2 ]; then
 fi
 patch=$1
 original=$2
-if [ -n "${MURAMASA_SETTINGS:-}" ]; then
-    beside=$(dirname "$MURAMASA_SETTINGS")
+if [ -n "${3:-}" ]; then
+    destination=$3
+elif [ -n "${MURAMASA_SETTINGS:-}" ]; then
+    destination=$(dirname "$MURAMASA_SETTINGS")/lang/es
 else
-    beside=$HOME/.muramasa-rust
+    destination=${HOME:?name a destination, or set HOME}/.muramasa-rust/lang/es
 fi
-destination=${3:-$beside/lang/es}
 archive="$patch/parcheador/Mara.Patcher_Data/StreamingAssets/update-vita.zip"
 
 if ! command -v xdelta3 >/dev/null; then
@@ -32,6 +33,12 @@ for file in "$archive" "$original"; do
         exit 1
     fi
 done
+
+# `mv` onto a folder would put the file inside it and report success.
+if [ -d "$destination/NinPriPatch.cpk" ]; then
+    echo "there is a folder where the file goes: $destination/NinPriPatch.cpk" >&2
+    exit 1
+fi
 
 # Worked on inside the destination, so that the last step is a rename on one disk: an interrupted install leaves the
 # translation that was there, never half of a new one.
