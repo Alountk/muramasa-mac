@@ -1297,3 +1297,59 @@ fn a_reverb_with_nonsense_parameters_stays_within_bounds() {
     let (mut m, _) = reverberated(&words);
     energies(&mut m, 8);
 }
+
+#[test]
+fn the_late_reverberation_starts_when_its_delay_says() {
+    // No reflections; the tail 0.1 s after the sound, which is 18.75 grains.
+    let mut words = reverb_words(-10000.0, 0.0, 0.0, 1.0);
+    words[9] = 0.1f32.to_bits();
+    let (mut m, _) = reverberated(&words);
+    let e = energies(&mut m, 30);
+    assert!(
+        e[..18].iter().all(|&e| e == 0.0),
+        "silent before: {:?}",
+        &e[..18]
+    );
+    assert!(
+        e[18..21].iter().any(|&e| e > 0.0),
+        "then at once: {:?}",
+        &e[18..24]
+    );
+}
+
+#[test]
+fn a_gain_that_is_no_number_does_not_stay_in_the_reverb() {
+    let (mut m, reverb) = reverberated(&reverb_words(0.0, 0.0, 0.0, 1.0));
+    // The good sound goes in first.
+    energies(&mut m, 1);
+    let bad = m.pcm(&[(DATA, 0x400, -1)], 48000.0);
+    let patch = m.patch_between(bad, reverb, Some([f32::NAN, f32::INFINITY, 0.0, 0.0]));
+    m.play(bad);
+    energies(&mut m, 1);
+    assert_eq!(m.r.call(SCE_NGS_PATCH_REMOVE_ROUTING, [patch, 0, 0, 0]), 0);
+    // The good sound still rings.
+    assert!(energies(&mut m, 40)[20..].iter().sum::<f64>() > 0.0);
+}
+
+/// Each reverb holds its delay lines: there are only so many.
+#[test]
+fn only_a_few_reverb_busses_reverberate() {
+    let mut m = Mix::new();
+    m.samples(DATA, &ramp(10_000));
+    let busses: Vec<u32> = (0..5)
+        .map(|_| {
+            let reverb = m.voice(SCE_NGS_VOICE_DEF_GET_REVERB_BUSS);
+            m.params(reverb, 1, &reverb_words(0.0, 0.0, 0.0, 1.0));
+            m.play(reverb);
+            reverb
+        })
+        .collect();
+    // Only the last one reaches the master bus.
+    m.patch(busses[4], Some([1.0, 0.0, 0.0, 1.0]));
+    let voice = m.pcm(&[(DATA, 0x400, -1)], 48000.0);
+    for &reverb in &busses {
+        m.patch_between(voice, reverb, Some([1.0, 0.0, 0.0, 1.0]));
+    }
+    m.play(voice);
+    assert!(energies(&mut m, 20).iter().all(|&e| e == 0.0));
+}

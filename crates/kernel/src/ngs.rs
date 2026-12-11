@@ -86,6 +86,8 @@ const MASTER_OUTPUT_MODULE: u32 = 1;
 const EFFECT_MODULE: u32 = 1;
 /// The flag of `sceNgsVoiceBypassModule` that the game sets to switch a module off; 0 switches it on again.
 const BYPASSED: u32 = 2;
+/// How many reverb busses reverberate at once, each holding some 200 KB of delay lines. The game has one.
+const MAX_REVERBS: usize = 4;
 
 #[derive(Debug)]
 struct Rack {
@@ -458,6 +460,9 @@ impl Kernel {
             *w = memory.read_u32(at + 4 * i as u32).ok()?;
         }
         let settings = ngs_reverb::Settings::from_words(&words)?;
+        if !self.ngs.reverbs.contains_key(&voice) && self.ngs.reverbs.len() >= MAX_REVERBS {
+            return None;
+        }
         let silence;
         let input = match input {
             Some(input) => input,
@@ -905,7 +910,8 @@ impl Kernel {
                 if !self.ngs.voices.contains_key(&a0) {
                     return ret(ERR_INVALID_HANDLE);
                 }
-                if a2 & BYPASSED != 0 {
+                // Only the effects' bypass changes what is mixed; others are not kept.
+                if a2 & BYPASSED != 0 && a1 == EFFECT_MODULE {
                     self.ngs.bypassed.insert((a0, a1));
                 } else {
                     self.ngs.bypassed.remove(&(a0, a1));

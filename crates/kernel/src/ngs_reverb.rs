@@ -155,12 +155,26 @@ impl Reverb {
         let early = s.room * s.reflections;
         let early_taps: [[usize; 6]; 2] =
             EARLY.map(|side| side.map(|t| samples(s.reflections_delay + t) + 1));
-        let late_tap = samples(s.reflections_delay + s.reverb_delay) + 1;
         let smear = 0.7 * s.diffusion;
+        // The sound takes a while through the network (and through the all-passes, when they only delay): it enters
+        // that much sooner. The tail cannot start sooner than that, 30 ms, however short the delay asked for.
+        let mut latency = self.lines.iter().map(|l| l.ring.len()).min().unwrap_or(0);
+        if smear == 0.0 {
+            latency += self.smears.iter().map(|l| l.ring.len()).sum::<usize>();
+        }
+        let late_tap = samples(s.reflections_delay + s.reverb_delay).saturating_sub(latency) + 1;
 
         input
             .iter()
-            .map(|&dry| {
+            .map(|dry| {
+                // A patch's gains are the guest's: what is no number would ring in the lines for good.
+                let dry = dry.map(|v| {
+                    if v.is_finite() {
+                        v.clamp(-16.0, 16.0)
+                    } else {
+                        0.0
+                    }
+                });
                 for c in 0..2 {
                     self.input_low[c] += split * (dry[c] - self.input_low[c]);
                     let low = self.input_low[c];
