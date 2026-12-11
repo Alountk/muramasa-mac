@@ -39,8 +39,10 @@
 //! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, Escape = quit.
 //!
 //! F1, or Start and Select together, opens the settings menu (pre-beta) and pauses the game: volume, full screen,
-//! resolution and enhanced text, remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
-//! choose and change, X confirms, and Z, Escape or F1 go back to the game.
+//! resolution, enhanced text and language, remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
+//! choose and change, X confirms, and Z, Escape or F1 go back to the game. Spanish can be chosen once the translation
+//! is installed with `scripts/install-spanish.sh` (into `lang/es/` beside the settings file); it applies at the next
+//! start.
 mod audio;
 mod menu;
 mod overlay;
@@ -95,7 +97,18 @@ fn main() {
         settings.sharp_text = false;
     }
     render::show_sharp_text(settings.sharp_text);
+    // A translation lives beside the settings; the chosen one goes before the game's own files.
+    let spanish = settings_file
+        .as_ref()
+        .map(|f| f.with_file_name("lang").join("es"))
+        .filter(|dir| dir.join("NinPriPatch.cpk").is_file());
+    let running = match (settings.language, &spanish) {
+        (menu::Language::Spanish, Some(_)) => menu::Language::Spanish,
+        _ => menu::Language::English,
+    };
+    let menu = menu::Menu::new(spanish.is_some(), running);
     let controls = Controls {
+        translation: spanish.filter(|_| running == menu::Language::Spanish),
         live: Arc::new(AtomicU32::new(0)),
         paused: Arc::new(AtomicBool::new(false)),
         volume: Arc::new(AtomicU32::new(settings.volume)),
@@ -147,6 +160,7 @@ fn main() {
         settings,
         saved,
         settings_file,
+        menu,
         menu_font: menu_font(std::env::var_os("MURAMASA_FONT")),
         controls,
         quit: quit.clone(),
@@ -182,12 +196,23 @@ fn run_at_full_speed() {}
 /// What the window and the emulator share while the game runs.
 #[derive(Clone)]
 pub struct Controls {
+    /// The directory of the chosen translation's files, which go before the game's.
+    pub translation: Option<PathBuf>,
     /// The buttons held on the keyboard.
     pub live: Arc<AtomicU32>,
     /// Set while the settings menu is open: the game waits.
     pub paused: Arc<AtomicBool>,
     /// `0..=menu::FULL_VOLUME`.
     pub volume: Arc<AtomicU32>,
+}
+
+/// The directories the game's files are looked for in, the first that has a file winning.
+fn app0_roots(translation: Option<&std::path::Path>, game: &std::ffi::OsStr) -> Vec<PathBuf> {
+    translation
+        .map(std::path::Path::to_path_buf)
+        .into_iter()
+        .chain(std::env::split_paths(game))
+        .collect()
 }
 
 /// Where the settings are kept.
@@ -770,7 +795,7 @@ fn emulate(
     if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
         system
             .kernel
-            .mount("app0", std::env::split_paths(&dirs).collect());
+            .mount("app0", app0_roots(controls.translation.as_deref(), &dirs));
     }
     let mut cpu = Cpu::new(0);
     let (stack_base, stack_size) = (0x7000_0000u32, 0x10_0000u32);
@@ -1171,6 +1196,17 @@ mod tests {
         assert_eq!(latest(&rx, true), Some(2));
         drop(tx);
         assert_eq!(latest(&rx, true), None);
+    }
+
+    #[test]
+    fn a_translation_s_files_come_before_the_game_s() {
+        let game = std::ffi::OsString::from("/patched:/game");
+        let paths = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(app0_roots(None, &game), paths(&["/patched", "/game"]));
+        assert_eq!(
+            app0_roots(Some(std::path::Path::new("/es")), &game),
+            paths(&["/es", "/patched", "/game"])
+        );
     }
 
     #[test]

@@ -7,6 +7,15 @@ pub const MATCH_WINDOW: u32 = 0;
 /// The most times the game's 960 x 544 the picture can be drawn at.
 pub const MOST_RESOLUTION: u32 = 8;
 
+/// The language of the game's text. The game itself is in English; Spanish is a translation the user installs
+/// (`scripts/install-spanish.sh`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    English,
+    Spanish,
+}
+
 /// What is remembered between runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -16,6 +25,8 @@ pub struct Settings {
     pub resolution: u32,
     /// Whether the game's text is redrawn sharper.
     pub sharp_text: bool,
+    /// Takes effect at the next start.
+    pub language: Language,
 }
 
 impl Default for Settings {
@@ -25,6 +36,7 @@ impl Default for Settings {
             fullscreen: false,
             resolution: MATCH_WINDOW,
             sharp_text: true,
+            language: Language::English,
         }
     }
 }
@@ -59,6 +71,8 @@ impl Settings {
                         settings.sharp_text = v;
                     }
                 }
+                ("language", "en") => settings.language = Language::English,
+                ("language", "es") => settings.language = Language::Spanish,
                 _ => {}
             }
         }
@@ -74,6 +88,7 @@ impl Settings {
             fullscreen,
             resolution,
             sharp_text,
+            language,
         } = after;
         if volume != before.volume {
             self.volume = volume;
@@ -87,11 +102,18 @@ impl Settings {
         if sharp_text != before.sharp_text {
             self.sharp_text = sharp_text;
         }
+        if language != before.language {
+            self.language = language;
+        }
     }
 
     pub fn to_text(self) -> String {
+        let language = match self.language {
+            Language::English => "en",
+            Language::Spanish => "es",
+        };
         format!(
-            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\n",
+            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\n",
             self.volume, self.fullscreen, self.resolution, self.sharp_text
         )
     }
@@ -103,15 +125,17 @@ pub enum Row {
     Fullscreen,
     Resolution,
     SharpText,
+    Language,
     Resume,
     Quit,
 }
 
-pub const ROWS: [Row; 6] = [
+pub const ROWS: [Row; 7] = [
     Row::Volume,
     Row::Fullscreen,
     Row::Resolution,
     Row::SharpText,
+    Row::Language,
     Row::Resume,
     Row::Quit,
 ];
@@ -140,13 +164,25 @@ pub enum Outcome {
     Quit,
 }
 
-/// The open menu: which row is selected.
-#[derive(Debug, Default)]
+/// The open menu: which row is selected, and what the player knows about the translations.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Menu {
     selected: usize,
+    /// Whether the Spanish translation is there to choose.
+    pub spanish_installed: bool,
+    /// The language the game is running in.
+    pub running: Language,
 }
 
 impl Menu {
+    pub fn new(spanish_installed: bool, running: Language) -> Menu {
+        Menu {
+            spanish_installed,
+            running,
+            ..Menu::default()
+        }
+    }
+
     pub fn selected(&self) -> Row {
         ROWS[self.selected]
     }
@@ -181,8 +217,20 @@ impl Menu {
                 settings.fullscreen = !settings.fullscreen;
                 Outcome::Changed
             }
+            (Press::Left | Press::Right | Press::Confirm, Row::Language) => {
+                self.switch_language(settings)
+            }
             _ => Outcome::None,
         }
+    }
+
+    fn switch_language(&self, settings: &mut Settings) -> Outcome {
+        settings.language = match settings.language {
+            Language::English if self.spanish_installed => Language::Spanish,
+            Language::English => return Outcome::None,
+            Language::Spanish => Language::English,
+        };
+        Outcome::Changed
     }
 
     fn step(&mut self, by: usize) -> Outcome {
@@ -232,7 +280,22 @@ mod tests {
     fn on(row: Row) -> Menu {
         Menu {
             selected: ROWS.iter().position(|r| *r == row).unwrap(),
+            ..Menu::default()
         }
+    }
+
+    #[test]
+    fn the_language_switches_only_when_the_translation_is_installed() {
+        let mut s = Settings::default();
+        assert_eq!(s.language, Language::English);
+        let mut menu = on(Row::Language);
+        assert_eq!(menu.press(Press::Right, &mut s), Outcome::None);
+        assert_eq!(s.language, Language::English);
+        menu.spanish_installed = true;
+        assert_eq!(menu.press(Press::Right, &mut s), Outcome::Changed);
+        assert_eq!(s.language, Language::Spanish);
+        assert_eq!(menu.press(Press::Confirm, &mut s), Outcome::Changed);
+        assert_eq!(s.language, Language::English);
     }
 
     #[test]
@@ -242,6 +305,7 @@ mod tests {
             fullscreen: true,
             resolution: 4,
             sharp_text: false,
+            language: Language::Spanish,
         };
         assert_eq!(Settings::parse(&saved.to_text()), saved);
     }

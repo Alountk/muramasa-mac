@@ -26,7 +26,9 @@ Branches: one per task, squash-merged to `main` in order. Tests: `cargo test` (R
   user tried it in game ("perfecto", 2026-12-11).
 - [ ] T2 (S3 resolution, S4) resolution and enhanced text while playing. Inline. Tests pass; in game is for the
   user to check.
-- [ ] T3 (S5) language. Inline.
+- [ ] T3 (S5) language. Inline. Tests pass; the game starts in Spanish from the saved setting; the installer makes
+  the same file as `xdelta3` by hand and refuses another file. Fixed on the way: the enhanced text broke the
+  translation's accents (postmortem 026).
 
 ## Log
 

@@ -1,6 +1,6 @@
 //! How the settings menu looks: a panel drawn into a picture that is laid over the paused game. What the menu does
 //! is in `menu.rs`, so this look can be replaced without touching it.
-use crate::menu::{Menu, Row, Settings, FULL_VOLUME, MATCH_WINDOW, ROWS};
+use crate::menu::{Language, Menu, Row, Settings, FULL_VOLUME, MATCH_WINDOW, ROWS};
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
 
 /// Twice the game's picture, so the text stays sharp in a large window.
@@ -15,9 +15,9 @@ const TEXT: [u8; 4] = [236, 232, 222, 255];
 const FAINT: [u8; 4] = [160, 156, 148, 255];
 
 const LEFT: usize = 460;
-const TOP: usize = 94;
+const TOP: usize = 46;
 const PANEL_WIDTH: usize = 1000;
-const PANEL_HEIGHT: usize = 900;
+const PANEL_HEIGHT: usize = 996;
 const ROW_HEIGHT: usize = 96;
 const FIRST_ROW: usize = TOP + 190;
 
@@ -72,6 +72,7 @@ fn label(row: Row) -> &'static str {
         Row::Fullscreen => "Full screen",
         Row::Resolution => "Resolution",
         Row::SharpText => "Enhanced text",
+        Row::Language => "Language",
         Row::Resume => "Resume",
         Row::Quit => "Quit game",
     }
@@ -90,6 +91,17 @@ fn resolution(times: u32) -> String {
         "Auto".to_string()
     } else {
         format!("{times}x  {} × {}", 960 * times, 544 * times)
+    }
+}
+
+/// What the language row says beside the language chosen.
+fn language_note(menu: &Menu, chosen: Language) -> Option<&'static str> {
+    if chosen != menu.running {
+        Some("at next start")
+    } else if !menu.spanish_installed {
+        Some("no translation")
+    } else {
+        None
     }
 }
 
@@ -126,6 +138,15 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
             Row::Fullscreen => on_off(settings.fullscreen).to_string(),
             Row::Resolution => resolution(settings.resolution),
             Row::SharpText => on_off(settings.sharp_text).to_string(),
+            Row::Language => {
+                if let Some(note) = language_note(menu, settings.language) {
+                    canvas.write(font, 30.0, (value + 200) as f32, baseline, FAINT, note);
+                }
+                match settings.language {
+                    Language::English => "English".to_string(),
+                    Language::Spanish => "Español".to_string(),
+                }
+            }
             Row::Resume | Row::Quit => continue,
         };
         canvas.write(font, 48.0, value as f32, baseline, TEXT, &shown);

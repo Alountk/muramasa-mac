@@ -131,6 +131,8 @@ pub struct Config {
     pub saved: Settings,
     /// Where the settings are saved when they change.
     pub settings_file: Option<std::path::PathBuf>,
+    /// The menu as it first opens: it knows which translations are there and which language is running.
+    pub menu: Menu,
     /// The font of the settings menu; without it the menu does not open.
     pub menu_font: Option<ab_glyph::FontVec>,
     pub controls: Controls,
@@ -401,7 +403,7 @@ impl App {
         let (Some(font), Some(_)) = (&self.config.menu_font, &self.scene) else {
             return;
         };
-        let menu = Menu::default();
+        let menu = self.config.menu;
         let picture = crate::overlay::draw(font, &menu, self.config.settings);
         self.menu = Some((menu, picture));
         self.release_buttons();
