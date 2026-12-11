@@ -376,6 +376,9 @@ struct App {
     devices: Option<gilrs::Gilrs>,
     /// Whether the window is in front.
     focused: bool,
+    /// When the controllers' home button was last claimed from macOS, and how many had it claimed.
+    claimed_at: Option<Instant>,
+    claimed: usize,
     /// The session's settings as last applied, to know what the user changed since.
     applied: Settings,
     /// Set when the picture in `scene` has not been presented yet.
@@ -403,6 +406,8 @@ impl App {
             pad: pad::Pad::default(),
             devices: None,
             focused: true,
+            claimed_at: None,
+            claimed: 0,
             config,
             fresh: false,
             cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
@@ -444,6 +449,22 @@ impl App {
         let buttons = self.held.bits() | self.pad.buttons();
         controls.live.store(buttons, Ordering::Relaxed);
         controls.sticks.store(self.pad.sticks(), Ordering::Relaxed);
+    }
+
+    /// Keeps the controllers' PlayStation or Xbox button for the player, looking for new controllers once a second.
+    fn claim_home_button(&mut self) {
+        let due = self
+            .claimed_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1));
+        if self.devices.is_none() || !due {
+            return;
+        }
+        self.claimed_at = Some(Instant::now());
+        let claimed = crate::home_button::claim();
+        if claimed > self.claimed {
+            eprintln!("-- the controller's home button is the player's ({claimed})");
+        }
+        self.claimed = claimed;
     }
 
     /// Takes what the controller did since the last look. While another application is in front it is not ours.
@@ -723,6 +744,7 @@ impl ApplicationHandler for App {
             return;
         }
         self.poll_pad(event_loop);
+        self.claim_home_button();
         if let Some(scene) = self.config.mailbox.lock().expect("scene mailbox").take() {
             self.scene = Some(scene);
             self.redraw = true;

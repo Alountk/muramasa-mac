@@ -21,3 +21,4 @@ gilrs = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSObject"] }
+objc2-game-controller = "0.3"

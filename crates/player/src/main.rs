@@ -48,6 +48,7 @@
 //! is installed with `scripts/install-spanish.sh` (into `lang/es/` beside the settings file); it applies at the next
 //! start.
 mod audio;
+mod home_button;
 mod menu;
 mod overlay;
 mod pad;
