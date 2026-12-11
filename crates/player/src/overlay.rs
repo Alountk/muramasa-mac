@@ -1,6 +1,7 @@
 //! How the settings menu looks: a panel drawn into a picture that is laid over the paused game. What the menu does
 //! is in `menu.rs`, so this look can be replaced without touching it.
 use crate::bindings::ACTIONS;
+use crate::drawing::{art, lit, spot, Art, Controller, View};
 use crate::menu::{
     Language, Menu, Row, Settings, BACK_ROW, FULL_VOLUME, MATCH_WINDOW, RESTORE_ROW, ROWS,
 };
@@ -16,6 +17,8 @@ const EDGE: [u8; 4] = [178, 150, 98, 255];
 const HIGHLIGHT: [u8; 4] = [92, 30, 30, 255];
 const TEXT: [u8; 4] = [236, 232, 222, 255];
 const FAINT: [u8; 4] = [160, 156, 148, 255];
+/// A button of the drawn controller that does the selected action.
+const LIT: [u8; 4] = [170, 48, 48, 255];
 
 const LEFT: usize = 460;
 const TOP: usize = 46;
@@ -26,6 +29,13 @@ const ROW_HEIGHT: usize = 86;
 const MAPPING_ROW: usize = 40;
 const NOT_SAVED: &str = "Could not save: these changes will be lost on quitting.";
 const FIRST_ROW: usize = TOP + 190;
+/// The controls screen is wider, to hold the table and the drawings of the controller beside it.
+const MAPPING_LEFT: usize = 60;
+const MAPPING_WIDTH: usize = 1800;
+const TABLE_WIDTH: usize = 1000;
+const DRAWING_LEFT: usize = 1100;
+const FACE_TOP: usize = TOP + 124;
+const TOP_VIEW_TOP: usize = TOP + 614;
 
 struct Canvas {
     rgba: Vec<u8>,
@@ -47,6 +57,38 @@ impl Canvas {
                 let at = (row * WIDTH + column) * 4;
                 self.rgba[at..at + 4].copy_from_slice(&colour);
             }
+        }
+    }
+
+    /// Lays a drawing over what is there, with its top left corner at `(x, y)`.
+    fn lay(&mut self, art: &Art, x: usize, y: usize) {
+        for row in 0..art.height.min(HEIGHT.saturating_sub(y)) {
+            for column in 0..art.width.min(WIDTH.saturating_sub(x)) {
+                let from = &art.rgba[(row * art.width + column) * 4..][..4];
+                let at = ((y + row) * WIDTH + x + column) * 4;
+                let cover = f32::from(from[3]) / 255.0;
+                for (under, over) in self.rgba[at..at + 3].iter_mut().zip(from) {
+                    let mixed = f32::from(*under) * (1.0 - cover) + f32::from(*over) * cover;
+                    *under = mixed as u8;
+                }
+            }
+        }
+    }
+
+    /// Fills the ellipse with centre `(x, y)`.
+    fn ellipse(
+        &mut self,
+        x: usize,
+        y: usize,
+        half_width: usize,
+        half_height: usize,
+        colour: [u8; 4],
+    ) {
+        let (w, h) = (half_width as f32, half_height as f32);
+        for row in y.saturating_sub(half_height)..=y + half_height {
+            let dy = (row as f32 - y as f32) / h;
+            let reach = (w * (1.0 - dy * dy).max(0.0).sqrt()) as usize;
+            self.fill(x.saturating_sub(reach), row, 2 * reach + 1, 1, colour);
         }
     }
 
@@ -159,7 +201,16 @@ fn ask_to_restart(canvas: &mut Canvas, font: &FontVec, restart: bool, unsaved: b
 
 /// The controls screen: each action with its key and its controller button, and the one waiting for a new one.
 fn mapping(canvas: &mut Canvas, font: &FontVec, menu: &Menu, settings: Settings, selected: usize) {
-    let x = (LEFT + 60) as f32;
+    canvas.fill(
+        MAPPING_LEFT - 4,
+        TOP - 4,
+        MAPPING_WIDTH + 8,
+        PANEL_HEIGHT + 8,
+        EDGE,
+    );
+    canvas.fill(MAPPING_LEFT, TOP, MAPPING_WIDTH, PANEL_HEIGHT, PANEL);
+    controller(canvas, menu.controller, &lit(&settings.bindings, selected));
+    let x = (MAPPING_LEFT + 60) as f32;
     let (key, pad) = (x + 330.0, x + 610.0);
     canvas.write(font, 60.0, x, (TOP + 80) as f32, TEXT, "Controls");
     canvas.write(font, 28.0, key, (TOP + 136) as f32, EDGE, "Keyboard");
@@ -167,7 +218,8 @@ fn mapping(canvas: &mut Canvas, font: &FontVec, menu: &Menu, settings: Settings,
     for row in 0..=BACK_ROW {
         let top = TOP + 156 + row * MAPPING_ROW;
         if row == selected {
-            canvas.fill(LEFT + 30, top, PANEL_WIDTH - 60, MAPPING_ROW - 2, HIGHLIGHT);
+            let (left, width) = (MAPPING_LEFT + 30, TABLE_WIDTH - 60);
+            canvas.fill(left, top, width, MAPPING_ROW - 2, HIGHLIGHT);
         }
         let baseline = (top + 29) as f32;
         let Some((_, _, name)) = ACTIONS.get(row) else {
@@ -199,6 +251,19 @@ fn mapping(canvas: &mut Canvas, font: &FontVec, menu: &Menu, settings: Settings,
         "Up, down: choose     X or Cross: change     Esc or Circle: back"
     };
     canvas.write(font, 28.0, x, baseline, FAINT, keys);
+}
+
+/// The controller from its face and from its top edge, with the buttons in `lit` coloured under the lines.
+fn controller(canvas: &mut Canvas, drawn: Controller, lit: &[gilrs::Button]) {
+    for (view, top) in [(View::Face, FACE_TOP), (View::Top, TOP_VIEW_TOP)] {
+        for spot in lit.iter().filter_map(|b| spot(drawn, *b)) {
+            if spot.view == view {
+                let (x, y) = (DRAWING_LEFT + spot.x, top + spot.y);
+                canvas.ellipse(x, y, spot.half_width, spot.half_height, LIT);
+            }
+        }
+        canvas.lay(&art(drawn, view), DRAWING_LEFT, top);
+    }
 }
 
 /// The menu as it stands, as a picture the size of the screen: see-through outside the panel.
@@ -350,6 +415,37 @@ mod tests {
         menu.capture_key(winit::keyboard::KeyCode::Space, &mut settings);
         let changed = draw(&font, &menu, settings);
         assert!(changed.rgba != screen.rgba, "the new key is shown");
+    }
+
+    #[test]
+    fn the_connected_controller_is_drawn_with_the_selected_button_lit() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let mut settings = Settings::default();
+        let mut menu = Menu::default();
+        while menu.selected() != Row::Controls {
+            menu.press(Press::Down, &mut settings);
+        }
+        menu.press(Press::Confirm, &mut settings);
+        for drawn in [Controller::PlayStation, Controller::Xbox] {
+            menu.controller = drawn;
+            let picture = draw(&font, &menu, settings);
+            // The first row is Cross, the lower of the four face buttons.
+            let cross = spot(drawn, gilrs::Button::South).unwrap();
+            let at = ((FACE_TOP + cross.y) * WIDTH + DRAWING_LEFT + cross.x) * 4;
+            assert_eq!(&picture.rgba[at..at + 4], &LIT, "{drawn:?}");
+            let circle = spot(drawn, gilrs::Button::East).unwrap();
+            let at = ((FACE_TOP + circle.y) * WIDTH + DRAWING_LEFT + circle.x) * 4;
+            assert_eq!(&picture.rgba[at..at + 4], &PANEL, "{drawn:?}");
+            // `MURAMASA_CONTROLS_PNG=file.png` also writes one picture for each controller.
+            if let Some(file) = std::env::var_os("MURAMASA_CONTROLS_PNG") {
+                let file = format!("{}.{drawn:?}.png", file.to_string_lossy());
+                let png = render::encode_png(WIDTH as u32, HEIGHT as u32, &picture.rgba);
+                std::fs::write(file, png).expect("write the picture");
+            }
+        }
     }
 
     #[test]

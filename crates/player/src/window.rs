@@ -1,5 +1,6 @@
 //! The window: winit for the window and the keys, wgpu for drawing the newest prepared scene at the window's size.
 //! The emulator thread prepares scenes and leaves the newest in a mailbox; nothing here waits for it.
+use crate::drawing::Controller;
 use crate::menu::{Menu, Outcome, Press, Settings, MATCH_WINDOW};
 use crate::pad;
 use crate::Controls;
@@ -484,6 +485,7 @@ impl App {
             let id = usize::from(event.id);
             match event.event {
                 EventType::ButtonPressed(button, _) if self.focused => {
+                    self.draw_controller_of(event.id);
                     if let Some(press) = self.pad_button(id, button, true) {
                         self.menu_press(press, event_loop);
                     }
@@ -498,6 +500,7 @@ impl App {
                     if let Some(devices) = &self.devices {
                         eprintln!("-- controller: {}", devices.gamepad(event.id).name());
                     }
+                    self.draw_controller_of(event.id);
                 }
                 EventType::Disconnected => {
                     self.pads.remove(id);
@@ -537,6 +540,29 @@ impl App {
         self.held.clear();
         self.pads.release();
         self.publish_input();
+    }
+
+    /// The controls screen draws the controller last connected or used.
+    fn draw_controller_of(&mut self, id: gilrs::GamepadId) {
+        if let Some(devices) = &self.devices {
+            let drawn = Controller::named(devices.gamepad(id).name());
+            self.show_controller(drawn);
+        }
+    }
+
+    fn show_controller(&mut self, drawn: Controller) {
+        self.config.menu.controller = drawn;
+        let Some((menu, picture)) = &mut self.menu else {
+            return;
+        };
+        if menu.controller == drawn {
+            return;
+        }
+        menu.controller = drawn;
+        if let Some(font) = &self.config.menu_font {
+            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            self.redraw = true;
+        }
     }
 
     /// Hands the menu the key or button an action is waiting for.
@@ -1103,6 +1129,21 @@ mod tests {
         app.pad_button(0, Button::West, false);
         assert!(app.menu.as_ref().expect("still open").0.waiting());
         assert_eq!(app.config.settings, before);
+    }
+
+    #[test]
+    fn the_controller_in_use_is_the_one_the_menu_draws_even_while_open() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        app.show_controller(Controller::Xbox);
+        app.open_menu();
+        assert_eq!(app.menu.as_ref().unwrap().0.controller, Controller::Xbox);
+        app.show_controller(Controller::PlayStation);
+        let drawn = app.menu.as_ref().unwrap().0.controller;
+        assert_eq!(drawn, Controller::PlayStation);
     }
 
     #[test]

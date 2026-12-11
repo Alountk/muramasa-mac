@@ -52,6 +52,7 @@
 //! start.
 mod audio;
 mod bindings;
+mod drawing;
 mod home_button;
 mod menu;
 mod overlay;
