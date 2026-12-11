@@ -115,8 +115,13 @@ fn language_note(menu: &Menu, chosen: Language) -> Option<&'static str> {
 }
 
 /// The question on the way out of the menu, in place of its rows.
-fn ask_to_restart(canvas: &mut Canvas, font: &FontVec, restart: bool) {
+fn ask_to_restart(canvas: &mut Canvas, font: &FontVec, restart: bool, unsaved: bool) {
     let x = (LEFT + 60) as f32;
+    if unsaved {
+        let baseline = (FIRST_ROW + 5 * ROW_HEIGHT + 58) as f32;
+        let why = "The settings could not be saved, so the game was not restarted.";
+        canvas.write(font, 32.0, x, baseline, EDGE, why);
+    }
     let lines = [
         (
             42.0,
@@ -153,7 +158,7 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
     canvas.fill(LEFT - 4, TOP - 4, PANEL_WIDTH + 8, PANEL_HEIGHT + 8, EDGE);
     canvas.fill(LEFT, TOP, PANEL_WIDTH, PANEL_HEIGHT, PANEL);
     if let Some(restart) = menu.asking_to_restart() {
-        ask_to_restart(&mut canvas, font, restart);
+        ask_to_restart(&mut canvas, font, restart, menu.is_unsaved());
         return canvas.picture();
     }
     let x = (LEFT + 60) as f32;
@@ -250,6 +255,9 @@ mod tests {
         menu.press(Press::Right, &mut settings);
         let now = draw(&font, &menu, settings);
         assert!(now.rgba != later.rgba, "the other answer is marked");
+        menu.not_saved();
+        let failed = draw(&font, &menu, settings);
+        assert!(failed.rgba != now.rgba, "it says why nothing happened");
         // `MURAMASA_RESTART_PNG=file.png` writes the picture, to look at it.
         if let Some(file) = std::env::var_os("MURAMASA_RESTART_PNG") {
             let png = render::encode_png(WIDTH as u32, HEIGHT as u32, &later.rgba);

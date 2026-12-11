@@ -441,11 +441,38 @@ impl App {
             Outcome::Quit => event_loop.exit(),
             // The game stays paused: it ends here, and `main` starts it again.
             Outcome::Restart => {
-                self.restart = true;
-                event_loop.exit();
+                if self.save_for_restart() {
+                    event_loop.exit();
+                } else if let (Some((menu, picture)), Some(font)) =
+                    (&mut self.menu, &self.config.menu_font)
+                {
+                    menu.not_saved();
+                    *picture = crate::overlay::draw(font, menu, self.config.settings);
+                    self.redraw = true;
+                }
             }
             Outcome::None | Outcome::Moved => {}
         }
+    }
+
+    /// Saves the settings and, only if that worked, marks the game to be started again: without them it would come
+    /// back as before, having lost what was not saved in it.
+    fn save_for_restart(&mut self) -> bool {
+        let saved = self.save().map_err(|e| {
+            eprintln!("-- not restarting: the settings were not saved: {e}");
+        });
+        self.restart = saved.is_ok();
+        self.restart
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let Some(file) = &self.config.settings_file else {
+            return Err(std::io::Error::other("there is no settings file"));
+        };
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(file, self.config.saved.to_text())
     }
 
     /// Puts the settings into effect and saves them.
@@ -473,13 +500,9 @@ impl App {
                     .set_fullscreen(settings.fullscreen.then_some(Fullscreen::Borderless(None)));
             }
         }
-        if let Some(file) = &self.config.settings_file {
-            let saved = file
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(file, self.config.saved.to_text()));
-            if let Err(e) = saved {
-                eprintln!("-- the settings were not saved: {}: {e}", file.display());
+        if self.config.settings_file.is_some() {
+            if let Err(e) = self.save() {
+                eprintln!("-- the settings were not saved: {e}");
             }
         }
     }
@@ -726,6 +749,24 @@ mod tests {
             menu.press(Press::Back, &mut app.config.settings),
             Outcome::Close
         );
+    }
+
+    #[test]
+    fn the_game_is_not_restarted_unless_the_choice_was_saved() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        // A directory where the file goes: it cannot be written.
+        let dir = std::env::temp_dir().join(format!("muramasa-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.config.settings_file = Some(dir.clone());
+        assert!(!app.save_for_restart());
+        assert!(!app.restart);
+        app.config.settings_file = Some(dir.join("settings.txt"));
+        assert!(app.save_for_restart());
+        assert!(app.restart);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

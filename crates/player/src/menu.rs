@@ -178,6 +178,8 @@ pub struct Menu {
     found: Language,
     /// The question asked on the way out, and whether "restart" is the answer marked.
     restart: Option<bool>,
+    /// A restart was asked for and the settings could not be saved.
+    unsaved: bool,
 }
 
 impl Menu {
@@ -194,6 +196,7 @@ impl Menu {
         Menu {
             found: settings.language,
             restart: None,
+            unsaved: false,
             ..self
         }
     }
@@ -201,6 +204,15 @@ impl Menu {
     /// While the menu asks whether to restart: whether restarting is the answer marked.
     pub fn asking_to_restart(&self) -> Option<bool> {
         self.restart
+    }
+
+    /// The restart did not happen, because the settings could not be saved.
+    pub fn not_saved(&mut self) {
+        self.unsaved = true;
+    }
+
+    pub fn is_unsaved(&self) -> bool {
+        self.unsaved
     }
 
     pub fn selected(&self) -> Row {

@@ -181,13 +181,30 @@ fn main() {
     std::process::exit(i32::from(result.is_err()));
 }
 
-/// Starts the player again in place of this process, with the same arguments and environment.
+/// The variables naming files a run records into: a second run would write over them.
+const RECORDINGS: [&str; 5] = [
+    "MURAMASA_PAD_RECORD",
+    "MURAMASA_PLAYER_DUMP",
+    "MURAMASA_PLAYER_PCM",
+    "MURAMASA_PLAYER_SHOT",
+    "MURAMASA_PLAYER_TIMELINE",
+];
+
+/// The player run again with `args`, in the same environment but recording nothing.
+fn again(player: &std::path::Path, args: Vec<std::ffi::OsString>) -> std::process::Command {
+    let mut command = std::process::Command::new(player);
+    command.args(args);
+    for name in RECORDINGS {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// Starts the player again in place of this process.
 fn start_again() -> std::io::Error {
     use std::os::unix::process::CommandExt;
     match std::env::current_exe() {
-        Ok(player) => std::process::Command::new(player)
-            .args(std::env::args_os().skip(1))
-            .exec(),
+        Ok(player) => again(&player, std::env::args_os().skip(1).collect()).exec(),
         Err(e) => e,
     }
 }
@@ -1195,6 +1212,17 @@ fn emulate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starting_again_does_not_write_over_this_run_s_recordings() {
+        let again = again(std::path::Path::new("player"), Vec::new());
+        for name in RECORDINGS {
+            assert!(
+                again.get_envs().any(|(k, v)| k == name && v.is_none()),
+                "{name} is passed on"
+            );
+        }
+    }
 
     #[test]
     fn only_the_newest_scale_asked_for_is_taken() {
