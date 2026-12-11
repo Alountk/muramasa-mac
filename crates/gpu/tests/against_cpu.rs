@@ -1014,3 +1014,29 @@ fn several_large_atlases_stay_uploaded_also_when_unused_for_a_while() {
     gpu.render_image(&scene(&atlases[1]), 1).unwrap();
     assert_eq!(gpu.texture_uploads(), uploads, "kept while unused");
 }
+
+/// The game reads some buffers as textures several times a frame: a new 4096 x 4096 texture each time, cleared and
+/// then copied into, was more than the GPU kept up with.
+#[test]
+fn a_buffer_read_again_at_the_same_size_reuses_its_texture_with_the_new_picture() {
+    let Some(gpu) = gpu() else { return };
+    let source = buffer(&gpu);
+    let paint = |colour| PreparedScene {
+        draws: vec![rect(0.0, 0.0, 960.0, 544.0, colour, Blend::Alpha, None)],
+        textures: vec![],
+    };
+    gpu.draw_onto(&source, &paint([1.0, 0.0, 0.0, 1.0]), &[])
+        .unwrap();
+    let first = gpu.resolve(&source, 1024, 1024).unwrap();
+    gpu.draw_onto(&source, &paint([0.0, 0.0, 1.0, 1.0]), &[])
+        .unwrap();
+    let second = gpu.resolve(&source, 1024, 1024).unwrap();
+    assert_eq!(first, second, "the same texture");
+    let image = gpu.read_image(&second, 1024, 1024).unwrap();
+    assert_eq!(&image.rgba[..4], &[0, 0, 255, 255]);
+    // Where the texture is larger than the buffer it stays transparent black.
+    assert_eq!(&image.rgba[(1000 * 1024 + 10) * 4..][..4], &[0, 0, 0, 0]);
+    // Another size is another texture.
+    let other = gpu.resolve(&source, 512, 512).unwrap();
+    assert_eq!((other.width(), other.height()), (512, 512));
+}
