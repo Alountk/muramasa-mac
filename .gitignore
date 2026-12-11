@@ -13,3 +13,5 @@
 # scratch
 /scratch/
 .DS_Store
+# local reference material (screenshots, footage of the game)
+/external-assets/
