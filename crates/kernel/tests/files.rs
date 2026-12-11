@@ -72,6 +72,26 @@ impl Drop for Rig {
 }
 
 #[test]
+fn one_file_of_a_device_can_be_replaced_by_another() {
+    let mut r = Rig::new("replace");
+    let other = r.dir.join("other.txt");
+    std::fs::write(&other, b"translated").unwrap();
+    r.kernel.replace_file("app0:both.txt", other.clone());
+    let fd = r.open("app0:/both.txt", 1);
+    assert_eq!(r.call(SCE_IO_READ, [fd, BUF, 100, 0], &[]).0, 10);
+    assert_eq!(r.text(10), b"translated");
+    // Only that file: the others are the device's own.
+    let fd = r.open("app0:/a.bin", 1);
+    assert_eq!(r.call(SCE_IO_READ, [fd, BUF, 100, 0], &[]).0, 10);
+    assert_eq!(r.text(10), b"0123456789");
+    // A replacement that is gone leaves the device's file.
+    std::fs::remove_file(other).unwrap();
+    let fd = r.open("app0:/both.txt", 1);
+    assert_eq!(r.call(SCE_IO_READ, [fd, BUF, 100, 0], &[]).0, 7);
+    assert_eq!(r.text(7), b"patched");
+}
+
+#[test]
 fn a_file_opens_reads_and_closes() {
     let mut r = Rig::new("read");
     let fd = r.open("app0:/a.bin", 1);

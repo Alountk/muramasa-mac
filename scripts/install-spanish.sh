@@ -4,7 +4,8 @@
 #
 #   scripts/install-spanish.sh <patch folder> <NinPriPatch.cpk of the update> [destination]
 #
-# The destination is the `lang/es` folder beside the player's settings file (default ~/.muramasa-rust/lang/es).
+# The destination is the `lang/es` folder beside the player's settings file: that of MURAMASA_SETTINGS when it is
+# set, else ~/.muramasa-rust/lang/es.
 set -eu
 
 if [ $# -lt 2 ]; then
@@ -13,7 +14,12 @@ if [ $# -lt 2 ]; then
 fi
 patch=$1
 original=$2
-destination=${3:-$HOME/.muramasa-rust/lang/es}
+if [ -n "${MURAMASA_SETTINGS:-}" ]; then
+    beside=$(dirname "$MURAMASA_SETTINGS")
+else
+    beside=$HOME/.muramasa-rust
+fi
+destination=${3:-$beside/lang/es}
 archive="$patch/parcheador/Mara.Patcher_Data/StreamingAssets/update-vita.zip"
 
 if ! command -v xdelta3 >/dev/null; then
@@ -27,8 +33,12 @@ for file in "$archive" "$original"; do
     fi
 done
 
-work=$(mktemp -d)
+# Worked on inside the destination, so that the last step is a rename on one disk: an interrupted install leaves the
+# translation that was there, never half of a new one.
+mkdir -p "$destination"
+work=$(mktemp -d "$destination/.install.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 
 # The archive is LZMA-compressed, which `unzip` cannot read. Only the two entries needed are taken, under names of
 # our own. The patch names the file it applies to by its MD5.
@@ -47,6 +57,5 @@ if found != wanted:
 PY
 
 xdelta3 -d -s "$original" "$work/patch.xdelta" "$work/NinPriPatch.cpk"
-mkdir -p "$destination"
 mv "$work/NinPriPatch.cpk" "$destination/NinPriPatch.cpk"
 echo "installed in $destination: choose Spanish in the player's menu (F1)"

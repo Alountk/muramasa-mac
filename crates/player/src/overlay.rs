@@ -96,10 +96,10 @@ fn resolution(times: u32) -> String {
 
 /// What the language row says beside the language chosen.
 fn language_note(menu: &Menu, chosen: Language) -> Option<&'static str> {
-    if chosen != menu.running {
-        Some("at next start")
-    } else if !menu.spanish_installed {
+    if !menu.spanish_installed {
         Some("no translation")
+    } else if chosen != menu.running {
+        Some("at next start")
     } else {
         None
     }
@@ -174,6 +174,22 @@ mod tests {
 
     fn font() -> Option<FontVec> {
         FontVec::try_from_vec(std::fs::read(crate::SYSTEM_SERIF).ok()?).ok()
+    }
+
+    #[test]
+    fn the_language_row_says_when_a_choice_will_not_or_not_yet_show() {
+        let installed = Menu::new(true, Language::English);
+        assert_eq!(language_note(&installed, Language::English), None);
+        assert_eq!(
+            language_note(&installed, Language::Spanish),
+            Some("at next start")
+        );
+        // Spanish saved, then the translation removed: no restart will bring it.
+        let removed = Menu::new(false, Language::English);
+        assert_eq!(
+            language_note(&removed, Language::Spanish),
+            Some("no translation")
+        );
     }
 
     #[test]

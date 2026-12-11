@@ -97,7 +97,7 @@ fn main() {
         settings.sharp_text = false;
     }
     render::show_sharp_text(settings.sharp_text);
-    // A translation lives beside the settings; the chosen one goes before the game's own files.
+    // A translation lives beside the settings; the chosen one is read in place of the game's file.
     let spanish = settings_file
         .as_ref()
         .map(|f| f.with_file_name("lang").join("es"))
@@ -196,7 +196,7 @@ fn run_at_full_speed() {}
 /// What the window and the emulator share while the game runs.
 #[derive(Clone)]
 pub struct Controls {
-    /// The directory of the chosen translation's files, which go before the game's.
+    /// The directory of the chosen translation, whose file is read in place of the game's.
     pub translation: Option<PathBuf>,
     /// The buttons held on the keyboard.
     pub live: Arc<AtomicU32>,
@@ -204,15 +204,6 @@ pub struct Controls {
     pub paused: Arc<AtomicBool>,
     /// `0..=menu::FULL_VOLUME`.
     pub volume: Arc<AtomicU32>,
-}
-
-/// The directories the game's files are looked for in, the first that has a file winning.
-fn app0_roots(translation: Option<&std::path::Path>, game: &std::ffi::OsStr) -> Vec<PathBuf> {
-    translation
-        .map(std::path::Path::to_path_buf)
-        .into_iter()
-        .chain(std::env::split_paths(game))
-        .collect()
 }
 
 /// Where the settings are kept.
@@ -795,7 +786,13 @@ fn emulate(
     if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
         system
             .kernel
-            .mount("app0", app0_roots(controls.translation.as_deref(), &dirs));
+            .mount("app0", std::env::split_paths(&dirs).collect());
+    }
+    // A translation replaces the one file it translates, nothing else of the game.
+    if let Some(dir) = &controls.translation {
+        system
+            .kernel
+            .replace_file("app0:NinPriPatch.cpk", dir.join("NinPriPatch.cpk"));
     }
     let mut cpu = Cpu::new(0);
     let (stack_base, stack_size) = (0x7000_0000u32, 0x10_0000u32);
@@ -1196,17 +1193,6 @@ mod tests {
         assert_eq!(latest(&rx, true), Some(2));
         drop(tx);
         assert_eq!(latest(&rx, true), None);
-    }
-
-    #[test]
-    fn a_translation_s_files_come_before_the_game_s() {
-        let game = std::ffi::OsString::from("/patched:/game");
-        let paths = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
-        assert_eq!(app0_roots(None, &game), paths(&["/patched", "/game"]));
-        assert_eq!(
-            app0_roots(Some(std::path::Path::new("/es")), &game),
-            paths(&["/es", "/patched", "/game"])
-        );
     }
 
     #[test]
