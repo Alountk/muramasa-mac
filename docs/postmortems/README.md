@@ -33,3 +33,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [024 Slow load menu](024-slow-load-game-menu.md) | A new 4096 x 4096 texture for every read of an offscreen buffer; each buffer now keeps one |
 | [025 No reverberation](025-no-reverberation.md) | Effects sounded dry: the reverb bus they send to gave nothing |
 | [026 Broken accents](026-broken-accents-in-translation.md) | The Spanish translation puts letters in the cells of symbols; the enhanced text drew the symbols back |
+| [027 Thin strokes lost](027-thin-strokes-lost.md) | Small words were hard to read: smoothing the outline and cutting it erased strokes one texel wide |

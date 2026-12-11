@@ -1,27 +1,22 @@
 //! The game's brush lettering, enlarged.
 //!
 //! Titles, menu entries and the large kanji are pictures: white shapes whose outline lives in the alpha channel,
-//! packed into atlases made for a 960 x 544 screen. In a window several times that, plain filtering blurs them, and
-//! merely hardening the edge shows the stair steps of the original. So the alpha is enlarged four times (Catmull-Rom),
-//! smoothed by well under one original texel, and cut at its half-way level with an edge a little over a pixel wide.
-//! Where the original has no hard edge (a glow, a fade) the plain enlargement is kept.
+//! packed into atlases made for a 960 x 544 screen. In a window several times that, plain filtering blurs them. So the
+//! alpha is enlarged four times (Catmull-Rom) and its edge made steeper. It is not smoothed and cut at a level: that
+//! looks cleaner on the large kanji but erases the thin strokes of the small words. Where the original has no hard
+//! edge (a glow, a fade) the plain enlargement is kept.
 
 use crate::Texture;
 
 const SCALE: usize = 4;
 /// The smallest and largest side looked at: smaller textures are icons, larger ones are not lettering.
 const SIDES: std::ops::RangeInclusive<usize> = 256..=1024;
-/// The spread of the smoothing, in pixels of the result.
-const SIGMA: f32 = 2.2;
-const REACH: usize = 6;
-/// How wide the edge comes out, in pixels of the result.
-const EDGE: f32 = 1.3;
-/// The least slope taken for the outline, so that a nearly flat patch around the half-way level is not torn apart.
-const FLAT: f32 = 0.035;
+/// How much steeper the edge is made, and the alpha that comes out half solid: a little under half, so that thin
+/// strokes gain weight and do not lose it.
+const STEEPER: f32 = 1.7;
+const HALF: f32 = 0.45;
 /// A tile is the unit of work, in texels of the original.
 const TILE: usize = 32;
-/// Pixels computed around a tile so that the smoothing and the slope are right up to its border.
-const MARGIN: usize = REACH + 2;
 
 /// Whether the texture is brush lettering: of a fair size, partly empty, all but white where it is not, and mostly
 /// solid there (a glow is faint nearly everywhere).
@@ -105,28 +100,6 @@ fn enlarged_alpha(texture: &Texture, first: (isize, isize), w: usize, h: usize) 
     soft
 }
 
-/// `soft` smoothed across and then down. The outermost [`REACH`] pixels are left at zero: they are never read.
-fn smoothed(soft: &[f32], kernel: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let mut across = vec![0.0f32; w * h];
-    for (line, from) in across.chunks_exact_mut(w).zip(soft.chunks_exact(w)) {
-        for (i, k) in kernel.iter().enumerate() {
-            for (out, v) in line[REACH..w - REACH].iter_mut().zip(&from[i..]) {
-                *out += v * k;
-            }
-        }
-    }
-    let mut down = vec![0.0f32; w * h];
-    for y in REACH..h - REACH {
-        let line = &mut down[y * w..][..w];
-        for (i, k) in kernel.iter().enumerate() {
-            for (out, v) in line.iter_mut().zip(&across[(y + i - REACH) * w..][..w]) {
-                *out += v * k;
-            }
-        }
-    }
-    down
-}
-
 /// How hard an edge the original has at a texel, from 0 to 1: by the spread of the alpha around it.
 fn hardness(texture: &Texture, x: isize, y: isize) -> f32 {
     let (mut low, mut high) = (255u8, 0u8);
@@ -172,11 +145,11 @@ fn colour(texture: &Texture, x: usize, y: usize) -> [u8; 3] {
 
 /// Draws the tile whose first texel is (`left`, `top`) into `strip`, the rows of the result that its row of tiles
 /// covers.
-fn redraw_tile(texture: &Texture, kernel: &[f32], left: usize, top: usize, strip: &mut [u8]) {
+fn redraw_tile(texture: &Texture, left: usize, top: usize, strip: &mut [u8]) {
     let across = TILE.min(texture.width - left);
     let down = TILE.min(texture.height - top);
     // Nothing near the tile is visible: it stays clear.
-    let near = MARGIN as isize / SCALE as isize + 2;
+    let near = 2;
     let empty = (-near..down as isize + near).all(|y| {
         (-near..across as isize + near)
             .all(|x| texel(texture, left as isize + x, top as isize + y)[3] == 0)
@@ -184,13 +157,9 @@ fn redraw_tile(texture: &Texture, kernel: &[f32], left: usize, top: usize, strip
     if empty {
         return;
     }
-    let (w, h) = (across * SCALE + 2 * MARGIN, down * SCALE + 2 * MARGIN);
-    let first = (
-        (left * SCALE) as isize - MARGIN as isize,
-        (top * SCALE) as isize - MARGIN as isize,
-    );
-    let soft = enlarged_alpha(texture, first, w, h);
-    let smooth = smoothed(&soft, kernel, w, h);
+    let w = across * SCALE;
+    let first = ((left * SCALE) as isize, (top * SCALE) as isize);
+    let soft = enlarged_alpha(texture, first, w, down * SCALE);
     let hard: Vec<f32> = (0..across * down)
         .map(|i| {
             hardness(
@@ -203,16 +172,10 @@ fn redraw_tile(texture: &Texture, kernel: &[f32], left: usize, top: usize, strip
     let side = texture.width * SCALE;
     for y in 0..down * SCALE {
         for x in 0..across * SCALE {
-            let at = (y + MARGIN) * w + x + MARGIN;
             let hard = hard[(y / SCALE) * across + x / SCALE];
-            let mut alpha = soft[at];
-            if hard > 0.0 {
-                let dx = (smooth[at + 1] - smooth[at - 1]) / 2.0;
-                let dy = (smooth[at + w] - smooth[at - w]) / 2.0;
-                let slope = (dx * dx + dy * dy).sqrt().max(FLAT);
-                let sharp = ((smooth[at] - 0.5) / (slope * EDGE) + 0.5).clamp(0.0, 1.0);
-                alpha += (sharp - alpha) * hard;
-            }
+            let soft = soft[y * w + x];
+            let sharp = ((soft - HALF) * STEEPER + 0.5).clamp(0.0, 1.0);
+            let alpha = soft + (sharp - soft) * hard;
             let out = &mut strip[(y * side + left * SCALE + x) * 4..][..4];
             let alpha = (alpha * 255.0).round() as u8;
             if alpha > 0 {
@@ -228,17 +191,9 @@ fn redraw_tile(texture: &Texture, kernel: &[f32], left: usize, top: usize, strip
 pub fn redraw_lettering(texture: &Texture) -> Texture {
     let (width, height) = (texture.width * SCALE, texture.height * SCALE);
     let mut rgba = [255u8, 255, 255, 0].repeat(width * height);
-    let mut kernel: Vec<f32> = (0..=2 * REACH)
-        .map(|i| {
-            let d = i as f32 - REACH as f32;
-            (-d * d / (2.0 * SIGMA * SIGMA)).exp()
-        })
-        .collect();
-    let total: f32 = kernel.iter().sum();
-    kernel.iter_mut().for_each(|k| *k /= total);
     crate::parallel_strips(&mut rgba, width * TILE * SCALE * 4, |row, strip| {
         for left in (0..texture.width).step_by(TILE) {
-            redraw_tile(texture, &kernel, left, row * TILE, strip);
+            redraw_tile(texture, left, row * TILE, strip);
         }
     });
     Texture {

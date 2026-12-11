@@ -1,4 +1,5 @@
-//! The brush lettering (white shapes whose outline is in the alpha) is enlarged with a smooth, sharp outline.
+//! The brush lettering (white shapes whose outline is in the alpha) is enlarged with a sharper outline that keeps its
+//! thin strokes.
 
 use render::{is_lettering, redraw_lettering, Texture};
 
@@ -111,4 +112,21 @@ fn a_soft_ramp_stays_soft() {
         let got = usize::from(alpha(&big, texel * 4 + 2, 280));
         assert!(got.abs_diff(want) <= 6, "at {texel}: {got}, want {want}");
     }
+}
+
+#[test]
+fn a_thin_faint_stroke_is_not_lost() {
+    // The side of a small "o": one texel wide and not quite solid.
+    let thin = white(SIDE, |x, y| {
+        if in_box(x, y, [20, 20, 120, 100]) {
+            255
+        } else if in_box(x, y, [160, 20, 161, 100]) {
+            190
+        } else {
+            0
+        }
+    });
+    let big = redraw_lettering(&thin);
+    let strongest = (632..656).map(|x| alpha(&big, x, 240)).max().unwrap();
+    assert!(strongest >= 180, "the stroke came out at {strongest}");
 }
