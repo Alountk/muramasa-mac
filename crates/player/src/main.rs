@@ -173,7 +173,41 @@ fn main() {
     // The game may be deep in a loop with no way to stop it from here: end the process, workers and all.
     quit.store(true, Ordering::Relaxed);
     drop(worker);
+    if result == Ok(true) {
+        // Replaces this process, so it only comes back when it could not.
+        eprintln!("-- cannot start again: {}", start_again());
+        std::process::exit(1);
+    }
     std::process::exit(i32::from(result.is_err()));
+}
+
+/// The variables naming files a run records into: a second run would write over them.
+const RECORDINGS: [&str; 6] = [
+    "MURAMASA_PAD_RECORD",
+    "MURAMASA_PLAYER_DUMP",
+    "MURAMASA_PLAYER_PCM",
+    "MURAMASA_PLAYER_SCENEINFO_TEX",
+    "MURAMASA_PLAYER_SHOT",
+    "MURAMASA_PLAYER_TIMELINE",
+];
+
+/// The player run again with `args`, in the same environment but recording nothing.
+fn again(player: &std::path::Path, args: Vec<std::ffi::OsString>) -> std::process::Command {
+    let mut command = std::process::Command::new(player);
+    command.args(args);
+    for name in RECORDINGS {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// Starts the player again in place of this process.
+fn start_again() -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    match std::env::current_exe() {
+        Ok(player) => again(&player, std::env::args_os().skip(1).collect()).exec(),
+        Err(e) => e,
+    }
 }
 
 /// macOS throttles the threads of a process with a window that is not in front (they ran at a few percent of a
@@ -1179,6 +1213,18 @@ fn emulate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starting_again_does_not_write_over_this_run_s_recordings() {
+        let again = again(std::path::Path::new("player"), Vec::new());
+        assert!(RECORDINGS.contains(&"MURAMASA_PLAYER_SCENEINFO_TEX"));
+        for name in RECORDINGS {
+            assert!(
+                again.get_envs().any(|(k, v)| k == name && v.is_none()),
+                "{name} is passed on"
+            );
+        }
+    }
 
     #[test]
     fn only_the_newest_scale_asked_for_is_taken() {

@@ -29,6 +29,7 @@ Branches: one per task, squash-merged to `main` in order. Tests: `cargo test` (R
 - [ ] T3 (S5) language. Inline. Tests pass; the game starts in Spanish from the saved setting; the installer makes
   the same file as `xdelta3` by hand and refuses another file. Fixed on the way: the enhanced text broke the
   translation's accents (postmortem 026).
+- T4 (restart prompt, L: "si cambiamos el idioma y le da a continuar, seria reiniciar el juego para aplicar el cambio"): leaving the menu after a language change asks whether to restart now; "Later" is the marked answer and the prompt warns that unsaved progress is lost. Inline. Done: menu, overlay and window tests; restart observed in game.
 
 ## Log
 

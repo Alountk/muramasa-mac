@@ -362,6 +362,8 @@ impl Cadence {
 
 struct App {
     config: Config,
+    /// The menu asked for the game to start again.
+    restart: bool,
     /// The session's settings as last applied, to know what the user changed since.
     applied: Settings,
     /// Set when the picture in `scene` has not been presented yet.
@@ -385,6 +387,7 @@ impl App {
     fn new(config: Config) -> App {
         App {
             applied: config.settings,
+            restart: false,
             config,
             fresh: false,
             cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
@@ -403,7 +406,7 @@ impl App {
         let (Some(font), Some(_)) = (&self.config.menu_font, &self.scene) else {
             return;
         };
-        let menu = self.config.menu;
+        let menu = self.config.menu.opening(self.config.settings);
         let picture = crate::overlay::draw(font, &menu, self.config.settings);
         self.menu = Some((menu, picture));
         self.release_buttons();
@@ -436,8 +439,40 @@ impl App {
             Outcome::Changed => self.apply_settings(),
             Outcome::Close => self.close_menu(),
             Outcome::Quit => event_loop.exit(),
+            // The game stays paused: it ends here, and `main` starts it again.
+            Outcome::Restart => {
+                if self.save_for_restart() {
+                    event_loop.exit();
+                } else if let (Some((menu, picture)), Some(font)) =
+                    (&mut self.menu, &self.config.menu_font)
+                {
+                    menu.not_saved();
+                    *picture = crate::overlay::draw(font, menu, self.config.settings);
+                    self.redraw = true;
+                }
+            }
             Outcome::None | Outcome::Moved => {}
         }
+    }
+
+    /// Saves the settings and, only if that worked, marks the game to be started again: without them it would come
+    /// back as before, having lost what was not saved in it.
+    fn save_for_restart(&mut self) -> bool {
+        let saved = self.save().map_err(|e| {
+            eprintln!("-- not restarting: the settings were not saved: {e}");
+        });
+        self.restart = saved.is_ok();
+        self.restart
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let Some(file) = &self.config.settings_file else {
+            return Err(std::io::Error::other("there is no settings file"));
+        };
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(file, self.config.saved.to_text())
     }
 
     /// Puts the settings into effect and saves them.
@@ -465,13 +500,9 @@ impl App {
                     .set_fullscreen(settings.fullscreen.then_some(Fullscreen::Borderless(None)));
             }
         }
-        if let Some(file) = &self.config.settings_file {
-            let saved = file
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(file, self.config.saved.to_text()));
-            if let Err(e) = saved {
-                eprintln!("-- the settings were not saved: {}: {e}", file.display());
+        if self.config.settings_file.is_some() {
+            if let Err(e) = self.save() {
+                eprintln!("-- the settings were not saved: {e}");
             }
         }
     }
@@ -630,13 +661,14 @@ impl ApplicationHandler for App {
 }
 
 /// Opens the window and runs it until it is closed (or the emulator stops).
-pub fn run(config: Config) -> Result<(), String> {
+/// Runs the window until it closes; true when the user asked for the game to start again.
+pub fn run(config: Config) -> Result<bool, String> {
     let event_loop = EventLoop::new().map_err(|e| format!("cannot start the event loop: {e}"))?;
     let mut app = App::new(config);
     event_loop
         .run_app(&mut app)
         .map_err(|e| format!("the event loop failed: {e}"))?;
-    app.failure.map_or(Ok(()), Err)
+    app.failure.map_or(Ok(app.restart), Err)
 }
 
 #[cfg(test)]
@@ -709,6 +741,32 @@ mod tests {
         assert!(app.menu.is_some() && paused.load(Ordering::Relaxed));
         app.close_menu();
         assert!(app.menu.is_none() && !paused.load(Ordering::Relaxed));
+        // A language left for a later start is not asked about again.
+        app.config.settings.language = crate::menu::Language::Spanish;
+        app.open_menu();
+        let (menu, _) = app.menu.as_mut().expect("the menu");
+        assert_eq!(
+            menu.press(Press::Back, &mut app.config.settings),
+            Outcome::Close
+        );
+    }
+
+    #[test]
+    fn the_game_is_not_restarted_unless_the_choice_was_saved() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        // A directory where the file goes: it cannot be written.
+        let dir = std::env::temp_dir().join(format!("muramasa-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.config.settings_file = Some(dir.clone());
+        assert!(!app.save_for_restart());
+        assert!(!app.restart);
+        app.config.settings_file = Some(dir.join("settings.txt"));
+        assert!(app.save_for_restart());
+        assert!(app.restart);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
