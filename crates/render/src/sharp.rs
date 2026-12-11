@@ -24,6 +24,11 @@ pub fn sharpen_text_with(font: Font) {
     let _ = FONT.set(font);
 }
 
+/// Whether a font is installed, so text is being redrawn.
+pub(crate) fn is_on() -> bool {
+    FONT.get().is_some()
+}
+
 /// `texture`, or its redrawn form when it carries text and a font is installed.
 pub(crate) fn sharpened(texture: Texture) -> Texture {
     let Some(font) = FONT.get() else {

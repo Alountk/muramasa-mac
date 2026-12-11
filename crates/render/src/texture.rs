@@ -287,7 +287,7 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
         let fingerprint = known.unwrap_or_else(|| fingerprint(data));
         let texture = crate::sharp::sharpened(decode_uncached(words, memory)?);
         let bytes = texture.rgba.len();
-        if cache.bytes + bytes > CACHE_LIMIT {
+        if cache.bytes + bytes > cache_limit(crate::sharp::is_on()) {
             cache.entries.clear();
             cache.bytes = 0;
         }
@@ -307,9 +307,15 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     })
 }
 
-/// The decoded textures kept at most this many bytes (RGBA), then the cache starts again. Text redrawn larger takes
-/// 16 to 64 MB an atlas.
-const CACHE_LIMIT: usize = 512 << 20;
+/// The decoded textures are kept at most this many bytes (RGBA), then the cache starts again. Text redrawn larger
+/// takes 16 to 64 MB an atlas, so there is twice the room when it is.
+fn cache_limit(redrawing_text: bool) -> usize {
+    if redrawing_text {
+        512 << 20
+    } else {
+        256 << 20
+    }
+}
 
 struct Cached {
     fingerprint: u64,
@@ -719,5 +725,16 @@ mod cache_tests {
             0,
         ];
         assert_eq!(source(bc1), Some((0x1000, 8)));
+    }
+}
+
+#[cfg(test)]
+mod cache_limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_is_only_larger_when_text_is_redrawn() {
+        assert_eq!(cache_limit(false), 256 << 20);
+        assert_eq!(cache_limit(true), 512 << 20);
     }
 }
