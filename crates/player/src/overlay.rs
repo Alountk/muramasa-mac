@@ -24,6 +24,7 @@ const PANEL_HEIGHT: usize = 996;
 const ROW_HEIGHT: usize = 86;
 /// The controls screen has many more rows.
 const MAPPING_ROW: usize = 40;
+const NOT_SAVED: &str = "Could not save: these changes will be lost on quitting.";
 const FIRST_ROW: usize = TOP + 190;
 
 struct Canvas {
@@ -189,8 +190,11 @@ fn mapping(canvas: &mut Canvas, font: &FontVec, menu: &Menu, settings: Settings,
         }
     }
     let baseline = (TOP + PANEL_HEIGHT - 24) as f32;
+    if menu.is_unsaved() {
+        canvas.write(font, 28.0, x, baseline - 40.0, EDGE, NOT_SAVED);
+    }
     let keys = if menu.waiting() {
-        "Esc or the PlayStation / Xbox button: cancel"
+        "Esc, or Options + Share: cancel"
     } else {
         "Up, down: choose     X or Cross: change     Esc or Circle: back"
     };
@@ -250,6 +254,10 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
             Row::Controls | Row::Resume | Row::Quit => continue,
         };
         canvas.write(font, 48.0, value as f32, baseline, TEXT, &shown);
+    }
+    if menu.is_unsaved() {
+        let baseline = (TOP + PANEL_HEIGHT - 80) as f32;
+        canvas.write(font, 30.0, x, baseline, EDGE, NOT_SAVED);
     }
     canvas.write(
         font,

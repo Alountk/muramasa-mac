@@ -101,6 +101,11 @@ impl Pads {
     }
 
     /// The buttons any of them holds.
+    /// Whether any controller holds this button, whatever it is mapped to.
+    pub fn holds(&self, button: Button) -> bool {
+        self.0.iter().any(|(_, pad)| pad.held.contains(&button))
+    }
+
     pub fn buttons(&self, bindings: &Bindings) -> u32 {
         self.0
             .iter()

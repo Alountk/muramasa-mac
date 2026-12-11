@@ -83,6 +83,7 @@ impl Settings {
                 (name, value) => settings.bindings.read(name, value),
             }
         }
+        settings.bindings.check_keys();
         settings
     }
 
@@ -234,9 +235,20 @@ impl Menu {
         self.restart
     }
 
-    /// The restart did not happen, because the settings could not be saved.
+    /// The settings could not be saved (so a restart that was asked for does not happen).
     pub fn not_saved(&mut self) {
         self.unsaved = true;
+    }
+
+    /// A later save worked.
+    pub fn saved(&mut self) {
+        self.unsaved = false;
+    }
+
+    /// Gives up the wait for a key or a button, changing nothing.
+    pub fn stop_waiting(&mut self) -> Outcome {
+        self.waiting = false;
+        Outcome::Moved
     }
 
     pub fn is_unsaved(&self) -> bool {

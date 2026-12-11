@@ -204,7 +204,8 @@ impl Bindings {
     }
 
     /// Makes `pad` the controller's button for action `action`, and the only one; what it pressed before moves to
-    /// the button the action had. False for a button that cannot be mapped.
+    /// the button the action had. False for a button that cannot be mapped, or that is another action's only one
+    /// while this action has none to give it in exchange.
     pub fn bind_pad(&mut self, action: usize, pad: Button) -> bool {
         let Some(at) = PAD_BUTTONS.iter().position(|(b, ..)| *b == pad) else {
             return false;
@@ -212,6 +213,10 @@ impl Bindings {
         let wanted = ACTIONS[action].0;
         let displaced = self.pad[at];
         let old = self.pad.iter().position(|bits| *bits == wanted);
+        let others = self.pad.iter().filter(|bits| **bits == displaced).count();
+        if old.is_none() && displaced != 0 && others == 1 {
+            return false;
+        }
         for bits in &mut self.pad {
             if *bits == wanted {
                 *bits = 0;
@@ -259,6 +264,15 @@ impl Bindings {
             text += &format!("pad.{name}={action}\n");
         }
         text
+    }
+
+    /// Once the whole file is read: two actions with one key would leave one of them unreachable, so then all the
+    /// keys go back to the defaults.
+    pub fn check_keys(&mut self) {
+        let clash = (1..self.keys.len()).any(|i| self.keys[..i].contains(&self.keys[i]));
+        if clash {
+            self.keys = Bindings::default().keys;
+        }
     }
 
     /// Takes one line of the settings file; anything it does not understand changes nothing.
@@ -344,6 +358,28 @@ mod tests {
         assert!(b.bind_pad(action("l1"), Button::LeftThumb));
         assert_eq!(b.pad_names(action("l1")), "L3");
         assert!(!b.bind_pad(action("l1"), Button::Mode));
+    }
+
+    #[test]
+    fn an_action_with_no_button_does_not_take_another_actions_only_one() {
+        let mut b = Bindings::default();
+        assert!(!b.bind_pad(action("stick_up"), Button::South));
+        assert_eq!(b, Bindings::default());
+        // A free button, or one of two that do the same, can be taken.
+        assert!(b.bind_pad(action("stick_up"), Button::LeftThumb));
+        assert!(b.bind_pad(action("stick_down"), Button::LeftTrigger2));
+        assert_eq!(b.pad_names(action("l1")), "L1");
+    }
+
+    #[test]
+    fn a_file_giving_two_actions_one_key_gets_the_default_keys() {
+        let read = crate::menu::Settings::parse("key.cross=KeyZ\npad.l3=cross\n").bindings;
+        assert_eq!(read.key(KeyCode::KeyZ), button::CIRCLE);
+        assert_eq!(read.key(KeyCode::KeyX), button::CROSS);
+        assert_eq!(read.pad(Button::LeftThumb), button::CROSS);
+        // A swap, which reads as a clash until its second line, stays.
+        let swapped = crate::menu::Settings::parse("key.cross=KeyZ\nkey.circle=KeyX\n").bindings;
+        assert_eq!(swapped.key(KeyCode::KeyZ), button::CROSS);
     }
 
     #[test]

@@ -362,6 +362,8 @@ struct App {
     cadence: Option<Cadence>,
     graphics: Option<Graphics>,
     held: Held,
+    /// The controller button pressed while an action waits for one.
+    armed: Option<(usize, Button)>,
     /// The settings menu and its picture, while it is open.
     menu: Option<(Menu, render::Texture)>,
     /// The newest scene taken from the mailbox, drawn again when the window is resized.
@@ -389,6 +391,7 @@ impl App {
             cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
             graphics: None,
             held: Held::default(),
+            armed: None,
             menu: None,
             scene: None,
             redraw: false,
@@ -399,8 +402,20 @@ impl App {
     /// A button of the controller going down or up; what it asks of the menu, when that is open.
     fn pad_button(&mut self, id: usize, button: Button, down: bool) -> Option<Press> {
         self.pads.of(id).press(button, down);
+        // Options and Share themselves, not what they are mapped to, so that no mapping takes the menu away.
+        let menu_pair = down
+            && matches!(button, Button::Start | Button::Select)
+            && self.pads.holds(Button::Start)
+            && self.pads.holds(Button::Select);
         if self.menu.as_ref().is_some_and(|(menu, _)| menu.waiting()) {
-            if down {
+            // A button is taken when it is let go, so that Options and Share together can still cancel.
+            if menu_pair {
+                self.armed = None;
+                self.capture(|menu, _| menu.stop_waiting());
+            } else if down {
+                self.armed = Some((id, button));
+            } else if self.armed == Some((id, button)) {
+                self.armed = None;
                 self.capture(|menu, settings| menu.capture_pad(button, settings));
             }
             return None;
@@ -411,7 +426,8 @@ impl App {
         let bindings = self.config.settings.bindings;
         let held = self.held.bits() | self.pads.buttons(&bindings);
         // The PlayStation or Xbox button opens the menu on its own.
-        if down && (button == Button::Mode || completes_the_pair(bindings.pad(button), held)) {
+        let opener = button == Button::Mode || menu_pair;
+        if down && (opener || completes_the_pair(bindings.pad(button), held)) {
             self.open_menu();
             if self.menu.is_some() {
                 return None;
@@ -511,6 +527,7 @@ impl App {
     }
 
     fn release_buttons(&mut self) {
+        self.armed = None;
         self.held.clear();
         self.pads.release();
         self.publish_input();
@@ -577,7 +594,29 @@ impl App {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(file, self.config.saved.to_text())
+        // Written aside and moved into place, so that a save cut short leaves the old file whole.
+        let new = file.with_extension("tmp");
+        std::fs::write(&new, self.config.saved.to_text())?;
+        std::fs::rename(&new, file)
+    }
+
+    /// Tells the open menu whether the last save worked.
+    fn note_save(&mut self, worked: bool) {
+        let Some((menu, picture)) = &mut self.menu else {
+            return;
+        };
+        if menu.is_unsaved() != worked {
+            return;
+        }
+        if worked {
+            menu.saved();
+        } else {
+            menu.not_saved();
+        }
+        if let Some(font) = &self.config.menu_font {
+            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            self.redraw = true;
+        }
     }
 
     /// Puts the settings into effect and saves them.
@@ -606,9 +645,11 @@ impl App {
             }
         }
         if self.config.settings_file.is_some() {
-            if let Err(e) = self.save() {
+            let result = self.save();
+            if let Err(e) = &result {
                 eprintln!("-- the settings were not saved: {e}");
             }
+            self.note_save(result.is_ok());
         }
     }
 }
@@ -927,6 +968,81 @@ mod tests {
         app.pad_stick(0, Axis::LeftStickX, -1.0);
         let sticks = app.config.controls.sticks.load(Ordering::Relaxed);
         assert_eq!(sticks.to_le_bytes(), [0, 0x80, 0x80, 0x80]);
+    }
+
+    /// The menu open on its controls screen, with the first action (Cross) waiting for its new button.
+    fn waiting_for_a_button(app: &mut App) {
+        showing_a_picture(app);
+        app.open_menu();
+        let (menu, _) = app.menu.as_mut().expect("the menu");
+        while menu.selected() != crate::menu::Row::Controls {
+            menu.press(Press::Down, &mut app.config.settings);
+        }
+        menu.press(Press::Confirm, &mut app.config.settings);
+        menu.press(Press::Confirm, &mut app.config.settings);
+    }
+
+    #[test]
+    fn options_and_share_open_the_menu_however_they_are_mapped() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        let start = crate::bindings::ACTIONS
+            .iter()
+            .position(|(_, name, _)| *name == "start")
+            .unwrap();
+        assert!(app
+            .config
+            .settings
+            .bindings
+            .bind_pad(start, Button::RightThumb));
+        app.pad_button(0, Button::Start, true);
+        assert!(app.menu.is_none());
+        app.pad_button(0, Button::Select, true);
+        assert!(app.menu.is_some());
+    }
+
+    #[test]
+    fn options_and_share_stop_the_wait_for_a_button() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        waiting_for_a_button(&mut app);
+        let before = app.config.settings;
+        app.pad_button(0, Button::Start, true);
+        app.pad_button(0, Button::Select, true);
+        app.pad_button(0, Button::Select, false);
+        app.pad_button(0, Button::Start, false);
+        assert!(!app.menu.as_ref().expect("still open").0.waiting());
+        assert_eq!(app.config.settings, before);
+    }
+
+    #[test]
+    fn a_save_that_fails_keeps_the_old_file_and_the_menu_says_so() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.txt");
+        std::fs::write(&file, "volume=3\n").unwrap();
+        // A folder where the new file would be written first.
+        std::fs::create_dir_all(dir.join("settings.tmp")).unwrap();
+        app.config.settings_file = Some(file.clone());
+        showing_a_picture(&mut app);
+        app.open_menu();
+        app.apply_settings();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "volume=3\n");
+        assert!(app.menu.as_ref().unwrap().0.is_unsaved());
+        std::fs::remove_dir_all(dir.join("settings.tmp")).unwrap();
+        app.apply_settings();
+        assert!(!app.menu.as_ref().unwrap().0.is_unsaved());
+        assert_ne!(std::fs::read_to_string(&file).unwrap(), "volume=3\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
