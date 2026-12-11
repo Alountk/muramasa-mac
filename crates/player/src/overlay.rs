@@ -238,7 +238,14 @@ fn mapping(canvas: &mut Canvas, font: &FontVec, menu: &Menu, settings: Settings,
         } else {
             let bindings = settings.bindings;
             canvas.write(font, 32.0, key, baseline, TEXT, bindings.key_name(row));
-            canvas.write(font, 32.0, pad, baseline, TEXT, &bindings.pad_names(row));
+            canvas.write(
+                font,
+                32.0,
+                pad,
+                baseline,
+                TEXT,
+                &bindings.pad_names(row, menu.controller),
+            );
         }
     }
     let baseline = (TOP + PANEL_HEIGHT - 24) as f32;
@@ -246,7 +253,10 @@ fn mapping(canvas: &mut Canvas, font: &FontVec, menu: &Menu, settings: Settings,
         canvas.write(font, 28.0, x, baseline - 40.0, EDGE, NOT_SAVED);
     }
     let keys = if menu.waiting() {
-        "Esc, or Options + Share: cancel"
+        match menu.controller {
+            Controller::PlayStation => "Esc, or Options + Share: cancel",
+            Controller::Xbox => "Esc, or Menu + View: cancel",
+        }
     } else {
         "Up, down: choose     X or Cross: change     Esc or Circle: back"
     };

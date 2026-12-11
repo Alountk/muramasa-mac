@@ -553,7 +553,8 @@ impl App {
     /// The controls screen draws the controller last connected or used.
     fn draw_controller_of(&mut self, id: gilrs::GamepadId) {
         if let Some(devices) = &self.devices {
-            let drawn = Controller::named(devices.gamepad(id).name());
+            let pad = devices.gamepad(id);
+            let drawn = Controller::of(pad.name(), pad.vendor_id());
             self.drawn_from = Some(usize::from(id));
             self.show_controller(drawn);
         }
@@ -565,9 +566,9 @@ impl App {
         let Some(devices) = &self.devices else {
             return;
         };
-        let connected: Vec<(usize, String)> = devices
+        let connected: Vec<(usize, String, Option<u16>)> = devices
             .gamepads()
-            .map(|(id, pad)| (usize::from(id), pad.name().to_string()))
+            .map(|(id, pad)| (usize::from(id), pad.name().to_string(), pad.vendor_id()))
             .collect();
         if let Some((id, drawn)) = drawing::replacement(self.drawn_from, gone, &connected) {
             self.drawn_from = Some(id);

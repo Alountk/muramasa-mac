@@ -12,10 +12,13 @@ pub enum Controller {
 }
 
 impl Controller {
-    /// The drawing for a controller, by the name the system gives it.
-    pub fn named(name: &str) -> Controller {
+    /// The drawing for a controller, by its maker (some systems name a Microsoft pad just "Controller") or else
+    /// by the name the system gives it.
+    pub fn of(name: &str, vendor: Option<u16>) -> Controller {
         let name = name.to_ascii_lowercase();
-        if name.contains("xbox") || name.contains("x-box") {
+        let microsoft = vendor == Some(0x045e);
+        let sony = vendor == Some(0x054c);
+        if microsoft || (!sony && (name.contains("xbox") || name.contains("x-box"))) {
             Controller::Xbox
         } else {
             Controller::PlayStation
@@ -28,15 +31,15 @@ impl Controller {
 pub fn replacement(
     drawn: Option<usize>,
     gone: Option<usize>,
-    connected: &[(usize, String)],
+    connected: &[(usize, String, Option<u16>)],
 ) -> Option<(usize, Controller)> {
     if gone.is_some() && gone != drawn {
         return None;
     }
     connected
         .iter()
-        .find(|(id, _)| Some(*id) != gone)
-        .map(|(id, name)| (*id, Controller::named(name)))
+        .find(|(id, ..)| Some(*id) != gone)
+        .map(|(id, name, vendor)| (*id, Controller::of(name, *vendor)))
 }
 
 /// The two drawings of a controller: its face, and its top edge with the shoulder buttons.
@@ -163,22 +166,27 @@ mod tests {
 
     #[test]
     fn an_xbox_controller_gets_its_own_drawing_and_any_other_the_playstation_one() {
-        for (name, drawn) in [
-            ("Xbox Wireless Controller", Controller::Xbox),
-            ("Microsoft X-Box One pad", Controller::Xbox),
-            ("PS4 Controller", Controller::PlayStation),
-            ("DualSense Wireless Controller", Controller::PlayStation),
-            ("8BitDo Pro 2", Controller::PlayStation),
+        const MICROSOFT: Option<u16> = Some(0x045e);
+        const SONY: Option<u16> = Some(0x054c);
+        for (name, vendor, drawn) in [
+            // macOS names a Microsoft pad plain "Controller".
+            ("Controller", MICROSOFT, Controller::Xbox),
+            ("Xbox Wireless Controller", None, Controller::Xbox),
+            ("Microsoft X-Box One pad", Some(0x1234), Controller::Xbox),
+            ("Controller", None, Controller::PlayStation),
+            ("PS4 Controller", SONY, Controller::PlayStation),
+            ("Wireless Controller", SONY, Controller::PlayStation),
+            ("8BitDo Pro 2", Some(0x2dc8), Controller::PlayStation),
         ] {
-            assert_eq!(Controller::named(name), drawn, "{name}");
+            assert_eq!(Controller::of(name, vendor), drawn, "{name} {vendor:?}");
         }
     }
 
     #[test]
     fn only_losing_the_controller_drawn_changes_the_drawing() {
         let there = [
-            (0, "PS4 Controller".to_string()),
-            (1, "Xbox Wireless Controller".to_string()),
+            (0, "PS4 Controller".to_string(), Some(0x054c)),
+            (1, "Controller".to_string(), Some(0x045e)),
         ];
         let playstation = Some((0, Controller::PlayStation));
         let xbox = Some((1, Controller::Xbox));
