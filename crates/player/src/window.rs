@@ -65,6 +65,15 @@ fn press_for(key: KeyCode) -> Option<Press> {
     }
 }
 
+/// Whether a press of `key` does something: the auto-repeat of a key held down only moves through the menu.
+fn counts(key: KeyCode, repeat: bool) -> bool {
+    let moves = matches!(
+        press_for(key),
+        Some(Press::Up | Press::Down | Press::Left | Press::Right)
+    );
+    !repeat || moves
+}
+
 /// Whether pressing `key`, with the buttons `held` after it, opens the settings menu: F1, or Start and Select
 /// together.
 fn opens_menu(key: KeyCode, held: u32) -> bool {
@@ -506,12 +515,13 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if self.menu.is_some() {
-                    if let (true, Some(press)) = (pressed, press_for(code)) {
+                    let acts = pressed && counts(code, event.repeat);
+                    if let (true, Some(press)) = (acts, press_for(code)) {
                         self.menu_press(press, event_loop);
                     }
                     return;
                 }
-                if code == KeyCode::Escape && pressed {
+                if code == KeyCode::Escape && pressed && counts(code, event.repeat) {
                     event_loop.exit();
                     return;
                 }
@@ -609,6 +619,18 @@ mod tests {
         assert!(opens_menu(KeyCode::ShiftRight, held.bits()));
         // Another key pressed while both are held does not open it again.
         assert!(!opens_menu(KeyCode::KeyX, held.bits()));
+    }
+
+    #[test]
+    fn a_key_held_down_moves_through_the_menu_but_does_not_act_again() {
+        for key in [KeyCode::ArrowDown, KeyCode::ArrowLeft] {
+            assert!(counts(key, true));
+        }
+        // Holding Escape to leave the menu must not go on to quit the game, nor F1 close what it opened.
+        for key in [KeyCode::Escape, KeyCode::F1, KeyCode::KeyX] {
+            assert!(!counts(key, true));
+            assert!(counts(key, false));
+        }
     }
 
     #[test]
