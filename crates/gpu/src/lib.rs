@@ -33,6 +33,38 @@ pub fn fit(width: u32, height: u32) -> [f32; 4] {
     ]
 }
 
+/// A screen's pass starts from opaque black.
+const CLEAR: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+
+/// A scene of one rectangle covering the 960 x 544 picture with `texture`.
+fn full_screen(texture: render::Texture, blend: Blend) -> PreparedScene {
+    let (w, h) = (WIDTH as f32, HEIGHT as f32);
+    let corner = |x: f32, y: f32| {
+        Some(render::Vertex {
+            x,
+            y,
+            colour: [1.0; 4],
+            uv: [x / w, y / h],
+        })
+    };
+    PreparedScene {
+        draws: vec![render::PreparedDraw {
+            vertices: vec![
+                corner(0.0, 0.0),
+                corner(0.0, h),
+                corner(w, h),
+                corner(w, 0.0),
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            texture: Some(0),
+            tint: [1.0; 4],
+            blend,
+            stencil: None,
+        }],
+        textures: vec![texture],
+    }
+}
+
 /// One corner of a triangle as the shader reads it: pixel position, texture coordinates, colour with the tint.
 const VERTEX_BYTES: usize = 32;
 
@@ -485,7 +517,21 @@ impl Gpu {
         target: &wgpu::TextureView,
         viewport: Option<[f32; 4]>,
     ) -> Result<(), String> {
-        self.draw_with(scene, &[], target, viewport)
+        self.draw_with(scene, &[], target, viewport, CLEAR)
+    }
+
+    /// Lays `picture` over what `target` already holds, blended by its alpha, over the same rectangle the game's
+    /// picture takes in a `width` x `height` target.
+    pub fn draw_over(
+        &self,
+        picture: &render::Texture,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        let scene = full_screen(picture.clone(), Blend::Alpha);
+        let viewport = Some(fit(width, height));
+        self.draw_with(&scene, &[], target, viewport, wgpu::LoadOp::Load)
     }
 
     /// Draws `scene` into the screen `target`, reading the textures named in `sources` (a slot of
@@ -496,6 +542,7 @@ impl Gpu {
         sources: &[(usize, &wgpu::TextureView)],
         target: &wgpu::TextureView,
         viewport: Option<[f32; 4]>,
+        load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<(), String> {
         let built = self.build(scene, sources)?;
         let mut encoder = self
@@ -509,7 +556,7 @@ impl Gpu {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -1034,37 +1081,15 @@ impl Gpu {
         width: u32,
         height: u32,
     ) -> Result<(), String> {
-        let corner = |x: f32, y: f32| {
-            Some(render::Vertex {
-                x,
-                y,
-                colour: [1.0; 4],
-                uv: [x / WIDTH as f32, y / HEIGHT as f32],
-            })
+        let unread = render::Texture {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4].into(),
+            linear: true,
         };
-        let (w, h) = (WIDTH as f32, HEIGHT as f32);
-        let scene = PreparedScene {
-            draws: vec![render::PreparedDraw {
-                vertices: vec![
-                    corner(0.0, 0.0),
-                    corner(0.0, h),
-                    corner(w, h),
-                    corner(w, 0.0),
-                ],
-                triangles: vec![[0, 1, 2], [0, 2, 3]],
-                texture: Some(0),
-                tint: [1.0; 4],
-                blend: Blend::Replace,
-                stencil: None,
-            }],
-            textures: vec![render::Texture {
-                width: 1,
-                height: 1,
-                rgba: vec![0; 4].into(),
-                linear: true,
-            }],
-        };
-        self.draw_with(&scene, &[(0, picture)], target, Some(fit(width, height)))
+        let scene = full_screen(unread, Blend::Replace);
+        let viewport = Some(fit(width, height));
+        self.draw_with(&scene, &[(0, picture)], target, viewport, CLEAR)
     }
 
     /// What `buffer` holds, read back at its own size (the game's size times its scale).

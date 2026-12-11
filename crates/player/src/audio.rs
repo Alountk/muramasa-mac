@@ -9,10 +9,11 @@
 //! empty queue plays silence. A queue starts playing only once it holds `LEAD` seconds, and after running dry it
 //! waits for that much again: the emulator stalls for tens of milliseconds at times (loading a scene), and the lead
 //! carries the sound over the stall instead of cutting it each time.
+use crate::menu::FULL_VOLUME;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use kernel::AudioBlock;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The most audio kept queued ahead of a new batch, in seconds: what the sound may lag the picture, beyond the
@@ -276,6 +277,13 @@ impl Mixer {
     }
 }
 
+/// What the samples are multiplied by at a volume of `0..=FULL_VOLUME`. Squared, because loudness is heard on a
+/// curve: half the steps sound about half as loud.
+fn gain(volume: u32) -> f32 {
+    let part = volume.min(FULL_VOLUME) as f32 / FULL_VOLUME as f32;
+    part * part
+}
+
 /// Whether a stream error means the device plays no more: it is gone, or the stream must be rebuilt. Other errors
 /// are notices the stream survives (a reroute to a new default device, a glitch, no real-time priority).
 fn stops_the_stream(kind: cpal::ErrorKind) -> bool {
@@ -297,8 +305,8 @@ pub struct Speaker {
 }
 
 impl Speaker {
-    /// Opens the default output device, or says why it could not.
-    pub fn open() -> Result<Speaker, String> {
+    /// Opens the default output device, or says why it could not. `volume` is read as the sound plays.
+    pub fn open(volume: Arc<AtomicU32>) -> Result<Speaker, String> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or("no output device")?;
@@ -332,6 +340,8 @@ impl Speaker {
                         Ok(mut m) => m.fill(&mut stereo),
                         Err(_) => stereo.fill(0.0),
                     }
+                    let gain = gain(volume.load(Ordering::Relaxed));
+                    stereo.iter_mut().for_each(|s| *s *= gain);
                     // Left and right to the first two channels; a mono device gets their mean, others silence.
                     for (o, s) in out.chunks_exact_mut(channels).zip(stereo.chunks_exact(2)) {
                         match o.len() {
@@ -407,6 +417,14 @@ mod tests {
             channels,
             samples: samples.to_vec(),
         }
+    }
+
+    #[test]
+    fn the_volume_goes_from_silence_to_the_sound_as_it_is() {
+        assert_eq!(gain(0), 0.0);
+        assert_eq!(gain(FULL_VOLUME / 2), 0.25);
+        assert_eq!(gain(FULL_VOLUME), 1.0);
+        assert_eq!(gain(FULL_VOLUME + 1), 1.0);
     }
 
     #[test]

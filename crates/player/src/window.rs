@@ -1,10 +1,12 @@
 //! The window: winit for the window and the keys, wgpu for drawing the newest prepared scene at the window's size.
 //! The emulator thread prepares scenes and leaves the newest in a mailbox; nothing here waits for it.
+use crate::menu::{Menu, Outcome, Press, Settings};
+use crate::Controls;
 use gpu::Gpu;
 use kernel::button;
 use render::{PreparedScene, HEIGHT, WIDTH};
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -50,6 +52,26 @@ pub fn button_for(key: KeyCode) -> u32 {
     }
 }
 
+/// What a key means while the settings menu is open.
+fn press_for(key: KeyCode) -> Option<Press> {
+    match key {
+        KeyCode::ArrowUp | KeyCode::KeyI => Some(Press::Up),
+        KeyCode::ArrowDown | KeyCode::KeyK => Some(Press::Down),
+        KeyCode::ArrowLeft | KeyCode::KeyJ => Some(Press::Left),
+        KeyCode::ArrowRight | KeyCode::KeyL => Some(Press::Right),
+        KeyCode::KeyX | KeyCode::Enter => Some(Press::Confirm),
+        KeyCode::KeyZ | KeyCode::Escape | KeyCode::F1 => Some(Press::Back),
+        _ => None,
+    }
+}
+
+/// Whether pressing `key`, with the buttons `held` after it, opens the settings menu: F1, or Start and Select
+/// together.
+fn opens_menu(key: KeyCode, held: u32) -> bool {
+    let both = button::START | button::SELECT;
+    key == KeyCode::F1 || (button_for(key) & both != 0 && held & both == both)
+}
+
 /// The buttons held right now. A key released while another application is in front is never reported to this
 /// window, so losing the focus lets go of everything.
 #[derive(Default)]
@@ -82,9 +104,13 @@ pub struct Config {
     /// The window starts at this many times 960 x 544 (logical pixels); on a high-density display the picture is
     /// drawn at the window's real pixels.
     pub scale: u32,
-    /// Open covering the whole display (borderless); F11 switches in and out.
-    pub fullscreen: bool,
-    pub live: Arc<AtomicU32>,
+    /// The settings as loaded; full screen opens covering the whole display (borderless), and F11 switches.
+    pub settings: Settings,
+    /// Where the settings are saved when they change.
+    pub settings_file: Option<std::path::PathBuf>,
+    /// The font of the settings menu; without it the menu does not open.
+    pub menu_font: Option<ab_glyph::FontVec>,
+    pub controls: Controls,
     pub quit: Arc<AtomicBool>,
     pub mailbox: Mailbox,
     /// Where the window sends the GPU it opened and the whole multiple of 960 x 544 its pixels make, for the render
@@ -178,7 +204,7 @@ impl Graphics {
     /// Draws and presents `shown`. True when the picture should be tried again at once: the surface was out of date
     /// and has just been configured again. A window that cannot be drawn in (hidden, minimised) is not retried in a
     /// loop; it is drawn when it shows again (`WindowEvent::Occluded`) or the next scene comes.
-    fn draw(&mut self, shown: &Frame) -> bool {
+    fn draw(&mut self, shown: &Frame, over: Option<&render::Texture>) -> bool {
         use wgpu::CurrentSurfaceTexture as Current;
         self.presented = false;
         if !self.configured {
@@ -215,6 +241,14 @@ impl Graphics {
         };
         if let Err(e) = drawn {
             eprintln!("-- cannot draw the scene: {e}");
+        }
+        if let Some(over) = over {
+            if let Err(e) = self
+                .gpu
+                .draw_over(over, &view, self.config.width, self.config.height)
+            {
+                eprintln!("-- cannot draw the menu: {e}");
+            }
         }
         self.save_shot(&frame.texture);
         self.gpu.queue().present(frame);
@@ -305,6 +339,8 @@ struct App {
     cadence: Option<Cadence>,
     graphics: Option<Graphics>,
     held: Held,
+    /// The settings menu and its picture, while it is open.
+    menu: Option<(Menu, render::Texture)>,
     /// The newest scene taken from the mailbox, drawn again when the window is resized.
     scene: Option<Frame>,
     redraw: bool,
@@ -314,6 +350,74 @@ struct App {
 
 /// How often the window looks in the mailbox when nothing else wakes it.
 const POLL: Duration = Duration::from_millis(4);
+
+impl App {
+    /// Opens the menu over the game, which waits with no button held.
+    fn open_menu(&mut self) {
+        let Some(font) = &self.config.menu_font else {
+            return;
+        };
+        let menu = Menu::default();
+        let picture = crate::overlay::draw(font, &menu, self.config.settings);
+        self.menu = Some((menu, picture));
+        self.release_buttons();
+        self.config.controls.paused.store(true, Ordering::Relaxed);
+        self.redraw = true;
+    }
+
+    fn close_menu(&mut self) {
+        self.menu = None;
+        self.release_buttons();
+        self.config.controls.paused.store(false, Ordering::Relaxed);
+        self.redraw = true;
+    }
+
+    fn release_buttons(&mut self) {
+        self.held.clear();
+        self.config.controls.live.store(0, Ordering::Relaxed);
+    }
+
+    fn menu_press(&mut self, press: Press, event_loop: &ActiveEventLoop) {
+        let Some((menu, picture)) = &mut self.menu else {
+            return;
+        };
+        let outcome = menu.press(press, &mut self.config.settings);
+        if let (Outcome::Moved | Outcome::Changed, Some(font)) = (outcome, &self.config.menu_font) {
+            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            self.redraw = true;
+        }
+        match outcome {
+            Outcome::Changed => self.apply_settings(),
+            Outcome::Close => self.close_menu(),
+            Outcome::Quit => event_loop.exit(),
+            Outcome::None | Outcome::Moved => {}
+        }
+    }
+
+    /// Puts the settings into effect and saves them.
+    fn apply_settings(&mut self) {
+        let settings = self.config.settings;
+        self.config
+            .controls
+            .volume
+            .store(settings.volume, Ordering::Relaxed);
+        if let Some(g) = &self.graphics {
+            if g.window.fullscreen().is_some() != settings.fullscreen {
+                g.window
+                    .set_fullscreen(settings.fullscreen.then_some(Fullscreen::Borderless(None)));
+            }
+        }
+        if let Some(file) = &self.config.settings_file {
+            let saved = file
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(file, settings.to_text()));
+            if let Err(e) = saved {
+                eprintln!("-- the settings were not saved: {}: {e}", file.display());
+            }
+        }
+    }
+}
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -329,6 +433,7 @@ impl ApplicationHandler for App {
             .with_inner_size(size)
             .with_fullscreen(
                 self.config
+                    .settings
                     .fullscreen
                     .then_some(Fullscreen::Borderless(None)),
             );
@@ -383,37 +488,54 @@ impl ApplicationHandler for App {
             }
             // Shown again after being hidden or minimised: the picture that could not be drawn meanwhile.
             WindowEvent::Occluded(false) => self.redraw = true,
-            WindowEvent::Focused(false) => {
-                self.held.clear();
-                self.config.live.store(0, Ordering::Relaxed);
-            }
+            WindowEvent::Focused(false) => self.release_buttons(),
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
-                if code == KeyCode::Escape && event.state == ElementState::Pressed {
-                    event_loop.exit();
-                    return;
-                }
-                if code == KeyCode::F11 && event.state == ElementState::Pressed && !event.repeat {
-                    if let Some(g) = &self.graphics {
-                        let next = match g.window.fullscreen() {
-                            Some(_) => None,
-                            None => Some(Fullscreen::Borderless(None)),
-                        };
-                        g.window.set_fullscreen(next);
+                let pressed = event.state == ElementState::Pressed;
+                if code == KeyCode::F11 && pressed && !event.repeat {
+                    self.config.settings.fullscreen = !self.config.settings.fullscreen;
+                    self.apply_settings();
+                    if let (Some((menu, picture)), Some(font)) =
+                        (&mut self.menu, &self.config.menu_font)
+                    {
+                        *picture = crate::overlay::draw(font, menu, self.config.settings);
+                        self.redraw = true;
                     }
                     return;
                 }
-                match event.state {
-                    ElementState::Pressed => self.held.press(code),
-                    ElementState::Released => self.held.release(code),
+                if self.menu.is_some() {
+                    if let (true, Some(press)) = (pressed, press_for(code)) {
+                        self.menu_press(press, event_loop);
+                    }
+                    return;
                 }
-                self.config.live.store(self.held.bits(), Ordering::Relaxed);
+                if code == KeyCode::Escape && pressed {
+                    event_loop.exit();
+                    return;
+                }
+                if pressed {
+                    self.held.press(code);
+                } else {
+                    self.held.release(code);
+                }
+                if pressed && !event.repeat && opens_menu(code, self.held.bits()) {
+                    self.open_menu();
+                    if self.menu.is_some() {
+                        return;
+                    }
+                }
+                self.config
+                    .controls
+                    .live
+                    .store(self.held.bits(), Ordering::Relaxed);
             }
             WindowEvent::RedrawRequested => {
                 self.redraw = match (&mut self.graphics, &self.scene) {
-                    (Some(g), Some(scene)) => g.draw(scene),
+                    (Some(g), Some(scene)) => {
+                        g.draw(scene, self.menu.as_ref().map(|(_, picture)| picture))
+                    }
                     _ => false,
                 };
                 // Only a picture that was handed to the surface counts; one that could not be (hidden window, no
@@ -462,6 +584,7 @@ pub fn run(config: Config) -> Result<(), String> {
         cadence: std::env::var_os("MURAMASA_PLAYER_CADENCE").map(|_| Cadence::default()),
         graphics: None,
         held: Held::default(),
+        menu: None,
         scene: None,
         redraw: false,
         failure: None,
@@ -475,6 +598,25 @@ pub fn run(config: Config) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f1_or_start_and_select_together_open_the_menu() {
+        let mut held = Held::default();
+        assert!(opens_menu(KeyCode::F1, held.bits()));
+        held.press(KeyCode::Enter);
+        assert!(!opens_menu(KeyCode::Enter, held.bits()));
+        held.press(KeyCode::ShiftRight);
+        assert!(opens_menu(KeyCode::ShiftRight, held.bits()));
+        // Another key pressed while both are held does not open it again.
+        assert!(!opens_menu(KeyCode::KeyX, held.bits()));
+    }
+
+    #[test]
+    fn escape_goes_back_in_the_menu() {
+        assert_eq!(press_for(KeyCode::Escape), Some(Press::Back));
+        assert_eq!(press_for(KeyCode::KeyX), Some(Press::Confirm));
+        assert_eq!(press_for(KeyCode::KeyA), None);
+    }
 
     #[test]
     fn a_gap_of_n_refreshes_is_counted_under_n() {
