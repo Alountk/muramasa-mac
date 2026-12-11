@@ -7,10 +7,11 @@
 //! again from a font of the user's system, each glyph fitted to the box the original filled (so the game's spacing
 //! stays right), and every other cell is enlarged from its own texels.
 
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
 
 use ab_glyph::{Font as _, FontVec, PxScale};
 
+use crate::lettering::weights;
 use crate::Texture;
 
 const ATLAS: usize = 1024;
@@ -216,17 +217,6 @@ fn shade(cover: &[f32]) -> Vec<[u8; 4]> {
         .collect()
 }
 
-/// The Catmull-Rom weights of the four texels around a point `t` of the way from the second to the third.
-fn weights(t: f32) -> [f32; 4] {
-    let (t2, t3) = (t * t, t * t * t);
-    [
-        0.5 * (-t3 + 2.0 * t2 - t),
-        0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
-        0.5 * (-3.0 * t3 + 4.0 * t2 + t),
-        0.5 * (t3 - t2),
-    ]
-}
-
 /// A cell enlarged from its own texels (Catmull-Rom, colour weighted by alpha, never reading the neighbour cells):
 /// across first, then down, so each texel of the result takes eight multiplications and not sixteen.
 fn enlarge(texture: &Texture, column: usize, row: usize) -> Vec<[u8; 4]> {
@@ -284,45 +274,6 @@ fn enlarge(texture: &Texture, column: usize, row: usize) -> Vec<[u8; 4]> {
     out
 }
 
-/// The font installed with [`sharpen_text_with`].
-static FONT: OnceLock<Font> = OnceLock::new();
-/// The atlases redrawn so far, by the hash of their decoded pixels (so that the same bytes read another way are drawn
-/// anew): the texture cache is per thread and starts again when it is full, and the drawing is not done twice.
-static REDRAWN: Mutex<Vec<(u64, Texture)>> = Mutex::new(Vec::new());
-/// The game has three font files; more entries than this means the same one keeps being rewritten.
-const KEPT: usize = 4;
-
-/// The texture decoder hands out the game's font atlas redrawn with `font`. Call it before any texture is decoded (a
-/// thread that has decoded the atlas already keeps what it has). The first call wins.
-pub fn sharpen_text_with(font: Font) {
-    let _ = FONT.set(font);
-}
-
-/// `texture`, or its redrawn form when it is the font atlas and a font is installed.
-pub(crate) fn sharpened(texture: Texture) -> Texture {
-    let Some(font) = FONT.get() else {
-        return texture;
-    };
-    if !is_font_atlas(&texture) {
-        return texture;
-    }
-    let pixels = crate::texture::fingerprint(&texture.rgba);
-    let mut redrawn = REDRAWN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, big)) = redrawn.iter().find(|(hash, _)| *hash == pixels) {
-        // The filter is the caller's, not the one the atlas was first bound with.
-        return Texture {
-            linear: texture.linear,
-            ..big.clone()
-        };
-    }
-    let big = redraw_font_atlas(&texture, Some(font));
-    if redrawn.len() == KEPT {
-        redrawn.remove(0);
-    }
-    redrawn.push((pixels, big.clone()));
-    big
-}
-
 /// One row of cells of the big atlas.
 fn redraw_row(texture: &Texture, font: Option<&Font>, row: usize, strip: &mut [u8]) {
     let side = ATLAS * SCALE;
@@ -346,21 +297,8 @@ fn redraw_row(texture: &Texture, font: Option<&Font>, row: usize, strip: &mut [u
 pub fn redraw_font_atlas(texture: &Texture, font: Option<&Font>) -> Texture {
     let side = ATLAS * SCALE;
     let mut rgba = vec![0u8; side * side * 4];
-    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let strips = Mutex::new(rgba.chunks_mut(side * BIG_CELL * 4).enumerate());
-    std::thread::scope(|scope| {
-        for _ in 0..cores {
-            scope.spawn(|| loop {
-                let next = strips
-                    .lock()
-                    .expect("no worker panics with the lock")
-                    .next();
-                let Some((row, strip)) = next else {
-                    break;
-                };
-                redraw_row(texture, font, row, strip);
-            });
-        }
+    crate::parallel_strips(&mut rgba, side * BIG_CELL * 4, |row, strip| {
+        redraw_row(texture, font, row, strip);
     });
     Texture {
         width: side,

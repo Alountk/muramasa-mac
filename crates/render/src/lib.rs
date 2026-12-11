@@ -9,11 +9,36 @@
 //! coordinates are scaled by the floats at 16..18, a tint is at 18..22, and fragment programs are replaced by
 //! "texture times vertex colour times tint, alpha blended", because the GXP instruction encoding is not decoded.
 mod font;
+mod lettering;
 mod png;
+mod sharp;
 mod texture;
 
 #[doc(hidden)]
-pub use font::{is_font_atlas, redraw_font_atlas, sharpen_text_with, Font};
+pub use font::{is_font_atlas, redraw_font_atlas, Font};
+pub use lettering::{is_lettering, redraw_lettering};
+pub use sharp::sharpen_text_with;
+
+/// Calls `draw(n, strip)` for every `size`-byte strip of `pixels` (the last may be shorter), sharing the strips among
+/// the processor's cores.
+fn parallel_strips(pixels: &mut [u8], size: usize, draw: impl Fn(usize, &mut [u8]) + Sync) {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let strips = std::sync::Mutex::new(pixels.chunks_mut(size).enumerate());
+    std::thread::scope(|scope| {
+        for _ in 0..cores {
+            scope.spawn(|| loop {
+                let next = strips
+                    .lock()
+                    .expect("no worker panics with the lock")
+                    .next();
+                let Some((n, strip)) = next else {
+                    break;
+                };
+                draw(n, strip);
+            });
+        }
+    });
+}
 pub use png::{adler32, crc32};
 
 pub use png::encode as encode_png;
