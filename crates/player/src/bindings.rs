@@ -1,5 +1,6 @@
 //! Which key and which button of a controller press each button of the console, as the user has set them. The
 //! settings menu has its own fixed keys, so no mapping can lock anybody out of it.
+use crate::drawing::Controller;
 use gilrs::Button;
 use kernel::button;
 use winit::keyboard::KeyCode;
@@ -101,23 +102,28 @@ const KEYS: &[(KeyCode, &str)] = &[
 
 /// The buttons of a controller that can be mapped, by where they are: their names in the settings file and on
 /// screen.
-const PAD_BUTTONS: [(Button, &str, &str); 16] = [
-    (Button::South, "south", "Cross"),
-    (Button::East, "east", "Circle"),
-    (Button::West, "west", "Square"),
-    (Button::North, "north", "Triangle"),
-    (Button::DPadUp, "dpad_up", "D-pad up"),
-    (Button::DPadDown, "dpad_down", "D-pad down"),
-    (Button::DPadLeft, "dpad_left", "D-pad left"),
-    (Button::DPadRight, "dpad_right", "D-pad right"),
-    (Button::LeftTrigger, "l1", "L1"),
-    (Button::LeftTrigger2, "l2", "L2"),
-    (Button::RightTrigger, "r1", "R1"),
-    (Button::RightTrigger2, "r2", "R2"),
-    (Button::LeftThumb, "l3", "L3"),
-    (Button::RightThumb, "r3", "R3"),
-    (Button::Start, "start", "Options"),
-    (Button::Select, "select", "Share"),
+const PAD_BUTTONS: [(Button, &str, &str, &str); 16] = [
+    (Button::South, "south", "Cross", "A"),
+    (Button::East, "east", "Circle", "B"),
+    (Button::West, "west", "Square", "X"),
+    (Button::North, "north", "Triangle", "Y"),
+    (Button::DPadUp, "dpad_up", "D-pad up", "D-pad up"),
+    (Button::DPadDown, "dpad_down", "D-pad down", "D-pad down"),
+    (Button::DPadLeft, "dpad_left", "D-pad left", "D-pad left"),
+    (
+        Button::DPadRight,
+        "dpad_right",
+        "D-pad right",
+        "D-pad right",
+    ),
+    (Button::LeftTrigger, "l1", "L1", "LB"),
+    (Button::LeftTrigger2, "l2", "L2", "LT"),
+    (Button::RightTrigger, "r1", "R1", "RB"),
+    (Button::RightTrigger2, "r2", "R2", "RT"),
+    (Button::LeftThumb, "l3", "L3", "LS"),
+    (Button::RightThumb, "r3", "R3", "RS"),
+    (Button::Start, "start", "Options", "Menu"),
+    (Button::Select, "select", "Share", "View"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,12 +252,15 @@ impl Bindings {
     }
 
     /// The names of the controller's buttons of an action; a dash when it has none.
-    pub fn pad_names(&self, action: usize) -> String {
+    pub fn pad_names(&self, action: usize, controller: Controller) -> String {
         let names: Vec<&str> = self
             .pad_buttons(action)
             .into_iter()
             .filter_map(|wanted| PAD_BUTTONS.iter().find(|(b, ..)| *b == wanted))
-            .map(|(.., name)| *name)
+            .map(|(_, _, playstation, xbox)| match controller {
+                Controller::PlayStation => *playstation,
+                Controller::Xbox => *xbox,
+            })
             .collect();
         if names.is_empty() {
             "-".to_string()
@@ -266,7 +275,7 @@ impl Bindings {
         for ((_, action, _), key) in ACTIONS.iter().zip(self.keys) {
             text += &format!("key.{action}={key:?}\n");
         }
-        for ((_, name, _), bits) in PAD_BUTTONS.iter().zip(self.pad) {
+        for ((_, name, ..), bits) in PAD_BUTTONS.iter().zip(self.pad) {
             let action = ACTIONS
                 .iter()
                 .find(|(b, ..)| *b == bits)
@@ -293,7 +302,7 @@ impl Bindings {
                 self.keys[at] = *key;
             }
         } else if let Some(button) = name.strip_prefix("pad.") {
-            let Some(at) = PAD_BUTTONS.iter().position(|(_, n, _)| *n == button) else {
+            let Some(at) = PAD_BUTTONS.iter().position(|(_, n, ..)| *n == button) else {
                 return;
             };
             if value == "none" {
@@ -340,7 +349,9 @@ mod tests {
             assert_eq!(b.pad(pad), console, "{pad:?}");
         }
         assert_eq!(b.pad(Button::Mode), 0);
-        assert_eq!(b.pad_names(action("l1")), "L1, L2");
+        assert_eq!(b.pad_names(action("l1"), Controller::PlayStation), "L1, L2");
+        assert_eq!(b.pad_names(action("l1"), Controller::Xbox), "LB, LT");
+        assert_eq!(b.pad_names(action("start"), Controller::Xbox), "Menu");
         assert_eq!(b.key_name(action("select")), "Right Shift");
     }
 
@@ -366,7 +377,7 @@ mod tests {
         assert_eq!(b.pad(Button::West), button::CROSS);
         // An unused button takes the action from both shoulders.
         assert!(b.bind_pad(action("l1"), Button::LeftThumb));
-        assert_eq!(b.pad_names(action("l1")), "L3");
+        assert_eq!(b.pad_names(action("l1"), Controller::PlayStation), "L3");
         assert!(!b.bind_pad(action("l1"), Button::Mode));
     }
 
@@ -378,7 +389,7 @@ mod tests {
         // A free button, or one of two that do the same, can be taken.
         assert!(b.bind_pad(action("stick_up"), Button::LeftThumb));
         assert!(b.bind_pad(action("stick_down"), Button::LeftTrigger2));
-        assert_eq!(b.pad_names(action("l1")), "L1");
+        assert_eq!(b.pad_names(action("l1"), Controller::PlayStation), "L1");
     }
 
     #[test]
