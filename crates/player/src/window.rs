@@ -678,8 +678,10 @@ mod tests {
             settings: Settings::default(),
             saved: Settings::default(),
             settings_file: None,
+            menu: Menu::default(),
             menu_font: Some(font),
             controls: Controls {
+                translation: None,
                 live: Arc::default(),
                 paused: paused.clone(),
                 volume: Arc::default(),
