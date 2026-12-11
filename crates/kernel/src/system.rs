@@ -33,6 +33,7 @@ pub const SCE_TOUCH_SET_SAMPLING_STATE: u32 = 0x1b9c_5d14;
 pub const SCE_TOUCH_ENABLE_TOUCH_FORCE: u32 = 0xb183_70c2;
 pub const SCE_TOUCH_GET_PANEL_INFO: u32 = 0x10a2_ca25;
 pub const SCE_RTC_GET_CURRENT_CLOCK_LOCAL_TIME: u32 = 0x0572_eddc;
+pub const SCE_NP_TROPHY_UNLOCK_TROPHY: u32 = 0xb397_aa24;
 pub const SCE_NP_TROPHY_CREATE_HANDLE: u32 = 0x4ebc_6977;
 pub const SCE_NP_TROPHY_DESTROY_HANDLE: u32 = 0xff14_2071;
 pub const SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE: u32 = 0xc8d2_a4de;
@@ -137,14 +138,26 @@ impl Kernel {
                 write(memory, a0, TROPHY_HANDLE)?;
                 Res::Ret(0)
             }
-            // `sceNpTrophyGetTrophyUnlockState(context, handle, flags, uint32_t *count)`: nothing is unlocked, so
-            // the flag array (128 bits) is clear and the count is 0.
+            // `sceNpTrophyGetTrophyUnlockState(context, handle, flags, uint32_t *count)`: the flag array (128 bits)
+            // has a bit for each trophy unlocked, and the count is how many.
             SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE => {
                 // Both outputs are checked before either is written.
                 memory.read(a2, 16).map_err(Error::Memory)?;
                 memory.read(a3, 4).map_err(Error::Memory)?;
-                memory.write(a2, &[0; 16]).map_err(Error::Memory)?;
-                write(memory, a3, 0)?;
+                memory.write(a2, &self.trophies).map_err(Error::Memory)?;
+                let count: u32 = self.trophies.iter().map(|b| b.count_ones()).sum();
+                write(memory, a3, count)?;
+                Res::Ret(0)
+            }
+            // `sceNpTrophyUnlockTrophy(context, handle, trophyId, SceNpTrophyId *platinumId)`: the trophy is
+            // kept; this game's set has no platinum trophy, which is `-1`. An id past the 128 the state holds is
+            // accepted and not recorded.
+            SCE_NP_TROPHY_UNLOCK_TROPHY => {
+                if a3 != 0 {
+                    memory.read(a3, 4).map_err(Error::Memory)?;
+                    write(memory, a3, u32::MAX)?;
+                }
+                self.unlock_trophy(a2);
                 Res::Ret(0)
             }
             // `sceAppUtilSaveDataSlotGetParam(slotId, param, mountPoint)`: there is no save data yet.

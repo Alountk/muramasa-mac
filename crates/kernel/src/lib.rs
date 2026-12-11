@@ -202,6 +202,9 @@ pub struct Kernel {
     draws: draw::Draws,
     /// The trophy set-up dialog has been initialised.
     trophy_dialog: bool,
+    /// The trophies unlocked, one bit each (bit n of the byte n / 8), as `sceNpTrophyGetTrophyUnlockState` shows
+    /// them; kept in `trophies.bin` of the save folder when there is one.
+    trophies: [u8; 16],
     ngs: ngs::Ngs,
     /// Per thread, the registers saved at each kernel call that is calling a guest function, innermost last.
     guest_calls: HashMap<u32, Vec<(Cpu, Option<ngs::Resume>)>>,
@@ -274,6 +277,7 @@ impl Kernel {
             patchers: patcher::Patchers::default(),
             draws: draw::Draws::default(),
             trophy_dialog: false,
+            trophies: [0; 16],
             process_param: None,
             tls: HashMap::new(),
             lw_mutexes: HashMap::new(),

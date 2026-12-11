@@ -63,10 +63,30 @@ fn c_string(memory: &Memory, mut at: u32) -> Result<Option<String>, Error> {
 }
 
 impl Kernel {
+    /// Records trophy `id` as unlocked, and keeps the set with the save data when there is a folder for it.
+    pub(crate) fn unlock_trophy(&mut self, id: u32) {
+        let Some(byte) = self.trophies.get_mut(id as usize / 8) else {
+            return;
+        };
+        let bit = 1 << (id % 8);
+        if *byte & bit != 0 {
+            return;
+        }
+        *byte |= bit;
+        if let Some(root) = &self.save_root {
+            let _ = std::fs::write(root.join("trophies.bin"), self.trophies);
+        }
+    }
+
     /// Keeps the game's save data under `root` (created when needed) and makes `savedata0:` read from it.
     pub fn set_save_root(&mut self, root: PathBuf) -> std::io::Result<()> {
         std::fs::create_dir_all(root.join("files"))?;
         std::fs::create_dir_all(root.join("slots"))?;
+        if let Ok(kept) = std::fs::read(root.join("trophies.bin")) {
+            if kept.len() == self.trophies.len() {
+                self.trophies.copy_from_slice(&kept);
+            }
+        }
         self.mount("savedata0", vec![root.join("files")]);
         self.save_root = Some(root);
         Ok(())
