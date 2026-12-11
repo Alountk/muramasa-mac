@@ -267,6 +267,13 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     let data = memory.read(addr, len).ok()?;
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
+        let text_changes = crate::sharp::changes();
+        if cache.text_changes != text_changes {
+            *cache = Cache {
+                text_changes,
+                ..Cache::default()
+            };
+        }
         // The hash of `data`, once it has been worked out.
         let mut known = None;
         if let Some(entry) = cache.entries.get_mut(&words) {
@@ -329,6 +336,8 @@ struct Cached {
 struct Cache {
     entries: std::collections::HashMap<[u32; 4], Cached>,
     bytes: usize,
+    /// The switches of the redrawn text when the entries were decoded.
+    text_changes: u64,
 }
 
 #[cfg(test)]

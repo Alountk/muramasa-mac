@@ -2,12 +2,20 @@
 
 /// Volume goes from silence to this, the game's sound as it is.
 pub const FULL_VOLUME: u32 = 10;
+/// The resolution setting that follows the window's own pixels.
+pub const MATCH_WINDOW: u32 = 0;
+/// The most times the game's 960 x 544 the picture can be drawn at.
+pub const MOST_RESOLUTION: u32 = 8;
 
 /// What is remembered between runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub volume: u32,
     pub fullscreen: bool,
+    /// [`MATCH_WINDOW`], or how many times the game's 960 x 544 the picture is drawn at.
+    pub resolution: u32,
+    /// Whether the game's text is redrawn sharper.
+    pub sharp_text: bool,
 }
 
 impl Default for Settings {
@@ -15,6 +23,8 @@ impl Default for Settings {
         Settings {
             volume: FULL_VOLUME,
             fullscreen: false,
+            resolution: MATCH_WINDOW,
+            sharp_text: true,
         }
     }
 }
@@ -39,14 +49,51 @@ impl Settings {
                         settings.fullscreen = v;
                     }
                 }
+                ("resolution", v) => {
+                    if let Ok(v) = v.parse::<u32>() {
+                        settings.resolution = v.min(MOST_RESOLUTION);
+                    }
+                }
+                ("sharp_text", v) => {
+                    if let Ok(v) = v.parse() {
+                        settings.sharp_text = v;
+                    }
+                }
                 _ => {}
             }
         }
         settings
     }
 
+    /// Takes into the saved settings what the user changed from `before` to `after`, and nothing else: what the
+    /// environment forced for one session is not saved as the user's choice.
+    pub fn take_changes(&mut self, before: Settings, after: Settings) {
+        // Taken apart field by field, so that a new setting cannot be left out.
+        let Settings {
+            volume,
+            fullscreen,
+            resolution,
+            sharp_text,
+        } = after;
+        if volume != before.volume {
+            self.volume = volume;
+        }
+        if fullscreen != before.fullscreen {
+            self.fullscreen = fullscreen;
+        }
+        if resolution != before.resolution {
+            self.resolution = resolution;
+        }
+        if sharp_text != before.sharp_text {
+            self.sharp_text = sharp_text;
+        }
+    }
+
     pub fn to_text(self) -> String {
-        format!("volume={}\nfullscreen={}\n", self.volume, self.fullscreen)
+        format!(
+            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\n",
+            self.volume, self.fullscreen, self.resolution, self.sharp_text
+        )
     }
 }
 
@@ -54,11 +101,20 @@ impl Settings {
 pub enum Row {
     Volume,
     Fullscreen,
+    Resolution,
+    SharpText,
     Resume,
     Quit,
 }
 
-pub const ROWS: [Row; 4] = [Row::Volume, Row::Fullscreen, Row::Resume, Row::Quit];
+pub const ROWS: [Row; 6] = [
+    Row::Volume,
+    Row::Fullscreen,
+    Row::Resolution,
+    Row::SharpText,
+    Row::Resume,
+    Row::Quit,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
@@ -101,9 +157,25 @@ impl Menu {
             (Press::Confirm, Row::Quit) => Outcome::Quit,
             (Press::Up, _) => self.step(ROWS.len() - 1),
             (Press::Down, _) => self.step(1),
-            (Press::Left, Row::Volume) => set_volume(settings, settings.volume.saturating_sub(1)),
+            (Press::Left, Row::Volume) => {
+                let lower = settings.volume.saturating_sub(1);
+                set(&mut settings.volume, lower)
+            }
             (Press::Right, Row::Volume) => {
-                set_volume(settings, (settings.volume + 1).min(FULL_VOLUME))
+                let higher = (settings.volume + 1).min(FULL_VOLUME);
+                set(&mut settings.volume, higher)
+            }
+            (Press::Left, Row::Resolution) => {
+                let lower = settings.resolution.saturating_sub(1);
+                set(&mut settings.resolution, lower)
+            }
+            (Press::Right, Row::Resolution) => {
+                let higher = (settings.resolution + 1).min(MOST_RESOLUTION);
+                set(&mut settings.resolution, higher)
+            }
+            (Press::Left | Press::Right | Press::Confirm, Row::SharpText) => {
+                settings.sharp_text = !settings.sharp_text;
+                Outcome::Changed
             }
             (Press::Left | Press::Right | Press::Confirm, Row::Fullscreen) => {
                 settings.fullscreen = !settings.fullscreen;
@@ -119,17 +191,43 @@ impl Menu {
     }
 }
 
-fn set_volume(settings: &mut Settings, volume: u32) -> Outcome {
-    if settings.volume == volume {
+fn set(setting: &mut u32, value: u32) -> Outcome {
+    if *setting == value {
         return Outcome::None;
     }
-    settings.volume = volume;
+    *setting = value;
     Outcome::Changed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn left_and_right_walk_the_resolutions_from_the_window_s_own() {
+        let mut menu = on(Row::Resolution);
+        let mut s = Settings::default();
+        assert_eq!(s.resolution, MATCH_WINDOW);
+        assert_eq!(menu.press(Press::Left, &mut s), Outcome::None);
+        assert_eq!(menu.press(Press::Right, &mut s), Outcome::Changed);
+        assert_eq!(s.resolution, 1);
+        s.resolution = MOST_RESOLUTION;
+        assert_eq!(menu.press(Press::Right, &mut s), Outcome::None);
+        assert_eq!(menu.press(Press::Left, &mut s), Outcome::Changed);
+        assert_eq!(s.resolution, MOST_RESOLUTION - 1);
+    }
+
+    #[test]
+    fn enhanced_text_switches_with_left_right_or_confirm() {
+        let mut menu = on(Row::SharpText);
+        let mut s = Settings::default();
+        assert!(s.sharp_text);
+        for press in [Press::Left, Press::Right, Press::Confirm] {
+            let before = s.sharp_text;
+            assert_eq!(menu.press(press, &mut s), Outcome::Changed);
+            assert_eq!(s.sharp_text, !before);
+        }
+    }
 
     fn on(row: Row) -> Menu {
         Menu {
@@ -142,6 +240,8 @@ mod tests {
         let saved = Settings {
             volume: 3,
             fullscreen: true,
+            resolution: 4,
+            sharp_text: false,
         };
         assert_eq!(Settings::parse(&saved.to_text()), saved);
     }
@@ -151,12 +251,50 @@ mod tests {
         assert_eq!(
             Settings::parse("volume=loud\nfullscreen=true\nlanguage=xx\nrubbish"),
             Settings {
-                volume: FULL_VOLUME,
                 fullscreen: true,
+                ..Settings::default()
             }
         );
         assert_eq!(Settings::parse("volume=99").volume, FULL_VOLUME);
+        assert_eq!(Settings::parse("resolution=99").resolution, MOST_RESOLUTION);
         assert_eq!(Settings::parse(""), Settings::default());
+    }
+
+    #[test]
+    fn only_what_the_user_changes_is_saved() {
+        let mut saved = Settings::default();
+        // The environment starts this session in full screen and with the game's own text.
+        let session = Settings {
+            fullscreen: true,
+            sharp_text: false,
+            ..saved
+        };
+        let quieter = Settings {
+            volume: 3,
+            ..session
+        };
+        saved.take_changes(session, quieter);
+        assert_eq!(
+            saved,
+            Settings {
+                volume: 3,
+                ..Settings::default()
+            }
+        );
+        // Changed by hand, it is the user's choice.
+        let windowed = Settings {
+            fullscreen: false,
+            resolution: 2,
+            ..quieter
+        };
+        saved.take_changes(quieter, windowed);
+        assert_eq!((saved.fullscreen, saved.resolution), (false, 2));
+        let sharp = Settings {
+            sharp_text: true,
+            ..windowed
+        };
+        saved.take_changes(windowed, sharp);
+        assert!(saved.sharp_text);
     }
 
     #[test]

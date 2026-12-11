@@ -17,7 +17,7 @@ mod texture;
 #[doc(hidden)]
 pub use font::{is_font_atlas, redraw_font_atlas, Font};
 pub use lettering::{is_lettering, redraw_lettering};
-pub use sharp::sharpen_text_with;
+pub use sharp::{sharpen_text_with, show_sharp_text};
 
 /// Calls `draw(n, strip)` for every `size`-byte strip of `pixels` (the last may be shorter), sharing the strips among
 /// the processor's cores.

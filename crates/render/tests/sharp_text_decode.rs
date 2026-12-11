@@ -2,7 +2,7 @@
 //! installed font is for the whole process.
 
 use loader::Memory;
-use render::{decode_texture, sharpen_text_with, Font};
+use render::{decode_texture, sharpen_text_with, show_sharp_text, Font};
 
 /// A linear `U8U8U8U8` texture of `side` x `side` texels at `ADDRESS`.
 const ADDRESS: u32 = 0x10_0000;
@@ -84,4 +84,11 @@ fn the_font_atlas_is_decoded_at_four_times_its_size_once_a_font_is_installed() {
     assert_eq!(decode_texture(words(256), &other).unwrap().width, 1024);
     // Any other texture is left as it is.
     assert_eq!(decode_texture(words(512), &memory).unwrap().width, 512);
+    // Switched off while running, a texture already decoded is the game's own again; switched back on, it is the
+    // redrawn one, not drawn a second time.
+    show_sharp_text(false);
+    assert_eq!(decode_texture(words(1024), &memory).unwrap().width, 1024);
+    show_sharp_text(true);
+    let back = decode_texture(words(1024), &memory).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first.rgba, &back.rgba));
 }
