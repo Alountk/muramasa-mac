@@ -1,6 +1,6 @@
 //! How the settings menu looks: a panel drawn into a picture that is laid over the paused game. What the menu does
 //! is in `menu.rs`, so this look can be replaced without touching it.
-use crate::menu::{Menu, Row, Settings, FULL_VOLUME, ROWS};
+use crate::menu::{Menu, Row, Settings, FULL_VOLUME, MATCH_WINDOW, ROWS};
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
 
 /// Twice the game's picture, so the text stays sharp in a large window.
@@ -15,9 +15,9 @@ const TEXT: [u8; 4] = [236, 232, 222, 255];
 const FAINT: [u8; 4] = [160, 156, 148, 255];
 
 const LEFT: usize = 460;
-const TOP: usize = 190;
+const TOP: usize = 94;
 const PANEL_WIDTH: usize = 1000;
-const PANEL_HEIGHT: usize = 708;
+const PANEL_HEIGHT: usize = 900;
 const ROW_HEIGHT: usize = 96;
 const FIRST_ROW: usize = TOP + 190;
 
@@ -70,8 +70,26 @@ fn label(row: Row) -> &'static str {
     match row {
         Row::Volume => "Volume",
         Row::Fullscreen => "Full screen",
+        Row::Resolution => "Resolution",
+        Row::SharpText => "Enhanced text",
         Row::Resume => "Resume",
         Row::Quit => "Quit game",
+    }
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "On"
+    } else {
+        "Off"
+    }
+}
+
+fn resolution(times: u32) -> String {
+    if times == MATCH_WINDOW {
+        "Auto".to_string()
+    } else {
+        format!("{times}x  {} × {}", 960 * times, 544 * times)
     }
 }
 
@@ -93,7 +111,7 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
         let baseline = (top + 58) as f32;
         canvas.write(font, 48.0, x, baseline, TEXT, label(row));
         let value = LEFT + 560;
-        match row {
+        let shown = match row {
             Row::Volume => {
                 for step in 0..FULL_VOLUME {
                     let colour = if step < settings.volume {
@@ -103,13 +121,14 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
                     };
                     canvas.fill(value + step as usize * 34, top + 24, 24, 36, colour);
                 }
+                continue;
             }
-            Row::Fullscreen => {
-                let state = if settings.fullscreen { "On" } else { "Off" };
-                canvas.write(font, 48.0, value as f32, baseline, TEXT, state);
-            }
-            Row::Resume | Row::Quit => {}
-        }
+            Row::Fullscreen => on_off(settings.fullscreen).to_string(),
+            Row::Resolution => resolution(settings.resolution),
+            Row::SharpText => on_off(settings.sharp_text).to_string(),
+            Row::Resume | Row::Quit => continue,
+        };
+        canvas.write(font, 48.0, value as f32, baseline, TEXT, &shown);
     }
     canvas.write(
         font,

@@ -22,9 +22,10 @@ Branches: one per task, squash-merged to `main` in order. Tests: `cargo test` (R
 
 ## Tasks
 
-- [ ] T1 (S1, S2, S3 volume and full screen, S6, S7) menu, pause, overlay, saved settings. Inline. Tests and a
-  smoke run pass; opening the menu in game is for the user to check.
-- [ ] T2 (S3 resolution, S4) resolution and enhanced text while playing. Inline.
+- [x] T1 (S1, S2, S3 volume and full screen, S6, S7) menu, pause, overlay, saved settings. Inline. PR #134; the
+  user tried it in game ("perfecto", 2026-12-11).
+- [ ] T2 (S3 resolution, S4) resolution and enhanced text while playing. Inline. Tests pass; in game is for the
+  user to check.
 - [ ] T3 (S5) language. Inline.
 
 ## Log

@@ -38,8 +38,8 @@
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
 //! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, Escape = quit.
 //!
-//! F1, or Start and Select together, opens the settings menu (pre-beta) and pauses the game: volume and full screen,
-//! remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
+//! F1, or Start and Select together, opens the settings menu (pre-beta) and pauses the game: volume, full screen,
+//! resolution and enhanced text, remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
 //! choose and change, X confirms, and Z, Escape or F1 go back to the game.
 mod audio;
 mod menu;
@@ -89,6 +89,10 @@ fn main() {
         .and_then(|f| std::fs::read_to_string(f).ok())
         .map_or_else(menu::Settings::default, |t| menu::Settings::parse(&t));
     settings.fullscreen |= std::env::var_os("MURAMASA_PLAYER_FULLSCREEN").is_some();
+    if std::env::var("MURAMASA_SHARP_TEXT").ok().as_deref() == Some("0") {
+        settings.sharp_text = false;
+    }
+    render::show_sharp_text(settings.sharp_text);
     let controls = Controls {
         live: Arc::new(AtomicU32::new(0)),
         paused: Arc::new(AtomicBool::new(false)),
@@ -101,11 +105,8 @@ fn main() {
     let (gpu_tx, gpu_rx) = std::sync::mpsc::channel();
     let gpu_rx =
         (std::env::var("MURAMASA_PLAYER_RENDER").as_deref() != Ok("cpu")).then_some(gpu_rx);
-    if let Some(file) = text_font(
-        std::env::var("MURAMASA_SHARP_TEXT").ok().as_deref(),
-        std::env::var_os("MURAMASA_FONT"),
-        gpu_rx.is_none(),
-    ) {
+    // The font is loaded even with enhanced text off, so the menu can switch it on.
+    if let Some(file) = text_font(std::env::var_os("MURAMASA_FONT"), gpu_rx.is_none()) {
         sharpen_text(&file);
     }
 
@@ -211,14 +212,10 @@ fn menu_font(named: Option<std::ffi::OsString>) -> Option<ab_glyph::FontVec> {
 /// The serif font every Mac ships, close to the one the game's text was drawn from.
 const SYSTEM_SERIF: &str = "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf";
 
-/// The font file the game's text is to be redrawn with, from `MURAMASA_SHARP_TEXT` and `MURAMASA_FONT`; `None`
-/// leaves the game's own text, as does drawing at the game's size on the CPU.
-fn text_font(
-    sharp: Option<&str>,
-    font: Option<std::ffi::OsString>,
-    on_cpu: bool,
-) -> Option<PathBuf> {
-    if on_cpu || sharp == Some("0") {
+/// The font file the game's text is to be redrawn with, from `MURAMASA_FONT`; `None` when drawing at the game's
+/// size on the CPU, which keeps the game's own text.
+fn text_font(font: Option<std::ffi::OsString>, on_cpu: bool) -> Option<PathBuf> {
+    if on_cpu {
         return None;
     }
     Some(font.map_or_else(|| PathBuf::from(SYSTEM_SERIF), PathBuf::from))
@@ -1158,16 +1155,12 @@ mod tests {
 
     #[test]
     fn text_is_redrawn_with_the_system_serif_unless_told_otherwise() {
+        assert_eq!(text_font(None, false), Some(PathBuf::from(SYSTEM_SERIF)));
         assert_eq!(
-            text_font(None, None, false),
-            Some(PathBuf::from(SYSTEM_SERIF))
-        );
-        assert_eq!(
-            text_font(Some("1"), Some("mine.ttf".into()), false),
+            text_font(Some("mine.ttf".into()), false),
             Some(PathBuf::from("mine.ttf"))
         );
-        assert_eq!(text_font(Some("0"), Some("mine.ttf".into()), false), None);
-        assert_eq!(text_font(None, None, true), None);
+        assert_eq!(text_font(None, true), None);
     }
 
     #[test]

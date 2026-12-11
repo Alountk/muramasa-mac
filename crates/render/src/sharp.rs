@@ -1,12 +1,16 @@
 //! The textures that carry text are drawn again, larger, as they are decoded: the serif font ([`crate::font`]) and
 //! the brush lettering ([`crate::lettering`]).
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::{is_font_atlas, is_lettering, redraw_font_atlas, redraw_lettering, Font, Texture};
 
 /// The font installed with [`sharpen_text_with`].
 static FONT: OnceLock<Font> = OnceLock::new();
+/// Whether the installed font is in use ([`show_sharp_text`]), and how many times that has changed.
+static SHOWN: AtomicBool = AtomicBool::new(true);
+static CHANGES: AtomicU64 = AtomicU64::new(0);
 /// The textures redrawn so far, the oldest first, by the hash of their decoded pixels (so that the same bytes read
 /// another way are drawn anew): the texture cache is per thread and starts again when it is full, and the drawing is
 /// not done twice.
@@ -24,14 +28,27 @@ pub fn sharpen_text_with(font: Font) {
     let _ = FONT.set(font);
 }
 
-/// Whether a font is installed, so text is being redrawn.
-pub(crate) fn is_on() -> bool {
-    FONT.get().is_some()
+/// Switches the redrawn text on or off while the game runs (it is on once a font is installed). Textures decoded
+/// from here on follow, those already decoded included.
+pub fn show_sharp_text(show: bool) {
+    if SHOWN.swap(show, Ordering::Relaxed) != show {
+        CHANGES.fetch_add(1, Ordering::Release);
+    }
 }
 
-/// `texture`, or its redrawn form when it carries text and a font is installed.
+/// Counts the switches of [`show_sharp_text`]: a cache of decoded textures from an earlier count is out of date.
+pub(crate) fn changes() -> u64 {
+    CHANGES.load(Ordering::Acquire)
+}
+
+/// Whether text is being redrawn: a font is installed and switched on.
+pub(crate) fn is_on() -> bool {
+    FONT.get().is_some() && SHOWN.load(Ordering::Relaxed)
+}
+
+/// `texture`, or its redrawn form when it carries text and the text is being redrawn.
 pub(crate) fn sharpened(texture: Texture) -> Texture {
-    let Some(font) = FONT.get() else {
+    let Some(font) = FONT.get().filter(|_| is_on()) else {
         return texture;
     };
     let serif = is_font_atlas(&texture);

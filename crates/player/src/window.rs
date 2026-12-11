@@ -1,6 +1,6 @@
 //! The window: winit for the window and the keys, wgpu for drawing the newest prepared scene at the window's size.
 //! The emulator thread prepares scenes and leaves the newest in a mailbox; nothing here waits for it.
-use crate::menu::{Menu, Outcome, Press, Settings};
+use crate::menu::{Menu, Outcome, Press, Settings, MATCH_WINDOW};
 use crate::Controls;
 use gpu::Gpu;
 use kernel::button;
@@ -50,6 +50,17 @@ pub fn button_for(key: KeyCode) -> u32 {
         KeyCode::KeyL => button::STICK_RIGHT,
         _ => 0,
     }
+}
+
+/// The multiple of 960 x 544 the game is drawn at: the one chosen, or the one that gives at least the window's
+/// real pixels. Never over what the GPU takes (`most`).
+fn buffer_scale(chosen: u32, window_width: u32, most: u32) -> u32 {
+    let wanted = if chosen == MATCH_WINDOW {
+        window_width.div_ceil(WIDTH as u32)
+    } else {
+        chosen
+    };
+    wanted.clamp(1, 8).min(most)
 }
 
 /// What a key means while the settings menu is open.
@@ -134,6 +145,8 @@ struct Graphics {
     gpu: Arc<Gpu>,
     /// The multiple of 960 x 544 the render thread was last told to draw the buffers at.
     buffers_at: u32,
+    /// The resolution setting `buffers_at` follows.
+    resolution: u32,
     /// The picture to save and when, until it has been saved.
     shot: Option<(Shot, Instant)>,
     /// Set when the last `draw` handed a picture to the surface (not when it could not get one).
@@ -182,6 +195,7 @@ impl Graphics {
             presented: false,
             configured: true,
             buffers_at: 1,
+            resolution: MATCH_WINDOW,
             window,
             surface,
             config,
@@ -425,7 +439,17 @@ impl App {
             .controls
             .volume
             .store(settings.volume, Ordering::Relaxed);
-        if let Some(g) = &self.graphics {
+        render::show_sharp_text(settings.sharp_text);
+        if let Some(g) = &mut self.graphics {
+            if g.resolution != settings.resolution {
+                g.resolution = settings.resolution;
+                let width = g.window.inner_size().width;
+                let scale = buffer_scale(settings.resolution, width, g.gpu.max_scale());
+                if scale != g.buffers_at {
+                    g.buffers_at = scale;
+                    let _ = self.config.gpu.send((g.gpu.clone(), scale));
+                }
+            }
             if g.window.fullscreen().is_some() != settings.fullscreen {
                 g.window
                     .set_fullscreen(settings.fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -472,12 +496,10 @@ impl ApplicationHandler for App {
         };
         match Graphics::new(window, self.config.shot.take()) {
             Ok(mut g) => {
-                // The buffers get at least the window's real pixels (at most 8 times the game's size).
-                let pixels = g.window.inner_size().width;
-                let buffers_at = pixels
-                    .div_ceil(WIDTH as u32)
-                    .clamp(1, 8)
-                    .min(g.gpu.max_scale());
+                // The buffers get the resolution chosen, or at least the window's real pixels.
+                g.resolution = self.config.settings.resolution;
+                let width = g.window.inner_size().width;
+                let buffers_at = buffer_scale(g.resolution, width, g.gpu.max_scale());
                 g.buffers_at = buffers_at;
                 let _ = self.config.gpu.send((g.gpu.clone(), buffers_at));
                 g.window.request_redraw();
@@ -497,12 +519,9 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(g) = &mut self.graphics {
                     g.resize(size.width, size.height);
-                    // A window that grew past the pixels the buffers are drawn at asks for bigger ones.
-                    let needed = size
-                        .width
-                        .div_ceil(WIDTH as u32)
-                        .clamp(1, 8)
-                        .min(g.gpu.max_scale());
+                    // A window that grew past the pixels the buffers are drawn at asks for bigger ones, unless a
+                    // resolution was chosen.
+                    let needed = buffer_scale(g.resolution, size.width, g.gpu.max_scale());
                     if needed > g.buffers_at {
                         g.buffers_at = needed;
                         let _ = self.config.gpu.send((g.gpu.clone(), needed));
@@ -677,6 +696,15 @@ mod tests {
         assert!(app.menu.is_some() && paused.load(Ordering::Relaxed));
         app.close_menu();
         assert!(app.menu.is_none() && !paused.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_chosen_resolution_is_kept_whatever_the_window_s_size() {
+        assert_eq!(buffer_scale(MATCH_WINDOW, 3840, 8), 4);
+        assert_eq!(buffer_scale(MATCH_WINDOW, 3841, 8), 5);
+        assert_eq!(buffer_scale(2, 3840, 8), 2);
+        assert_eq!(buffer_scale(6, 960, 8), 6);
+        assert_eq!(buffer_scale(8, 960, 4), 4);
     }
 
     #[test]
