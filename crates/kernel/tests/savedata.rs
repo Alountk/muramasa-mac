@@ -253,3 +253,91 @@ fn an_unmapped_output_pointer_fails_before_any_file_changes() {
         .is_err());
     assert_eq!(h.memory.read_u8(out).unwrap(), 0xee);
 }
+
+#[test]
+fn an_unlocked_trophy_is_accepted_shown_as_unlocked_and_kept_with_the_saves() {
+    let mut h = Harness::new("trophy", true);
+    let out = h.put(&[0xaa; 32]);
+    assert_eq!(h.call(SCE_NP_TROPHY_UNLOCK_TROPHY, [1, 1, 5, out]), 0);
+    assert_eq!(
+        h.memory.read_u32(out).unwrap(),
+        u32::MAX,
+        "no platinum trophy"
+    );
+    assert_eq!(
+        h.call(SCE_NP_TROPHY_UNLOCK_TROPHY, [1, 1, 5, 0]),
+        0,
+        "twice is fine"
+    );
+    assert_eq!(h.call(SCE_NP_TROPHY_UNLOCK_TROPHY, [1, 1, 70, 0]), 0);
+    let (flags, count) = (out + 16, out + 8);
+    assert_eq!(
+        h.call(SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE, [1, 1, flags, count]),
+        0
+    );
+    assert_eq!(h.memory.read_u32(count).unwrap(), 2);
+    let bits = h.memory.read(flags, 16).unwrap();
+    assert_eq!(
+        (bits[0], bits[8]),
+        (1 << 5, 1 << 6),
+        "bit n of the array is trophy n"
+    );
+    // A later run with the same save folder still has them.
+    let mut again = Kernel::new();
+    again.set_save_root(h.dir.clone()).unwrap();
+    let mut cpu = Cpu::new(0);
+    cpu.r[..4].copy_from_slice(&[1, 1, flags, count]);
+    cpu.r[14] = 0x8100_0101;
+    cpu.r[13] = STACK + 0x800;
+    again
+        .call(
+            SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE,
+            &mut cpu,
+            &mut h.memory,
+        )
+        .unwrap();
+    assert_eq!(h.memory.read_u32(count).unwrap(), 2, "kept");
+    let _ = std::fs::remove_dir_all(&h.dir);
+}
+
+#[test]
+fn a_trophy_beyond_the_128_the_state_holds_is_accepted_and_not_recorded() {
+    let mut h = Harness::new("trophy-far", true);
+    let out = h.put(&[0; 32]);
+    assert_eq!(h.call(SCE_NP_TROPHY_UNLOCK_TROPHY, [1, 1, 500, 0]), 0);
+    assert_eq!(
+        h.call(SCE_NP_TROPHY_GET_TROPHY_UNLOCK_STATE, [1, 1, out + 16, out]),
+        0
+    );
+    assert_eq!(h.memory.read_u32(out).unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&h.dir);
+}
+
+#[test]
+fn a_trophy_that_could_not_be_written_is_written_by_the_next_unlock_of_it() {
+    let mut h = Harness::new("trophy-retry", true);
+    // Something in the way of the temporary file the set is written through.
+    std::fs::create_dir(h.dir.join("trophies.bin.new")).unwrap();
+    assert_eq!(h.call(SCE_NP_TROPHY_UNLOCK_TROPHY, [1, 1, 3, 0]), 0);
+    assert!(!h.dir.join("trophies.bin").exists());
+    std::fs::remove_dir(h.dir.join("trophies.bin.new")).unwrap();
+    assert_eq!(h.call(SCE_NP_TROPHY_UNLOCK_TROPHY, [1, 1, 3, 0]), 0);
+    assert_eq!(
+        std::fs::read(h.dir.join("trophies.bin")).unwrap()[0],
+        1 << 3
+    );
+    assert!(
+        !h.dir.join("trophies.bin.new").exists(),
+        "no temporary file is left"
+    );
+    let _ = std::fs::remove_dir_all(&h.dir);
+}
+
+#[test]
+fn a_set_that_cannot_be_read_is_not_taken_for_an_empty_one() {
+    let dir = std::env::temp_dir().join(format!("muramasa-save-unreadable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("trophies.bin")).unwrap();
+    assert!(Kernel::new().set_save_root(dir.clone()).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

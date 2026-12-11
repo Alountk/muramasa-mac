@@ -63,10 +63,43 @@ fn c_string(memory: &Memory, mut at: u32) -> Result<Option<String>, Error> {
 }
 
 impl Kernel {
+    /// Records trophy `id` as unlocked, and keeps the set with the save data when there is a folder for it.
+    pub(crate) fn unlock_trophy(&mut self, id: u32) {
+        let Some(byte) = self.trophies.get_mut(id as usize / 8) else {
+            return;
+        };
+        let bit = 1 << (id % 8);
+        if *byte & bit == 0 {
+            *byte |= bit;
+            self.trophies_unsaved = true;
+        }
+        // A set that could not be written is written by the next unlock, of the same trophy or another.
+        if self.trophies_unsaved {
+            if let Some(root) = &self.save_root {
+                let (file, temporary) = (root.join("trophies.bin"), root.join("trophies.bin.new"));
+                // Through a temporary file, so that the set kept is never half written.
+                let written = std::fs::write(&temporary, self.trophies)
+                    .and_then(|()| std::fs::rename(&temporary, &file));
+                match written {
+                    Ok(()) => self.trophies_unsaved = false,
+                    Err(e) => eprintln!("-- cannot keep the trophies: {e}"),
+                }
+            }
+        }
+    }
+
     /// Keeps the game's save data under `root` (created when needed) and makes `savedata0:` read from it.
     pub fn set_save_root(&mut self, root: PathBuf) -> std::io::Result<()> {
         std::fs::create_dir_all(root.join("files"))?;
         std::fs::create_dir_all(root.join("slots"))?;
+        // A file that is not there is no trophies; one that is there and cannot be read is an error, so that the
+        // next unlock does not write over it.
+        match std::fs::read(root.join("trophies.bin")) {
+            Ok(kept) if kept.len() == self.trophies.len() => self.trophies.copy_from_slice(&kept),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         self.mount("savedata0", vec![root.join("files")]);
         self.save_root = Some(root);
         Ok(())
