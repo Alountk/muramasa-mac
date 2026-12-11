@@ -29,31 +29,6 @@ pub enum Frame {
     Picture(wgpu::Texture),
 }
 
-/// The button a key stands for (the game's controller on the keyboard), or 0 for a key that is not one.
-/// Keys are physical positions, so the layout of the keyboard does not matter.
-pub fn button_for(key: KeyCode) -> u32 {
-    match key {
-        KeyCode::Enter => button::START,
-        KeyCode::ShiftRight => button::SELECT,
-        KeyCode::ArrowUp => button::UP,
-        KeyCode::ArrowDown => button::DOWN,
-        KeyCode::ArrowLeft => button::LEFT,
-        KeyCode::ArrowRight => button::RIGHT,
-        KeyCode::KeyX => button::CROSS,
-        KeyCode::KeyZ => button::CIRCLE,
-        KeyCode::KeyA => button::SQUARE,
-        KeyCode::KeyS => button::TRIANGLE,
-        KeyCode::KeyQ => button::L1,
-        KeyCode::KeyW => button::R1,
-        // The left stick on the I/J/K/L cluster (the arrows are the directional buttons).
-        KeyCode::KeyI => button::STICK_UP,
-        KeyCode::KeyK => button::STICK_DOWN,
-        KeyCode::KeyJ => button::STICK_LEFT,
-        KeyCode::KeyL => button::STICK_RIGHT,
-        _ => 0,
-    }
-}
-
 /// The multiple of 960 x 544 the game is drawn at: the one chosen, or the one that gives at least the window's
 /// real pixels. Never over what the GPU takes (`most`).
 fn buffer_scale(chosen: u32, window_width: u32, most: u32) -> u32 {
@@ -89,8 +64,8 @@ fn counts(key: KeyCode, repeat: bool) -> bool {
 
 /// Whether pressing `key`, with the buttons `held` after it, opens the settings menu: F1, or Start and Select
 /// together.
-fn opens_menu(key: KeyCode, held: u32) -> bool {
-    key == KeyCode::F1 || completes_the_pair(button_for(key), held)
+fn opens_menu(key: KeyCode, pressed: u32, held: u32) -> bool {
+    key == KeyCode::F1 || completes_the_pair(pressed, held)
 }
 
 /// Whether `pressed` is Start or Select, and now both are held.
@@ -105,11 +80,12 @@ fn completes_the_pair(pressed: u32, held: u32) -> bool {
 pub struct Held(u32);
 
 impl Held {
-    pub fn press(&mut self, key: KeyCode) {
-        self.0 |= button_for(key);
+    /// `bits` are the console's buttons the key stands for.
+    pub fn press(&mut self, bits: u32) {
+        self.0 |= bits;
     }
-    pub fn release(&mut self, key: KeyCode) {
-        self.0 &= !button_for(key);
+    pub fn release(&mut self, bits: u32) {
+        self.0 &= !bits;
     }
     pub fn clear(&mut self) {
         self.0 = 0;
@@ -423,12 +399,19 @@ impl App {
     /// A button of the controller going down or up; what it asks of the menu, when that is open.
     fn pad_button(&mut self, id: usize, button: Button, down: bool) -> Option<Press> {
         self.pads.of(id).press(button, down);
+        if self.menu.as_ref().is_some_and(|(menu, _)| menu.waiting()) {
+            if down {
+                self.capture(|menu, settings| menu.capture_pad(button, settings));
+            }
+            return None;
+        }
         if self.menu.is_some() {
             return pad::press_for(button).filter(|_| down);
         }
-        let held = self.held.bits() | self.pads.buttons();
+        let bindings = self.config.settings.bindings;
+        let held = self.held.bits() | self.pads.buttons(&bindings);
         // The PlayStation or Xbox button opens the menu on its own.
-        if down && (button == Button::Mode || completes_the_pair(pad::button_for(button), held)) {
+        if down && (button == Button::Mode || completes_the_pair(bindings.pad(button), held)) {
             self.open_menu();
             if self.menu.is_some() {
                 return None;
@@ -448,7 +431,8 @@ impl App {
         let (buttons, sticks) = if self.menu.is_some() {
             (0, pad::Pad::default().sticks())
         } else {
-            (self.held.bits() | self.pads.buttons(), self.pads.sticks())
+            let pads = self.pads.buttons(&self.config.settings.bindings);
+            (self.held.bits() | pads, self.pads.sticks())
         };
         let controls = &self.config.controls;
         controls.live.store(buttons, Ordering::Relaxed);
@@ -530,6 +514,21 @@ impl App {
         self.held.clear();
         self.pads.release();
         self.publish_input();
+    }
+
+    /// Hands the menu the key or button an action is waiting for.
+    fn capture(&mut self, take: impl FnOnce(&mut Menu, &mut Settings) -> Outcome) {
+        let Some((menu, picture)) = &mut self.menu else {
+            return;
+        };
+        let outcome = take(menu, &mut self.config.settings);
+        if let (Outcome::Moved | Outcome::Changed, Some(font)) = (outcome, &self.config.menu_font) {
+            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            self.redraw = true;
+        }
+        if outcome == Outcome::Changed {
+            self.apply_settings();
+        }
     }
 
     fn menu_press(&mut self, press: Press, event_loop: &ActiveEventLoop) {
@@ -701,6 +700,12 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                if self.menu.as_ref().is_some_and(|(menu, _)| menu.waiting()) {
+                    if pressed && !event.repeat {
+                        self.capture(|menu, settings| menu.capture_key(code, settings));
+                    }
+                    return;
+                }
                 if self.menu.is_some() {
                     let acts = pressed && counts(code, event.repeat);
                     if let (true, Some(press)) = (acts, press_for(code)) {
@@ -712,12 +717,13 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                     return;
                 }
+                let bits = self.config.settings.bindings.key(code);
                 if pressed {
-                    self.held.press(code);
+                    self.held.press(bits);
                 } else {
-                    self.held.release(code);
+                    self.held.release(bits);
                 }
-                if pressed && !event.repeat && opens_menu(code, self.held.bits()) {
+                if pressed && !event.repeat && opens_menu(code, bits, self.held.bits()) {
                     self.open_menu();
                     if self.menu.is_some() {
                         return;
@@ -795,16 +801,25 @@ pub fn run(config: Config) -> Result<bool, String> {
 mod tests {
     use super::*;
 
+    /// The console's button a key stands for, with the keys as they come.
+    fn button_for(key: KeyCode) -> u32 {
+        crate::bindings::Bindings::default().key(key)
+    }
+
+    fn opens(key: KeyCode, held: u32) -> bool {
+        opens_menu(key, button_for(key), held)
+    }
+
     #[test]
     fn f1_or_start_and_select_together_open_the_menu() {
         let mut held = Held::default();
-        assert!(opens_menu(KeyCode::F1, held.bits()));
-        held.press(KeyCode::Enter);
-        assert!(!opens_menu(KeyCode::Enter, held.bits()));
-        held.press(KeyCode::ShiftRight);
-        assert!(opens_menu(KeyCode::ShiftRight, held.bits()));
+        assert!(opens(KeyCode::F1, held.bits()));
+        held.press(button_for(KeyCode::Enter));
+        assert!(!opens(KeyCode::Enter, held.bits()));
+        held.press(button_for(KeyCode::ShiftRight));
+        assert!(opens(KeyCode::ShiftRight, held.bits()));
         // Another key pressed while both are held does not open it again.
-        assert!(!opens_menu(KeyCode::KeyX, held.bits()));
+        assert!(!opens(KeyCode::KeyX, held.bits()));
     }
 
     #[test]
@@ -904,7 +919,7 @@ mod tests {
             return;
         };
         let live = app.config.controls.live.clone();
-        app.held.press(KeyCode::KeyX);
+        app.held.press(button_for(KeyCode::KeyX));
         assert_eq!(app.pad_button(0, Button::DPadUp, true), None);
         assert_eq!(live.load(Ordering::Relaxed), button::CROSS | button::UP);
         app.pad_button(0, Button::DPadUp, false);
@@ -912,6 +927,30 @@ mod tests {
         app.pad_stick(0, Axis::LeftStickX, -1.0);
         let sticks = app.config.controls.sticks.load(Ordering::Relaxed);
         assert_eq!(sticks.to_le_bytes(), [0, 0x80, 0x80, 0x80]);
+    }
+
+    #[test]
+    fn a_button_mapped_in_the_menu_is_what_the_game_gets_afterwards() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        showing_a_picture(&mut app);
+        app.open_menu();
+        let (menu, _) = app.menu.as_mut().expect("the menu");
+        while menu.selected() != crate::menu::Row::Controls {
+            menu.press(Press::Down, &mut app.config.settings);
+        }
+        // Into the screen, and the first action (Cross) waits for its new button.
+        menu.press(Press::Confirm, &mut app.config.settings);
+        menu.press(Press::Confirm, &mut app.config.settings);
+        assert_eq!(app.pad_button(0, Button::RightThumb, true), None);
+        app.pad_button(0, Button::RightThumb, false);
+        assert!(!app.menu.as_ref().expect("still open").0.waiting());
+        app.close_menu();
+        app.pad_button(0, Button::RightThumb, true);
+        let live = app.config.controls.live.load(Ordering::Relaxed);
+        assert_eq!(live, button::CROSS);
     }
 
     #[test]
@@ -995,22 +1034,22 @@ mod tests {
     #[test]
     fn held_keys_combine_and_release_one_by_one() {
         let mut held = Held::default();
-        held.press(KeyCode::KeyX);
-        held.press(KeyCode::ArrowLeft);
+        held.press(button_for(KeyCode::KeyX));
+        held.press(button_for(KeyCode::ArrowLeft));
         assert_eq!(held.bits(), button::CROSS | button::LEFT);
-        held.release(KeyCode::KeyX);
+        held.release(button_for(KeyCode::KeyX));
         assert_eq!(held.bits(), button::LEFT);
         // A key that is not a button changes nothing.
-        held.press(KeyCode::F1);
-        held.release(KeyCode::F1);
+        held.press(button_for(KeyCode::F1));
+        held.release(button_for(KeyCode::F1));
         assert_eq!(held.bits(), button::LEFT);
     }
 
     #[test]
     fn losing_the_focus_lets_go_of_everything() {
         let mut held = Held::default();
-        held.press(KeyCode::KeyX);
-        held.press(KeyCode::KeyI);
+        held.press(button_for(KeyCode::KeyX));
+        held.press(button_for(KeyCode::KeyI));
         held.clear();
         assert_eq!(held.bits(), 0);
     }

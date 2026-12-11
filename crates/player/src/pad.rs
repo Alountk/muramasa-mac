@@ -1,32 +1,11 @@
 //! A game controller as the console's: which button stands for which, and where its sticks are. Reading the device
 //! is the window's job; this is what its events mean.
+use crate::bindings::Bindings;
 use crate::menu::Press;
 use gilrs::{Axis, Button};
-use kernel::button;
 
 /// How far a stick must leave the middle to count: a stick at rest is rarely exactly there.
 const DEAD: f32 = 0.12;
-
-/// The button of the console that a controller's button stands for, by where it is: `South` is the cross on a
-/// PlayStation controller and A on an Xbox one. The console has one button on each shoulder, so both of the
-/// controller's act as it. 0 for a button the console does not have.
-pub fn button_for(pad: Button) -> u32 {
-    match pad {
-        Button::South => button::CROSS,
-        Button::East => button::CIRCLE,
-        Button::West => button::SQUARE,
-        Button::North => button::TRIANGLE,
-        Button::DPadUp => button::UP,
-        Button::DPadDown => button::DOWN,
-        Button::DPadLeft => button::LEFT,
-        Button::DPadRight => button::RIGHT,
-        Button::Start => button::START,
-        Button::Select => button::SELECT,
-        Button::LeftTrigger | Button::LeftTrigger2 => button::L1,
-        Button::RightTrigger | Button::RightTrigger2 => button::R1,
-        _ => 0,
-    }
-}
 
 /// What a controller's button does in the settings menu.
 pub fn press_for(pad: Button) -> Option<Press> {
@@ -74,8 +53,8 @@ impl Pad {
     }
 
     /// The console's buttons held.
-    pub fn buttons(&self) -> u32 {
-        self.held.iter().fold(0, |all, b| all | button_for(*b))
+    pub fn buttons(&self, bindings: &Bindings) -> u32 {
+        self.held.iter().fold(0, |all, b| all | bindings.pad(*b))
     }
 
     /// The sticks as the console reports them (`Kernel::live_sticks`): a byte an axis, 0x80 at rest, down and right
@@ -122,8 +101,10 @@ impl Pads {
     }
 
     /// The buttons any of them holds.
-    pub fn buttons(&self) -> u32 {
-        self.0.iter().fold(0, |all, (_, pad)| all | pad.buttons())
+    pub fn buttons(&self, bindings: &Bindings) -> u32 {
+        self.0
+            .iter()
+            .fold(0, |all, (_, pad)| all | pad.buttons(bindings))
     }
 
     /// Each axis from whichever controller has it furthest from the middle.
@@ -143,6 +124,7 @@ impl Pads {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernel::button;
 
     #[test]
     fn one_controller_letting_go_or_leaving_takes_nothing_from_another() {
@@ -152,37 +134,14 @@ mod tests {
         pads.of(1).press(Button::South, true);
         pads.of(1).tilt(Axis::LeftStickX, 1.0);
         pads.of(0).press(Button::South, false);
-        assert_eq!(pads.buttons(), button::CROSS);
+        assert_eq!(pads.buttons(&Bindings::default()), button::CROSS);
         pads.remove(0);
-        assert_eq!(pads.buttons(), button::CROSS);
+        assert_eq!(pads.buttons(&Bindings::default()), button::CROSS);
         // The one at rest does not hide the one pushed.
         pads.of(2).tilt(Axis::LeftStickY, -1.0);
         assert_eq!(pads.sticks().to_le_bytes(), [255, 255, 0x80, 0x80]);
         pads.remove(1);
-        assert_eq!(pads.buttons(), 0);
-    }
-
-    #[test]
-    fn buttons_stand_where_they_are_on_the_console() {
-        for (pad, console) in [
-            (Button::South, button::CROSS),
-            (Button::East, button::CIRCLE),
-            (Button::West, button::SQUARE),
-            (Button::North, button::TRIANGLE),
-            (Button::DPadUp, button::UP),
-            (Button::DPadDown, button::DOWN),
-            (Button::DPadLeft, button::LEFT),
-            (Button::DPadRight, button::RIGHT),
-            (Button::Start, button::START),
-            (Button::Select, button::SELECT),
-            (Button::LeftTrigger, button::L1),
-            (Button::LeftTrigger2, button::L1),
-            (Button::RightTrigger, button::R1),
-            (Button::RightTrigger2, button::R1),
-            (Button::Mode, 0),
-        ] {
-            assert_eq!(button_for(pad), console, "{pad:?}");
-        }
+        assert_eq!(pads.buttons(&Bindings::default()), 0);
     }
 
     #[test]
@@ -192,11 +151,14 @@ mod tests {
         pad.press(Button::LeftTrigger2, true);
         pad.press(Button::South, true);
         pad.press(Button::LeftTrigger2, false);
-        assert_eq!(pad.buttons(), button::L1 | button::CROSS);
+        assert_eq!(
+            pad.buttons(&Bindings::default()),
+            button::L1 | button::CROSS
+        );
         pad.press(Button::LeftTrigger, false);
-        assert_eq!(pad.buttons(), button::CROSS);
+        assert_eq!(pad.buttons(&Bindings::default()), button::CROSS);
         pad.release();
-        assert_eq!(pad.buttons(), 0);
+        assert_eq!(pad.buttons(&Bindings::default()), 0);
     }
 
     #[test]

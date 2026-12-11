@@ -42,12 +42,16 @@
 //! shoulder act as the console's one. Its PlayStation or Xbox button, or Start and Select together, opens the menu,
 //! where the directions choose and change, Cross (A) confirms and Circle (B) goes back.
 //!
+//! Those keys and the controller's buttons can be changed in the menu, under Controls (Escape, F1 and F11 stay as
+//! they are, and the menu's own keys too, so no mapping locks anybody out of it).
+//!
 //! F1, or Start and Select together, opens the settings menu (pre-beta) and pauses the game: volume, full screen,
-//! resolution, enhanced text and language, remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
+//! resolution, enhanced text, language and controls, remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
 //! choose and change, X confirms, and Z, Escape or F1 go back to the game. Spanish can be chosen once the translation
 //! is installed with `scripts/install-spanish.sh` (into `lang/es/` beside the settings file); it applies at the next
 //! start.
 mod audio;
+mod bindings;
 mod home_button;
 mod menu;
 mod overlay;

@@ -1,4 +1,7 @@
 //! The settings menu (pre-beta): what it holds and what each key does. `overlay.rs` decides how it looks.
+use crate::bindings::{Bindings, ACTIONS};
+use gilrs::Button;
+use winit::keyboard::KeyCode;
 
 /// Volume goes from silence to this, the game's sound as it is.
 pub const FULL_VOLUME: u32 = 10;
@@ -27,6 +30,8 @@ pub struct Settings {
     pub sharp_text: bool,
     /// Takes effect at the next start.
     pub language: Language,
+    /// The keys and controller buttons of the console's.
+    pub bindings: Bindings,
 }
 
 impl Default for Settings {
@@ -37,6 +42,7 @@ impl Default for Settings {
             resolution: MATCH_WINDOW,
             sharp_text: true,
             language: Language::English,
+            bindings: Bindings::default(),
         }
     }
 }
@@ -73,7 +79,8 @@ impl Settings {
                 }
                 ("language", "en") => settings.language = Language::English,
                 ("language", "es") => settings.language = Language::Spanish,
-                _ => {}
+                // The mapping's own lines, and nothing else it knows.
+                (name, value) => settings.bindings.read(name, value),
             }
         }
         settings
@@ -89,6 +96,7 @@ impl Settings {
             resolution,
             sharp_text,
             language,
+            bindings,
         } = after;
         if volume != before.volume {
             self.volume = volume;
@@ -105,6 +113,9 @@ impl Settings {
         if language != before.language {
             self.language = language;
         }
+        if bindings != before.bindings {
+            self.bindings = bindings;
+        }
     }
 
     pub fn to_text(self) -> String {
@@ -113,8 +124,12 @@ impl Settings {
             Language::Spanish => "es",
         };
         format!(
-            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\n",
-            self.volume, self.fullscreen, self.resolution, self.sharp_text
+            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\n{}",
+            self.volume,
+            self.fullscreen,
+            self.resolution,
+            self.sharp_text,
+            self.bindings.to_text()
         )
     }
 }
@@ -126,19 +141,26 @@ pub enum Row {
     Resolution,
     SharpText,
     Language,
+    /// Opens the controls screen.
+    Controls,
     Resume,
     Quit,
 }
 
-pub const ROWS: [Row; 7] = [
+pub const ROWS: [Row; 8] = [
     Row::Volume,
     Row::Fullscreen,
     Row::Resolution,
     Row::SharpText,
     Row::Language,
+    Row::Controls,
     Row::Resume,
     Row::Quit,
 ];
+
+/// The rows of the controls screen: one for each action, then these two.
+pub const RESTORE_ROW: usize = ACTIONS.len();
+pub const BACK_ROW: usize = ACTIONS.len() + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
@@ -180,6 +202,10 @@ pub struct Menu {
     restart: Option<bool>,
     /// A restart was asked for and the settings could not be saved.
     unsaved: bool,
+    /// The row selected on the controls screen, while that is shown.
+    mapping: Option<usize>,
+    /// The selected action is waiting for the key or button it is to have.
+    waiting: bool,
 }
 
 impl Menu {
@@ -197,6 +223,8 @@ impl Menu {
             found: settings.language,
             restart: None,
             unsaved: false,
+            mapping: None,
+            waiting: false,
             ..self
         }
     }
@@ -215,6 +243,60 @@ impl Menu {
         self.unsaved
     }
 
+    /// While the controls screen is shown: the row selected there.
+    pub fn mapping(&self) -> Option<usize> {
+        self.mapping
+    }
+
+    /// Whether the next key or controller button is for the selected action, not for the menu.
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// A key pressed while an action waits for one. Escape and F1 stop the wait.
+    pub fn capture_key(&mut self, key: KeyCode, settings: &mut Settings) -> Outcome {
+        let cancel = matches!(key, KeyCode::Escape | KeyCode::F1);
+        self.capture(cancel, |action| settings.bindings.bind_key(action, key))
+    }
+
+    /// A controller button pressed while an action waits for one. The PlayStation or Xbox button stops the wait.
+    pub fn capture_pad(&mut self, pad: Button, settings: &mut Settings) -> Outcome {
+        let cancel = pad == Button::Mode;
+        self.capture(cancel, |action| settings.bindings.bind_pad(action, pad))
+    }
+
+    fn capture(&mut self, cancel: bool, bind: impl FnOnce(usize) -> bool) -> Outcome {
+        let Some(action) = self.mapping.filter(|_| self.waiting) else {
+            return Outcome::None;
+        };
+        if cancel {
+            self.waiting = false;
+            Outcome::Moved
+        } else if bind(action) {
+            self.waiting = false;
+            Outcome::Changed
+        } else {
+            Outcome::None
+        }
+    }
+
+    fn press_mapping(&mut self, row: usize, press: Press, settings: &mut Settings) -> Outcome {
+        let rows = BACK_ROW + 1;
+        match press {
+            Press::Up => self.mapping = Some((row + rows - 1) % rows),
+            Press::Down => self.mapping = Some((row + 1) % rows),
+            Press::Back => self.mapping = None,
+            Press::Confirm if row == BACK_ROW => self.mapping = None,
+            Press::Confirm if row == RESTORE_ROW => {
+                settings.bindings = Bindings::default();
+                return Outcome::Changed;
+            }
+            Press::Confirm => self.waiting = true,
+            Press::Left | Press::Right => return Outcome::None,
+        }
+        Outcome::Moved
+    }
+
     pub fn selected(&self) -> Row {
         ROWS[self.selected]
     }
@@ -230,8 +312,15 @@ impl Menu {
                 }
             };
         }
+        if let Some(row) = self.mapping {
+            return self.press_mapping(row, press, settings);
+        }
         match (press, self.selected()) {
             (Press::Back, _) | (Press::Confirm, Row::Resume) => self.leave(settings),
+            (Press::Confirm, Row::Controls) => {
+                self.mapping = Some(0);
+                Outcome::Moved
+            }
             (Press::Confirm, Row::Quit) => Outcome::Quit,
             (Press::Up, _) => self.step(ROWS.len() - 1),
             (Press::Down, _) => self.step(1),
@@ -302,6 +391,7 @@ fn set(setting: &mut u32, value: u32) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernel::button;
 
     #[test]
     fn left_and_right_walk_the_resolutions_from_the_window_s_own() {
@@ -358,6 +448,7 @@ mod tests {
             resolution: 4,
             sharp_text: false,
             language: Language::Spanish,
+            ..Settings::default()
         };
         assert_eq!(Settings::parse(&saved.to_text()), saved);
     }
@@ -455,6 +546,84 @@ mod tests {
         let (_, s) = after_switching_the_language();
         let mut again = Menu::new(true, Language::English).opening(s);
         assert_eq!(again.press(Press::Back, &mut s.clone()), Outcome::Close);
+    }
+
+    /// The menu on its controls screen, with the row of the action `name` selected.
+    fn mapping(name: &str) -> (Menu, Settings) {
+        let mut s = Settings::default();
+        let mut menu = on(Row::Controls);
+        assert_eq!(menu.press(Press::Confirm, &mut s), Outcome::Moved);
+        let row = ACTIONS.iter().position(|(_, n, _)| *n == name).unwrap();
+        for _ in 0..row {
+            menu.press(Press::Down, &mut s);
+        }
+        (menu, s)
+    }
+
+    #[test]
+    fn an_action_chosen_takes_the_next_key_pressed() {
+        let (mut menu, mut s) = mapping("circle");
+        assert!(!menu.waiting());
+        assert_eq!(menu.press(Press::Confirm, &mut s), Outcome::Moved);
+        assert!(menu.waiting());
+        assert_eq!(menu.capture_key(KeyCode::Space, &mut s), Outcome::Changed);
+        assert!(!menu.waiting());
+        assert_eq!(s.bindings.key(KeyCode::Space), button::CIRCLE);
+    }
+
+    #[test]
+    fn an_action_chosen_takes_the_next_controller_button_pressed() {
+        let (mut menu, mut s) = mapping("triangle");
+        menu.press(Press::Confirm, &mut s);
+        assert_eq!(
+            menu.capture_pad(Button::RightThumb, &mut s),
+            Outcome::Changed
+        );
+        assert_eq!(s.bindings.pad(Button::RightThumb), button::TRIANGLE);
+        assert!(!menu.waiting());
+    }
+
+    #[test]
+    fn escape_or_the_home_button_stop_waiting_and_change_nothing() {
+        let (mut menu, mut s) = mapping("cross");
+        menu.press(Press::Confirm, &mut s);
+        assert_eq!(menu.capture_key(KeyCode::Escape, &mut s), Outcome::Moved);
+        assert!(!menu.waiting());
+        menu.press(Press::Confirm, &mut s);
+        assert_eq!(menu.capture_pad(Button::Mode, &mut s), Outcome::Moved);
+        assert!(!menu.waiting());
+        assert_eq!(s, Settings::default());
+        // A key that cannot be mapped is waited past.
+        menu.press(Press::Confirm, &mut s);
+        assert_eq!(menu.capture_key(KeyCode::F5, &mut s), Outcome::None);
+        assert!(menu.waiting());
+    }
+
+    #[test]
+    fn the_controls_screen_restores_the_defaults_and_goes_back() {
+        let (mut menu, mut s) = mapping("cross");
+        s.bindings.bind_key(0, KeyCode::Space);
+        // Up from the first row is the last, "Back", and above it "Restore defaults".
+        menu.press(Press::Up, &mut s);
+        menu.press(Press::Up, &mut s);
+        assert_eq!(menu.mapping(), Some(RESTORE_ROW));
+        assert_eq!(menu.press(Press::Confirm, &mut s), Outcome::Changed);
+        assert_eq!(s, Settings::default());
+        menu.press(Press::Down, &mut s);
+        assert_eq!(menu.press(Press::Confirm, &mut s), Outcome::Moved);
+        assert_eq!(menu.mapping(), None);
+        assert_eq!(menu.selected(), Row::Controls);
+        assert_eq!(menu.press(Press::Back, &mut s), Outcome::Close);
+    }
+
+    #[test]
+    fn the_mapping_is_saved_with_the_other_settings() {
+        let mut saved = Settings::default();
+        let mut s = saved;
+        s.bindings.bind_key(0, KeyCode::Space);
+        s.bindings.bind_pad(1, Button::LeftThumb);
+        saved.take_changes(Settings::default(), s);
+        assert_eq!(Settings::parse(&saved.to_text()), s);
     }
 
     #[test]
