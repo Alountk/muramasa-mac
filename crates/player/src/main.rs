@@ -56,6 +56,7 @@
 //! start.
 mod audio;
 mod bindings;
+mod dock;
 mod drawing;
 mod home_button;
 mod install;
@@ -63,6 +64,7 @@ mod menu;
 mod native_pad;
 mod overlay;
 mod pad;
+mod setup;
 mod window;
 
 use cpu::Cpu;
@@ -87,13 +89,31 @@ fn main() {
         std::process::exit(if ready { 0 } else { 1 });
     }
     let mut args = std::env::args().skip(1);
-    let eboot = PathBuf::from(
-        args.next()
-            .expect("usage: player <eboot.bin.elf> [modules-dir]"),
+    let settings_file = settings_file(
+        std::env::var_os("MURAMASA_SETTINGS"),
+        std::env::var_os("HOME"),
     );
-    let modules_dir = args
-        .next()
-        .map_or_else(|| eboot.with_file_name("modules"), PathBuf::from);
+    // With no arguments the game is the folder chosen on the first run; without one the window asks for it.
+    let (launch, first_run) = match args.next() {
+        Some(eboot) => {
+            let eboot = PathBuf::from(eboot);
+            let modules_dir = args
+                .next()
+                .map_or_else(|| eboot.with_file_name("modules"), PathBuf::from);
+            (Some(Launch::of(eboot, modules_dir, None)), false)
+        }
+        None => match settings_file.as_deref().and_then(setup::remembered) {
+            Some(game) => (
+                Some(Launch::of(
+                    game.eboot.clone(),
+                    game.modules.clone(),
+                    Some(&game),
+                )),
+                false,
+            ),
+            None => (None, true),
+        },
+    };
     let every: u64 = std::env::var("MURAMASA_PLAYER_EVERY")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -107,10 +127,6 @@ fn main() {
         .filter(|&n| (1..=8).contains(&n))
         .unwrap_or(2);
 
-    let settings_file = settings_file(
-        std::env::var_os("MURAMASA_SETTINGS"),
-        std::env::var_os("HOME"),
-    );
     let saved = settings_file
         .as_ref()
         .and_then(|f| std::fs::read_to_string(f).ok())
@@ -151,7 +167,7 @@ fn main() {
         sharpen_text(&file);
     }
 
-    let worker = {
+    let worker = launch.map(|launch| {
         let (controls, quit, mailbox) = (controls.clone(), quit.clone(), mailbox.clone());
         let render = gpu_rx;
         std::thread::Builder::new()
@@ -161,7 +177,7 @@ fn main() {
                 let done = quit.clone();
                 // A failure on this thread (a missing module, a bad ELF) must close the window, not leave it black.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    emulate(eboot, modules_dir, every, controls, quit, mailbox, render)
+                    emulate(launch, every, controls, quit, mailbox, render)
                 }));
                 if result.is_err() {
                     eprintln!("-- the emulator stopped on a failure (see above)");
@@ -169,7 +185,7 @@ fn main() {
                 done.store(true, Ordering::Relaxed);
             })
             .expect("spawn the emulator thread")
-    };
+    });
 
     let shot = std::env::var_os("MURAMASA_PLAYER_SHOT").map(|file| window::Shot {
         file: PathBuf::from(file),
@@ -192,6 +208,7 @@ fn main() {
         quit: quit.clone(),
         mailbox,
         gpu: gpu_tx,
+        first_run,
     });
     if let Err(e) = &result {
         eprintln!("-- {e}");
@@ -205,6 +222,54 @@ fn main() {
         std::process::exit(1);
     }
     std::process::exit(i32::from(result.is_err()));
+}
+
+/// The folders the game reads: its content (`app0:`, patch first) and its add-ons (`addcont0:`).
+#[derive(Debug, PartialEq)]
+struct Mounts {
+    app0: Option<Vec<PathBuf>>,
+    addcont: Option<PathBuf>,
+}
+
+impl Mounts {
+    /// What `MURAMASA_APP0` (a list of folders) and `MURAMASA_ADDCONT` (one) name wins; else the folders of the game
+    /// chosen on the first run, taken as they are (a colon in a folder name is not a separator).
+    fn of(
+        game: Option<&install::Game>,
+        app0: Option<std::ffi::OsString>,
+        addcont: Option<std::ffi::OsString>,
+    ) -> Mounts {
+        Mounts {
+            app0: app0
+                .map(|dirs| std::env::split_paths(&dirs).collect())
+                .or_else(|| game.map(|g| g.app0.clone())),
+            addcont: addcont
+                .map(PathBuf::from)
+                .or_else(|| game.and_then(|g| g.addcont.clone())),
+        }
+    }
+}
+
+/// What the emulator thread starts: the executable, its modules, and the folders the game reads.
+struct Launch {
+    eboot: PathBuf,
+    modules_dir: PathBuf,
+    mounts: Mounts,
+}
+
+impl Launch {
+    fn of(eboot: PathBuf, modules_dir: PathBuf, game: Option<&install::Game>) -> Launch {
+        let mounts = Mounts::of(
+            game,
+            std::env::var_os("MURAMASA_APP0"),
+            std::env::var_os("MURAMASA_ADDCONT"),
+        );
+        Launch {
+            eboot,
+            modules_dir,
+            mounts,
+        }
+    }
 }
 
 /// The variables naming files a run records into: a second run would write over them.
@@ -773,8 +838,7 @@ fn render_thread(
 }
 
 fn emulate(
-    eboot: PathBuf,
-    modules_dir: PathBuf,
+    launch: Launch,
     every: u64,
     controls: Controls,
     quit: Arc<AtomicBool>,
@@ -782,6 +846,11 @@ fn emulate(
     render: Option<std::sync::mpsc::Receiver<(Arc<gpu::Gpu>, u32)>>,
 ) {
     run_at_full_speed();
+    let Launch {
+        eboot,
+        modules_dir,
+        mounts,
+    } = launch;
     let mut system = System::new();
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
     if std::env::var_os("MURAMASA_JIT").is_some() {
@@ -829,8 +898,8 @@ fn emulate(
     }
     // MURAMASA_ADDCONT names the directory of the game's add-on content, which the game opens as `addcont0:`.
     // It is one directory, taken as it is: a path with a colon in it is not a list of roots.
-    if let Some(dir) = std::env::var_os("MURAMASA_ADDCONT") {
-        system.kernel.mount("addcont0", vec![PathBuf::from(dir)]);
+    if let Some(dir) = mounts.addcont {
+        system.kernel.mount("addcont0", vec![dir]);
     }
     // The game's save data (`savedata0:`) lives on the host: `MURAMASA_SAVEDATA` names the directory, else
     // `~/.muramasa-rust/savedata`. Without a usable one the game's saves fail with "not mounted".
@@ -846,10 +915,8 @@ fn emulate(
             Err(e) => eprintln!("-- save data not available ({}): {e}", dir.display()),
         }
     }
-    if let Some(dirs) = std::env::var_os("MURAMASA_APP0") {
-        system
-            .kernel
-            .mount("app0", std::env::split_paths(&dirs).collect());
+    if let Some(dirs) = mounts.app0 {
+        system.kernel.mount("app0", dirs);
     }
     // A translation replaces the one file it translates, nothing else of the game.
     if let Some(dir) = &controls.translation {
@@ -1241,6 +1308,35 @@ fn emulate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_mounts_come_from_the_game_chosen_unless_the_environment_names_them() {
+        let game = install::Game {
+            eboot: PathBuf::from("/g:copy/patch0/eboot.bin.elf"),
+            modules: PathBuf::from("/g:copy/app0/sce_module"),
+            app0: vec![
+                PathBuf::from("/g:copy/patch0"),
+                PathBuf::from("/g:copy/app0"),
+            ],
+            addcont: Some(PathBuf::from("/g:copy/addcont0")),
+        };
+        let none = || None::<std::ffi::OsString>;
+        let chosen = Mounts::of(Some(&game), none(), none());
+        assert_eq!(
+            chosen.app0,
+            Some(game.app0.clone()),
+            "a colon is not a separator here"
+        );
+        assert_eq!(chosen.addcont, game.addcont);
+        let named = Mounts::of(Some(&game), Some("/a:/b".into()), Some("/c".into()));
+        assert_eq!(
+            named.app0,
+            Some(vec![PathBuf::from("/a"), PathBuf::from("/b")])
+        );
+        assert_eq!(named.addcont, Some(PathBuf::from("/c")));
+        let bare = Mounts::of(None, none(), none());
+        assert_eq!((bare.app0, bare.addcont), (None, None));
+    }
+
     use super::*;
 
     #[test]

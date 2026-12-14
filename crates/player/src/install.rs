@@ -41,13 +41,33 @@ pub enum Found {
     Ready(Game),
     /// The files are there but the executable is not decrypted yet (it starts with `SCE\0`).
     Encrypted,
+    /// The game as it comes off the console (`app/<id>`, `patch/<id>`, `addcont/<id>`, each with its `sce_pfs`): encrypted.
+    Console,
     /// Files that are not there, as paths inside the folder.
     Missing(Vec<String>),
+}
+
+/// Whether `folder` holds the game as the console keeps it: an `app/<id>` folder with an encrypted file system.
+fn on_the_console(folder: &Path) -> bool {
+    std::fs::read_dir(folder.join("app")).is_ok_and(|titles| {
+        titles
+            .flatten()
+            .any(|title| title.path().join("sce_pfs").is_dir())
+    })
 }
 
 /// Looks at `folder`: that the files are there and that the executables are ELF files (by their first four bytes,
 /// not parsed). It says a folder looks like the game; the loader still has the last word on the files.
 pub fn inspect(folder: &Path) -> Found {
+    match runnable(folder) {
+        // The console's own folders beside a game that runs are not in the way.
+        found @ Found::Ready(_) => found,
+        _ if on_the_console(folder) => Found::Console,
+        found => found,
+    }
+}
+
+fn runnable(folder: &Path) -> Found {
     let (app0, patch0) = (folder.join("app0"), folder.join("patch0"));
     let eboot = patch0.join("eboot.bin.elf");
     let modules = app0.join("sce_module");
@@ -133,6 +153,11 @@ pub fn report(folder: &Path) -> (bool, String) {
                 }
             ),
         ),
+        Found::Console => (
+            false,
+            "this is the game as it comes off the console: it has to be decrypted first"
+                .to_string(),
+        ),
         Found::Encrypted => (
             false,
             "the executable is still encrypted: decrypt the game first".to_string(),
@@ -144,6 +169,21 @@ pub fn report(folder: &Path) -> (bool, String) {
 /// Where saves, trophies and settings stay: outside every installation.
 pub fn data_dir(home: &Path) -> PathBuf {
     home.join(".muramasa-rust")
+}
+
+/// A folder with everything the player needs, for tests of this module and of those that read it.
+#[cfg(test)]
+pub(crate) fn make_game(dir: &Path) {
+    for file in ["app0/NinPri.cpk", "patch0/NinPriPatch.cpk"] {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), b"x").unwrap();
+    }
+    let mut elves = vec!["patch0/eboot.bin.elf".to_string()];
+    elves.extend(MODULES.iter().map(|m| format!("app0/sce_module/{m}")));
+    for file in elves {
+        std::fs::create_dir_all(dir.join(&file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), b"\x7fELF").unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -223,6 +263,38 @@ mod tests {
         };
         assert_eq!(files.len(), 8);
         assert_eq!(inspect(&dir.join("nowhere")), inspect(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_game_as_it_comes_off_the_console_is_told_apart() {
+        let dir = folder("console");
+        put(&dir, "app/PCSE00240/eboot.bin", b"Z)\xc8\xb5");
+        put(&dir, "app/PCSE00240/sce_pfs/files.db", b"x");
+        put(&dir, "patch/PCSE00240/NinPriPatch.cpk", b"x");
+        assert_eq!(inspect(&dir), Found::Console);
+        let (ready, said) = report(&dir);
+        assert!(!ready);
+        assert!(
+            said.contains("console") && said.contains("decrypt"),
+            "{said}"
+        );
+        // A folder with an app folder that is not the game's is not it.
+        let other = folder("console-not");
+        put(&other, "app/Other/readme.txt", b"x");
+        assert!(matches!(inspect(&other), Found::Missing(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_runnable_game_is_ready_even_with_the_consoles_folders_beside_it() {
+        let dir = complete("console-and-runnable");
+        put(&dir, "app/PCSE00240/sce_pfs/files.db", b"x");
+        assert!(matches!(inspect(&dir), Found::Ready(_)));
+        // Without the runnable files the console layout is the diagnosis.
+        let _ = std::fs::remove_file(dir.join("patch0/NinPriPatch.cpk"));
+        assert_eq!(inspect(&dir), Found::Console);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

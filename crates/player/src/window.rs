@@ -126,6 +126,9 @@ pub struct Config {
     /// Where the window sends the GPU it opened and the whole multiple of 960 x 544 its pixels make, for the render
     /// thread to draw the colour buffers with at that size. Dropped unused when the window cannot open.
     pub gpu: std::sync::mpsc::Sender<(Arc<Gpu>, u32)>,
+    /// There is no game to run yet: the window asks for it (the first-run screen) and starts the player again once
+    /// it is chosen.
+    pub first_run: bool,
 }
 
 struct Graphics {
@@ -368,6 +371,12 @@ struct App {
     held: Held,
     /// What the window shows until the game has something to show.
     splash: render::Texture,
+    /// The first-run screen, while there is no game to run.
+    setup: Option<crate::setup::Setup>,
+    /// When the logo started waiting in the middle of the first-run screen, once the window has a picture.
+    rise_from: Option<Instant>,
+    /// How far up the logo of the first-run screen is, from 0 (middle) to 1 (at rest).
+    risen: f32,
     /// When the player started, for the times `MURAMASA_TRACE_PAD` prints.
     started: Instant,
     /// What each Xbox controller held the last time it was read.
@@ -396,7 +405,8 @@ const NATIVE_PADS: usize = 1000;
 
 impl App {
     fn new(config: Config) -> App {
-        App {
+        let first_run = config.first_run;
+        let mut app = App {
             applied: config.settings,
             restart: false,
             pads: pad::Pads::default(),
@@ -411,6 +421,9 @@ impl App {
             graphics: None,
             held: Held::default(),
             splash: crate::overlay::splash(),
+            setup: None,
+            rise_from: None,
+            risen: 1.0,
             started: Instant::now(),
             natives: Vec::new(),
             native_ids: 0,
@@ -421,7 +434,15 @@ impl App {
             scene: None,
             redraw: false,
             failure: None,
+        };
+        if first_run {
+            app.setup = Some(crate::setup::Setup::default());
+            app.risen = 0.0;
+            if let Some(font) = &app.config.menu_font {
+                app.splash = crate::overlay::first_run(font, &crate::setup::Setup::default(), 0.0);
+            }
         }
+        app
     }
 
     /// A button of the controller going down or up; what it asks of the menu, when that is open.
@@ -672,6 +693,69 @@ impl App {
         self.scene.is_none()
     }
 
+    /// Moves the logo of the first-run screen up as far as `now` says, with a new picture when it moved.
+    fn advance_rise(&mut self, now: Instant) {
+        let (Some(setup), Some(font)) = (&self.setup, &self.config.menu_font) else {
+            return;
+        };
+        if self.risen >= 1.0 {
+            return;
+        }
+        let from = *self.rise_from.get_or_insert(now);
+        let risen = crate::overlay::rise(now.saturating_duration_since(from));
+        if risen != self.risen {
+            self.risen = risen;
+            self.splash = crate::overlay::first_run(font, setup, risen);
+            self.redraw = true;
+        }
+    }
+
+    /// The first-run screen as it stands, when there is a font to write it with.
+    fn show_setup(&mut self) {
+        if let (Some(setup), Some(font)) = (&self.setup, &self.config.menu_font) {
+            self.splash = crate::overlay::first_run(font, setup, self.risen);
+        }
+        self.redraw = true;
+    }
+
+    /// The folder of the game was dropped on the window or chosen: what is in it is looked at and shown.
+    fn setup_offer(&mut self, folder: std::path::PathBuf) {
+        let Some(setup) = &mut self.setup else {
+            return;
+        };
+        setup.offer(folder);
+        self.show_setup();
+    }
+
+    /// Keeps the folder offered as the game and starts the player again, which runs it. False when there is nothing
+    /// to keep or it could not be kept, which the screen says.
+    fn setup_start(&mut self) -> bool {
+        let Some((folder, _)) = self.setup.as_ref().and_then(|s| s.game()) else {
+            return false;
+        };
+        let kept = match &self.config.settings_file {
+            Some(file) => crate::setup::remember(file, folder).map_err(|e| e.to_string()),
+            None => Err("there is no place for the settings".to_string()),
+        };
+        match kept {
+            Ok(()) => {
+                if let Some(setup) = &mut self.setup {
+                    setup.clear_failure();
+                }
+                self.restart = true;
+                true
+            }
+            Err(why) => {
+                eprintln!("-- cannot keep the game's folder: {why}");
+                if let Some(setup) = &mut self.setup {
+                    setup.fail(why);
+                }
+                self.show_setup();
+                false
+            }
+        }
+    }
+
     fn close_menu(&mut self) {
         self.menu = None;
         self.release_buttons();
@@ -867,6 +951,7 @@ impl ApplicationHandler for App {
         if self.graphics.is_some() {
             return;
         }
+        crate::dock::show_icon();
         let size = LogicalSize::new(
             WIDTH as u32 * self.config.scale,
             HEIGHT as u32 * self.config.scale,
@@ -949,6 +1034,26 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                if self.setup.is_some() {
+                    if pressed && !event.repeat {
+                        let ready = self.setup.as_ref().is_some_and(|s| s.game().is_some());
+                        match code {
+                            KeyCode::Enter | KeyCode::NumpadEnter if ready => {
+                                if self.setup_start() {
+                                    event_loop.exit();
+                                }
+                            }
+                            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyO => {
+                                if let Some(folder) = crate::setup::choose_folder() {
+                                    self.setup_offer(folder);
+                                }
+                            }
+                            KeyCode::Escape => event_loop.exit(),
+                            _ => {}
+                        }
+                    }
+                    return;
+                }
                 if self.menu.as_ref().is_some_and(|(menu, _)| menu.waiting()) {
                     if pressed && !event.repeat {
                         self.capture(|menu, settings| menu.capture_key(code, settings));
@@ -980,6 +1085,7 @@ impl ApplicationHandler for App {
                 }
                 self.publish_input();
             }
+            WindowEvent::DroppedFile(folder) => self.setup_offer(folder),
             WindowEvent::RedrawRequested => {
                 let splash = self.splash_shown();
                 self.redraw = match (&mut self.graphics, &self.scene) {
@@ -1018,6 +1124,9 @@ impl ApplicationHandler for App {
         }
         self.poll_pad(event_loop);
         self.claim_home_button();
+        if self.graphics.is_some() && self.splash_shown() {
+            self.advance_rise(Instant::now());
+        }
         if let Some(scene) = self.config.mailbox.lock().expect("scene mailbox").take() {
             self.scene = Some(scene);
             self.redraw = true;
@@ -1117,6 +1226,7 @@ mod tests {
             quit: Arc::default(),
             mailbox: Arc::default(),
             gpu: std::sync::mpsc::channel().0,
+            first_run: false,
         });
         Some((app, paused))
     }
@@ -1214,6 +1324,103 @@ mod tests {
             held: held.to_vec(),
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn a_game_folder_offered_is_kept_and_the_player_starts_again() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        crate::install::make_game(&game);
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.setup = Some(crate::setup::Setup::default());
+        assert!(!app.setup_start(), "nothing offered yet");
+        let nothing = dir.join("nothing");
+        std::fs::create_dir_all(&nothing).unwrap();
+        app.setup_offer(nothing);
+        assert!(
+            !app.setup_start(),
+            "a folder that is not the game is not kept"
+        );
+        assert!(!app.restart);
+        app.setup_offer(game.clone());
+        assert!(app.setup_start());
+        assert!(app.restart);
+        let kept = app.config.settings_file.as_ref().unwrap();
+        assert_eq!(
+            crate::setup::remembered(kept).map(|g| g.eboot),
+            Some(game.join("patch0/eboot.bin.elf"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_logo_of_the_first_screen_rises_with_time_and_asks_for_each_picture() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        app.setup = Some(crate::setup::Setup::default());
+        app.risen = 0.0;
+        let start = Instant::now();
+        app.advance_rise(start);
+        assert_eq!(app.risen, 0.0, "it waits in the middle first");
+        assert!(!app.redraw);
+        app.advance_rise(start + Duration::from_millis(1400));
+        assert!(0.0 < app.risen && app.risen < 1.0);
+        assert!(app.redraw, "a new picture is asked for");
+        app.redraw = false;
+        app.advance_rise(start + Duration::from_secs(30));
+        assert_eq!(app.risen, 1.0);
+        assert!(app.redraw);
+        app.redraw = false;
+        app.advance_rise(start + Duration::from_secs(31));
+        assert!(!app.redraw, "at rest nothing is redrawn");
+    }
+
+    #[test]
+    fn a_folder_is_kept_even_when_there_is_no_font_to_write_it_with() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        app.config.menu_font = None;
+        app.setup = Some(crate::setup::Setup::default());
+        let dir = std::env::temp_dir().join(format!("muramasa-nofont-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::install::make_game(&dir);
+        app.setup_offer(dir.clone());
+        assert!(app.setup.as_ref().unwrap().game().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn when_the_folder_cannot_be_kept_the_screen_says_so_and_a_retry_works() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-unkept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        crate::install::make_game(&game);
+        // A file where the settings folder should be: nothing can be kept.
+        std::fs::write(dir.join("blocked"), b"x").unwrap();
+        app.config.settings_file = Some(dir.join("blocked").join("settings.txt"));
+        app.setup = Some(crate::setup::Setup::default());
+        app.setup_offer(game);
+        app.redraw = false;
+        assert!(!app.setup_start());
+        assert!(app.setup.as_ref().unwrap().failure().is_some(), "said");
+        assert!(app.redraw, "and shown");
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        assert!(app.setup_start(), "the retry works");
+        assert!(app.setup.as_ref().unwrap().failure().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

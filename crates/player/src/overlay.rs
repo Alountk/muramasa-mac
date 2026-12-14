@@ -5,6 +5,7 @@ use crate::drawing::{art, lit, logo, spot, Art, Controller, View};
 use crate::menu::{
     Language, Menu, Row, Settings, BACK_ROW, FULL_VOLUME, MATCH_WINDOW, RESTORE_ROW, ROWS,
 };
+use crate::setup::{Setup, Tone};
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
 
 /// Twice the game's picture, so the text stays sharp in a large window.
@@ -56,6 +57,18 @@ impl Canvas {
             for column in x..(x + width).min(WIDTH) {
                 let at = (row * WIDTH + column) * 4;
                 self.rgba[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+    }
+
+    /// Mixes the rectangle towards white, so that only `amount` (0 to 1) of what is there shows.
+    fn fade(&mut self, x: usize, y: usize, width: usize, height: usize, amount: f32) {
+        for row in y..(y + height).min(HEIGHT) {
+            for column in x..(x + width).min(WIDTH) {
+                let at = (row * WIDTH + column) * 4;
+                for byte in &mut self.rgba[at..at + 3] {
+                    *byte = (255.0 - (255.0 - f32::from(*byte)) * amount).round() as u8;
+                }
             }
         }
     }
@@ -287,6 +300,140 @@ pub fn splash() -> render::Texture {
     canvas.picture()
 }
 
+const GOOD: [u8; 4] = [104, 188, 128, 255];
+const BAD: [u8; 4] = [226, 64, 56, 255];
+const FIRST_RUN_TOP: usize = 430;
+const FIRST_RUN_HEIGHT: usize = 618;
+
+/// `text`, or its end behind an ellipsis when it is wider than `width` at `size`.
+fn fit(font: &FontVec, size: f32, width: f32, text: &str) -> String {
+    let scaled = font.as_scaled(PxScale::from(size));
+    let wide = |t: &str| {
+        t.chars()
+            .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+            .sum::<f32>()
+    };
+    if wide(text) <= width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    (1..chars.len())
+        .map(|cut| format!("…{}", chars[cut..].iter().collect::<String>()))
+        .find(|t| wide(t) <= width)
+        .unwrap_or_default()
+}
+
+/// How long the logo stays in the middle before it moves up, and how long it takes to get there.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(700);
+const GLIDE: std::time::Duration = std::time::Duration::from_millis(900);
+/// Where the logo rests on the first-run screen, from the top.
+const LOGO_TOP: usize = 10;
+
+/// How far up the logo is, `elapsed` after the first picture: 0 in the middle, 1 at rest at the top.
+pub fn rise(elapsed: std::time::Duration) -> f32 {
+    let t = elapsed.saturating_sub(HOLD).as_secs_f32() / GLIDE.as_secs_f32();
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// The first-run screen, in the style of the menu: the logo on its paper as at start-up, which moves up (`rise`
+/// from 0 to 1) to make room for a gold-edged panel with what to do and what was found in the folder offered.
+pub fn first_run(font: &FontVec, setup: &Setup, rise: f32) -> render::Texture {
+    let mut canvas = Canvas {
+        rgba: vec![255; WIDTH * HEIGHT * 4],
+    };
+    let logo = logo();
+    let middle = (HEIGHT - logo.height) / 2;
+    let top = middle as f32 + (LOGO_TOP as f32 - middle as f32) * rise;
+    // The panel appears over the last quarter of the way.
+    let shown = ((rise - 0.75) / 0.25).clamp(0.0, 1.0);
+    if shown > 0.0 {
+        panel(&mut canvas, font, setup);
+        canvas.fade(
+            LEFT - 4,
+            FIRST_RUN_TOP - 4,
+            PANEL_WIDTH + 8,
+            FIRST_RUN_HEIGHT + 8,
+            shown,
+        );
+    }
+    canvas.lay(&logo, (WIDTH - logo.width) / 2, top.round() as usize);
+    canvas.picture()
+}
+
+fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
+    canvas.fill(
+        LEFT - 4,
+        FIRST_RUN_TOP - 4,
+        PANEL_WIDTH + 8,
+        FIRST_RUN_HEIGHT + 8,
+        EDGE,
+    );
+    canvas.fill(LEFT, FIRST_RUN_TOP, PANEL_WIDTH, FIRST_RUN_HEIGHT, PANEL);
+    let x = (LEFT + 60) as f32;
+    let mut y = (FIRST_RUN_TOP + 90) as f32;
+    canvas.write(font, 64.0, x, y, TEXT, "Choose your game");
+    y += 62.0;
+    canvas.write(
+        font,
+        34.0,
+        x,
+        y,
+        FAINT,
+        "Drop the folder of Muramasa Rebirth on this window,",
+    );
+    y += 46.0;
+    canvas.write(
+        font,
+        34.0,
+        x,
+        y,
+        FAINT,
+        "or choose it with the button below.",
+    );
+    y += 70.0;
+    for (tone, line) in setup.about_the_folder() {
+        let colour = match tone {
+            Tone::Plain => TEXT,
+            Tone::Good => GOOD,
+            Tone::Bad => BAD,
+        };
+        let line = fit(font, 32.0, (PANEL_WIDTH - 120) as f32, &line);
+        canvas.write(font, 32.0, x, y, colour, &line);
+        y += 42.0;
+    }
+    let (action, keys) = if setup.game().is_some() {
+        (
+            "Start",
+            "Enter: start     O: choose another folder     Esc: quit",
+        )
+    } else {
+        (
+            "Choose the folder",
+            "Enter: choose the folder     Esc: quit",
+        )
+    };
+    let bar = FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 170;
+    canvas.fill(LEFT + 30, bar, PANEL_WIDTH - 60, ROW_HEIGHT - 12, HIGHLIGHT);
+    canvas.write(font, 48.0, x, (bar + 58) as f32, TEXT, action);
+    if let Some(why) = setup.failure() {
+        let said = fit(
+            font,
+            28.0,
+            (PANEL_WIDTH - 120) as f32,
+            &format!("Could not keep it: {why}"),
+        );
+        canvas.write(font, 28.0, x, (bar + 108) as f32, BAD, &said);
+    }
+    canvas.write(
+        font,
+        30.0,
+        x,
+        (FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 25) as f32,
+        FAINT,
+        keys,
+    );
+}
+
 /// The menu as it stands, as a picture the size of the screen: see-through outside the panel.
 pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture {
     let mut canvas = Canvas {
@@ -436,6 +583,91 @@ mod tests {
         menu.capture_key(winit::keyboard::KeyCode::Space, &mut settings);
         let changed = draw(&font, &menu, settings);
         assert!(changed.rgba != screen.rgba, "the new key is shown");
+    }
+
+    #[test]
+    fn the_first_run_screen_shows_what_was_found() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let mut setup = Setup::default();
+        let empty = first_run(&font, &setup, 1.0);
+        setup.offer(std::env::temp_dir().join("muramasa-first-run-nothing-here"));
+        let refused = first_run(&font, &setup, 1.0);
+        assert_eq!((refused.width, refused.height), (WIDTH, HEIGHT));
+        assert_ne!(
+            empty.rgba, refused.rgba,
+            "the folder and its faults are written"
+        );
+        assert!(
+            refused.rgba.chunks(4).any(|p| p[0] > 200 && p[1] < 80),
+            "in red"
+        );
+        if let Some(file) = std::env::var_os("MURAMASA_FIRST_RUN_PNG") {
+            std::fs::write(
+                file,
+                render::encode_png(WIDTH as u32, HEIGHT as u32, &refused.rgba),
+            )
+            .expect("write the picture");
+        }
+    }
+
+    #[test]
+    fn the_logo_waits_in_the_middle_then_rises_and_rests() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        assert_eq!(rise(ms(0)), 0.0);
+        assert_eq!(rise(HOLD), 0.0, "it waits");
+        let (early, late) = (rise(HOLD + ms(200)), rise(HOLD + ms(600)));
+        assert!(0.0 < early && early < late && late < 1.0, "{early} {late}");
+        assert_eq!(rise(HOLD + GLIDE), 1.0);
+        assert_eq!(rise(Duration::from_secs(60)), 1.0, "and stays");
+    }
+
+    #[test]
+    fn the_first_screen_starts_as_the_splash_and_ends_with_the_panel_below_the_logo() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let setup = Setup::default();
+        assert_eq!(
+            first_run(&font, &setup, 0.0).rgba,
+            splash().rgba,
+            "no jump when the screen takes over from the logo"
+        );
+        let at =
+            |p: &render::Texture, x: usize, y: usize| p.rgba[(y * WIDTH + x) * 4..][..3].to_vec();
+        let (half, done) = (first_run(&font, &setup, 0.5), first_run(&font, &setup, 1.0));
+        assert_eq!(
+            at(&half, LEFT + 20, FIRST_RUN_TOP + 20),
+            [255; 3],
+            "no panel yet"
+        );
+        assert_eq!(
+            at(&done, LEFT + 20, FIRST_RUN_TOP + 20),
+            PANEL[..3],
+            "the panel at rest"
+        );
+        let dark = |p: &render::Texture, y: usize| (0..WIDTH).any(|x| at(p, x, y)[0] < 120);
+        assert!(
+            dark(&done, 100) && !dark(&done, 425),
+            "the logo is at the top"
+        );
+        assert!(dark(&half, 200), "halfway the logo is still on its way");
+    }
+
+    #[test]
+    fn a_long_line_is_cut_at_its_start_to_fit_the_panel() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let long = "/a/very/long/path/".repeat(12) + "game";
+        let shown = fit(&font, 32.0, 880.0, &long);
+        assert!(shown.starts_with('…') && shown.ends_with("game"), "{shown}");
+        assert_eq!(fit(&font, 32.0, 880.0, "short"), "short");
     }
 
     #[test]
