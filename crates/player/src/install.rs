@@ -146,6 +146,21 @@ pub fn data_dir(home: &Path) -> PathBuf {
     home.join(".muramasa-rust")
 }
 
+/// A folder with everything the player needs, for tests of this module and of those that read it.
+#[cfg(test)]
+pub(crate) fn make_game(dir: &Path) {
+    for file in ["app0/NinPri.cpk", "patch0/NinPriPatch.cpk"] {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), b"x").unwrap();
+    }
+    let mut elves = vec!["patch0/eboot.bin.elf".to_string()];
+    elves.extend(MODULES.iter().map(|m| format!("app0/sce_module/{m}")));
+    for file in elves {
+        std::fs::create_dir_all(dir.join(&file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), b"\x7fELF").unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

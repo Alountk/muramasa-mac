@@ -5,6 +5,7 @@ use crate::drawing::{art, lit, logo, spot, Art, Controller, View};
 use crate::menu::{
     Language, Menu, Row, Settings, BACK_ROW, FULL_VOLUME, MATCH_WINDOW, RESTORE_ROW, ROWS,
 };
+use crate::setup::{Setup, Tone};
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
 
 /// Twice the game's picture, so the text stays sharp in a large window.
@@ -287,6 +288,51 @@ pub fn splash() -> render::Texture {
     canvas.picture()
 }
 
+const INK: [u8; 4] = [28, 30, 38, 255];
+const SOFT: [u8; 4] = [104, 106, 116, 255];
+const GOOD: [u8; 4] = [26, 112, 62, 255];
+const BAD: [u8; 4] = [158, 36, 36, 255];
+
+/// The first-run screen, a whole picture on white: the logo, what to do, and what was found in the folder offered.
+pub fn first_run(font: &FontVec, setup: &Setup) -> render::Texture {
+    let mut canvas = Canvas {
+        rgba: vec![255; WIDTH * HEIGHT * 4],
+    };
+    let logo = logo();
+    canvas.lay(&logo, (WIDTH - logo.width) / 2, 10);
+    let x = 460.0;
+    let mut y = 500.0;
+    canvas.write(font, 64.0, x, y, INK, "Choose your game");
+    y += 62.0;
+    canvas.write(
+        font,
+        38.0,
+        x,
+        y,
+        SOFT,
+        "Drop the folder of Muramasa Rebirth on this window,",
+    );
+    y += 50.0;
+    canvas.write(font, 38.0, x, y, SOFT, "or press Enter to look for it.");
+    y += 70.0;
+    for (tone, line) in setup.about_the_folder() {
+        let colour = match tone {
+            Tone::Plain => INK,
+            Tone::Good => GOOD,
+            Tone::Bad => BAD,
+        };
+        canvas.write(font, 34.0, x, y, colour, &line);
+        y += 44.0;
+    }
+    let keys = if setup.game().is_some() {
+        "Enter: start     O: choose another folder     Esc: quit"
+    } else {
+        "Enter: choose the folder     Esc: quit"
+    };
+    canvas.write(font, 30.0, x, (HEIGHT - 60) as f32, SOFT, keys);
+    canvas.picture()
+}
+
 /// The menu as it stands, as a picture the size of the screen: see-through outside the panel.
 pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture {
     let mut canvas = Canvas {
@@ -436,6 +482,34 @@ mod tests {
         menu.capture_key(winit::keyboard::KeyCode::Space, &mut settings);
         let changed = draw(&font, &menu, settings);
         assert!(changed.rgba != screen.rgba, "the new key is shown");
+    }
+
+    #[test]
+    fn the_first_run_screen_shows_what_was_found() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let mut setup = Setup::default();
+        let empty = first_run(&font, &setup);
+        setup.offer(std::env::temp_dir().join("muramasa-first-run-nothing-here"));
+        let refused = first_run(&font, &setup);
+        assert_eq!((refused.width, refused.height), (WIDTH, HEIGHT));
+        assert_ne!(
+            empty.rgba, refused.rgba,
+            "the folder and its faults are written"
+        );
+        assert!(
+            refused.rgba.chunks(4).any(|p| p[0] > 140 && p[1] < 60),
+            "in red"
+        );
+        if let Some(file) = std::env::var_os("MURAMASA_FIRST_RUN_PNG") {
+            std::fs::write(
+                file,
+                render::encode_png(WIDTH as u32, HEIGHT as u32, &refused.rgba),
+            )
+            .expect("write the picture");
+        }
     }
 
     #[test]

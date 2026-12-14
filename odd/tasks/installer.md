@@ -32,7 +32,7 @@ Engram mirror `odd/installer/tasks`: pending (the memory tool cannot tell the pr
 
 - T1 (S9): the logo, shown while the game loads. Inline. Done: tests for the picture and for when it is shown; the user is to see it in the game.
 - T2 (S5, S6, S7, S8): what makes a game folder valid (`install.rs`, `player --check <folder>`), and `data_dir`, where saves stay outside every installation. Done. Assumption: add-on content is `addcont0/` in the game folder (the user's dump keeps it elsewhere: it reports none).
-- T3 (S1, S4, S6): the setup screen: the game folder dropped on the window or chosen, the place to install. Pending.
+- T3a (S1, S4): the first-run screen: with no game chosen the window asks for it (folder dropped on it, or Enter for the system's dialog), shows what was found, keeps the choice in `game.txt` beside the settings and starts again. Done; the user is to try it. Choosing the place to install (S6) is T3b with T5.
 - T4 (S2, S3): the translation step: the team's page, the patch applied to the user's own file. Pending.
 - T5 (S7): moving the game into the installation. Pending.
 - T6 (S5): the game as it comes off the console (decrypted self files to the ELF the player reads). Pending, and it

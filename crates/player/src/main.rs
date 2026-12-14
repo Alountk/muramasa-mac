@@ -63,6 +63,7 @@ mod menu;
 mod native_pad;
 mod overlay;
 mod pad;
+mod setup;
 mod window;
 
 use cpu::Cpu;
@@ -87,13 +88,27 @@ fn main() {
         std::process::exit(if ready { 0 } else { 1 });
     }
     let mut args = std::env::args().skip(1);
-    let eboot = PathBuf::from(
-        args.next()
-            .expect("usage: player <eboot.bin.elf> [modules-dir]"),
+    let settings_file = settings_file(
+        std::env::var_os("MURAMASA_SETTINGS"),
+        std::env::var_os("HOME"),
     );
-    let modules_dir = args
-        .next()
-        .map_or_else(|| eboot.with_file_name("modules"), PathBuf::from);
+    // With no arguments the game is the folder chosen on the first run; without one the window asks for it.
+    let (launch, first_run) = match args.next() {
+        Some(eboot) => {
+            let eboot = PathBuf::from(eboot);
+            let modules_dir = args
+                .next()
+                .map_or_else(|| eboot.with_file_name("modules"), PathBuf::from);
+            (Some((eboot, modules_dir)), false)
+        }
+        None => match settings_file.as_deref().and_then(setup::remembered) {
+            Some(game) => {
+                use_the_folders_of(&game);
+                (Some((game.eboot, game.modules)), false)
+            }
+            None => (None, true),
+        },
+    };
     let every: u64 = std::env::var("MURAMASA_PLAYER_EVERY")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -107,10 +122,6 @@ fn main() {
         .filter(|&n| (1..=8).contains(&n))
         .unwrap_or(2);
 
-    let settings_file = settings_file(
-        std::env::var_os("MURAMASA_SETTINGS"),
-        std::env::var_os("HOME"),
-    );
     let saved = settings_file
         .as_ref()
         .and_then(|f| std::fs::read_to_string(f).ok())
@@ -151,7 +162,7 @@ fn main() {
         sharpen_text(&file);
     }
 
-    let worker = {
+    let worker = launch.map(|(eboot, modules_dir)| {
         let (controls, quit, mailbox) = (controls.clone(), quit.clone(), mailbox.clone());
         let render = gpu_rx;
         std::thread::Builder::new()
@@ -169,7 +180,7 @@ fn main() {
                 done.store(true, Ordering::Relaxed);
             })
             .expect("spawn the emulator thread")
-    };
+    });
 
     let shot = std::env::var_os("MURAMASA_PLAYER_SHOT").map(|file| window::Shot {
         file: PathBuf::from(file),
@@ -192,6 +203,7 @@ fn main() {
         quit: quit.clone(),
         mailbox,
         gpu: gpu_tx,
+        first_run,
     });
     if let Err(e) = &result {
         eprintln!("-- {e}");
@@ -205,6 +217,19 @@ fn main() {
         std::process::exit(1);
     }
     std::process::exit(i32::from(result.is_err()));
+}
+
+/// Names the folders of a game chosen on the first run to the code that reads them, unless the environment already
+/// names them.
+fn use_the_folders_of(game: &install::Game) {
+    if std::env::var_os("MURAMASA_APP0").is_none() {
+        if let Ok(paths) = std::env::join_paths(&game.app0) {
+            std::env::set_var("MURAMASA_APP0", paths);
+        }
+    }
+    if let (None, Some(dir)) = (std::env::var_os("MURAMASA_ADDCONT"), &game.addcont) {
+        std::env::set_var("MURAMASA_ADDCONT", dir);
+    }
 }
 
 /// The variables naming files a run records into: a second run would write over them.
