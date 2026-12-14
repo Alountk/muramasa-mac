@@ -710,33 +710,47 @@ impl App {
         }
     }
 
-    /// The folder of the game was dropped on the window or chosen: what is in it is looked at and shown.
-    fn setup_offer(&mut self, folder: std::path::PathBuf) {
-        let (Some(setup), Some(font)) = (&mut self.setup, &self.config.menu_font) else {
-            return;
-        };
-        setup.offer(folder);
-        self.splash = crate::overlay::first_run(font, setup, self.risen);
+    /// The first-run screen as it stands, when there is a font to write it with.
+    fn show_setup(&mut self) {
+        if let (Some(setup), Some(font)) = (&self.setup, &self.config.menu_font) {
+            self.splash = crate::overlay::first_run(font, setup, self.risen);
+        }
         self.redraw = true;
     }
 
+    /// The folder of the game was dropped on the window or chosen: what is in it is looked at and shown.
+    fn setup_offer(&mut self, folder: std::path::PathBuf) {
+        let Some(setup) = &mut self.setup else {
+            return;
+        };
+        setup.offer(folder);
+        self.show_setup();
+    }
+
     /// Keeps the folder offered as the game and starts the player again, which runs it. False when there is nothing
-    /// to keep or it could not be kept.
+    /// to keep or it could not be kept, which the screen says.
     fn setup_start(&mut self) -> bool {
         let Some((folder, _)) = self.setup.as_ref().and_then(|s| s.game()) else {
             return false;
         };
-        let Some(file) = &self.config.settings_file else {
-            eprintln!("-- cannot keep the game's folder: there is no place for the settings");
-            return false;
+        let kept = match &self.config.settings_file {
+            Some(file) => crate::setup::remember(file, folder).map_err(|e| e.to_string()),
+            None => Err("there is no place for the settings".to_string()),
         };
-        match crate::setup::remember(file, folder) {
+        match kept {
             Ok(()) => {
+                if let Some(setup) = &mut self.setup {
+                    setup.clear_failure();
+                }
                 self.restart = true;
                 true
             }
-            Err(e) => {
-                eprintln!("-- cannot keep the game's folder: {e}");
+            Err(why) => {
+                eprintln!("-- cannot keep the game's folder: {why}");
+                if let Some(setup) = &mut self.setup {
+                    setup.fail(why);
+                }
+                self.show_setup();
                 false
             }
         }
@@ -1366,6 +1380,47 @@ mod tests {
         app.redraw = false;
         app.advance_rise(start + Duration::from_secs(31));
         assert!(!app.redraw, "at rest nothing is redrawn");
+    }
+
+    #[test]
+    fn a_folder_is_kept_even_when_there_is_no_font_to_write_it_with() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        app.config.menu_font = None;
+        app.setup = Some(crate::setup::Setup::default());
+        let dir = std::env::temp_dir().join(format!("muramasa-nofont-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::install::make_game(&dir);
+        app.setup_offer(dir.clone());
+        assert!(app.setup.as_ref().unwrap().game().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn when_the_folder_cannot_be_kept_the_screen_says_so_and_a_retry_works() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-unkept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        crate::install::make_game(&game);
+        // A file where the settings folder should be: nothing can be kept.
+        std::fs::write(dir.join("blocked"), b"x").unwrap();
+        app.config.settings_file = Some(dir.join("blocked").join("settings.txt"));
+        app.setup = Some(crate::setup::Setup::default());
+        app.setup_offer(game);
+        app.redraw = false;
+        assert!(!app.setup_start());
+        assert!(app.setup.as_ref().unwrap().failure().is_some(), "said");
+        assert!(app.redraw, "and shown");
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        assert!(app.setup_start(), "the retry works");
+        assert!(app.setup.as_ref().unwrap().failure().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

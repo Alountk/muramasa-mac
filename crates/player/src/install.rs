@@ -59,9 +59,15 @@ fn on_the_console(folder: &Path) -> bool {
 /// Looks at `folder`: that the files are there and that the executables are ELF files (by their first four bytes,
 /// not parsed). It says a folder looks like the game; the loader still has the last word on the files.
 pub fn inspect(folder: &Path) -> Found {
-    if on_the_console(folder) {
-        return Found::Console;
+    match runnable(folder) {
+        // The console's own folders beside a game that runs are not in the way.
+        found @ Found::Ready(_) => found,
+        _ if on_the_console(folder) => Found::Console,
+        found => found,
     }
+}
+
+fn runnable(folder: &Path) -> Found {
     let (app0, patch0) = (folder.join("app0"), folder.join("patch0"));
     let eboot = patch0.join("eboot.bin.elf");
     let modules = app0.join("sce_module");
@@ -279,6 +285,17 @@ mod tests {
         assert!(matches!(inspect(&other), Found::Missing(_)));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_runnable_game_is_ready_even_with_the_consoles_folders_beside_it() {
+        let dir = complete("console-and-runnable");
+        put(&dir, "app/PCSE00240/sce_pfs/files.db", b"x");
+        assert!(matches!(inspect(&dir), Found::Ready(_)));
+        // Without the runnable files the console layout is the diagnosis.
+        let _ = std::fs::remove_file(dir.join("patch0/NinPriPatch.cpk"));
+        assert_eq!(inspect(&dir), Found::Console);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

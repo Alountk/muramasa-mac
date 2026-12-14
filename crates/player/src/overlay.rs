@@ -415,11 +415,20 @@ fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
     let bar = FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 170;
     canvas.fill(LEFT + 30, bar, PANEL_WIDTH - 60, ROW_HEIGHT - 12, HIGHLIGHT);
     canvas.write(font, 48.0, x, (bar + 58) as f32, TEXT, action);
+    if let Some(why) = setup.failure() {
+        let said = fit(
+            font,
+            28.0,
+            (PANEL_WIDTH - 120) as f32,
+            &format!("Could not keep it: {why}"),
+        );
+        canvas.write(font, 28.0, x, (bar + 108) as f32, BAD, &said);
+    }
     canvas.write(
         font,
         30.0,
         x,
-        (FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 40) as f32,
+        (FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 25) as f32,
         FAINT,
         keys,
     );
