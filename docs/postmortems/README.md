@@ -39,3 +39,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [030 Trophy unlock stopped the game](030-trophy-unlock-stopped-the-game.md) | `sceNpTrophyUnlockTrophy` was not implemented, so the first trophy ended the run |
 | [031 First-run folder handling](031-first-run-folder-handling.md) | Folders handed over by the environment, formats a valid path could break, errors that were not shown |
 | [032 Enter never decrypted](032-enter-never-decrypted.md) | Enter on a console folder opened the chooser: the decrypt call sat behind a guard that is false for it |
+| [033 Spanish saved without the translation](033-spanish-saved-without-translation.md) | The menu showed Spanish while the game ran in English because the translation was gone |

@@ -20,6 +20,16 @@ pub enum Language {
     Spanish,
 }
 
+/// The language a run uses: the one saved, unless it is Spanish and the translation is not there (removed, or never
+/// installed), in which case the game runs in English and the menu must say so. What is saved is not changed, so the
+/// choice comes back if the translation does.
+pub fn language_in_use(saved: Language, translation_installed: bool) -> Language {
+    match saved {
+        Language::Spanish if translation_installed => Language::Spanish,
+        _ => Language::English,
+    }
+}
+
 /// What is remembered between runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -439,6 +449,33 @@ mod tests {
             selected: ROWS.iter().position(|r| *r == row).unwrap(),
             ..Menu::default()
         }
+    }
+
+    #[test]
+    fn a_change_made_while_the_translation_is_missing_keeps_the_saved_spanish() {
+        let mut saved = Settings {
+            language: Language::Spanish,
+            ..Settings::default()
+        };
+        // This session runs in English because the translation is gone.
+        let applied = Settings::default();
+        let mut after = applied;
+        after.volume = 3;
+        saved.take_changes(applied, after);
+        assert_eq!(saved.volume, 3);
+        assert_eq!(
+            saved.language,
+            Language::Spanish,
+            "the choice comes back with the translation"
+        );
+    }
+
+    #[test]
+    fn spanish_is_used_only_while_the_translation_is_there() {
+        assert_eq!(language_in_use(Language::Spanish, true), Language::Spanish);
+        assert_eq!(language_in_use(Language::Spanish, false), Language::English);
+        assert_eq!(language_in_use(Language::English, true), Language::English);
+        assert_eq!(language_in_use(Language::English, false), Language::English);
     }
 
     #[test]
