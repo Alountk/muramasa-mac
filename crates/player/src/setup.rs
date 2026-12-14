@@ -12,8 +12,17 @@ pub struct Setup {
     failure: Option<String>,
     /// The tool that decrypts the game as it comes off the console, when one is configured.
     tool: Option<PathBuf>,
-    /// The tool is running.
-    working: bool,
+    /// What is running in the background, if anything.
+    working: Option<Work>,
+    /// Where the game goes when it is moved into the application, when the program is one.
+    bundle: Option<PathBuf>,
+}
+
+/// What the first-run screen waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    Decrypting,
+    Moving,
 }
 
 /// How a line of the screen is shown.
@@ -37,13 +46,34 @@ impl Setup {
         self.tool = tool;
     }
 
-    /// The tool is running (or has stopped): the screen says so while it does.
-    pub fn set_working(&mut self, working: bool) {
+    /// Something runs (or has stopped): the screen says so while it does.
+    pub fn set_working(&mut self, working: Option<Work>) {
         self.working = working;
     }
 
     pub fn working(&self) -> bool {
+        self.working.is_some()
+    }
+
+    pub fn working_on(&self) -> Option<Work> {
         self.working
+    }
+
+    /// Where the game goes when it is moved into the application; None when the program is not one.
+    pub fn use_bundle(&mut self, game_folder: Option<PathBuf>) {
+        self.bundle = game_folder;
+    }
+
+    /// The game offered and the place inside the application it can move to, when it is not there already.
+    pub fn to_move(&self) -> Option<(&Path, &Path)> {
+        match (&self.offered, &self.bundle) {
+            (Some((folder, Found::Ready(_))), Some(inside))
+                if self.working.is_none() && folder != inside =>
+            {
+                Some((folder, inside))
+            }
+            _ => None,
+        }
     }
 
     /// The folder offered, whatever is in it.
@@ -54,7 +84,9 @@ impl Setup {
     /// The console's folder offered and the tool that decrypts it, when both are there and nothing runs yet.
     pub fn to_decrypt(&self) -> Option<(&Path, &Path)> {
         match (&self.offered, &self.tool) {
-            (Some((folder, Found::Console)), Some(tool)) if !self.working => Some((folder, tool)),
+            (Some((folder, Found::Console)), Some(tool)) if self.working.is_none() => {
+                Some((folder, tool))
+            }
             _ => None,
         }
     }
@@ -94,6 +126,17 @@ impl Setup {
                 if game.addcont.is_none() {
                     lines.push((Tone::Plain, "No add-on content (optional).".to_string()));
                 }
+                if self.working == Some(Work::Moving) {
+                    lines.push((
+                        Tone::Good,
+                        "Moving the game into the app: this can take a minute.".to_string(),
+                    ));
+                } else if self.to_move().is_some() {
+                    lines.push((
+                        Tone::Plain,
+                        "M moves it into the app; the original folder is deleted.".to_string(),
+                    ));
+                }
             }
             Found::Console => {
                 let tone = if self.tool.is_some() {
@@ -109,7 +152,7 @@ impl Setup {
                     tone,
                     "It is encrypted and has to be decrypted first.".to_string(),
                 ));
-                if self.working {
+                if self.working == Some(Work::Decrypting) {
                     lines.push((
                         Tone::Good,
                         "Decrypting: this can take a few minutes.".to_string(),
@@ -236,7 +279,7 @@ mod tests {
         let lines = setup.about_the_folder();
         assert!(!lines.iter().any(|(t, _)| *t == Tone::Bad));
         assert!(lines.iter().any(|(_, l)| l.contains("/x/tool")));
-        setup.set_working(true);
+        setup.set_working(Some(Work::Decrypting));
         assert!(setup.to_decrypt().is_none(), "it does not run twice");
         assert!(setup
             .about_the_folder()
@@ -254,6 +297,32 @@ mod tests {
         setup.offer(folder.clone());
         assert!(setup.to_decrypt().is_none());
         assert!(setup.game().is_some());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_game_can_move_into_the_app_only_when_there_is_one_and_it_is_not_there() {
+        let folder = dir("move");
+        crate::install::make_game(&folder);
+        let inside = dir("inside").join("game");
+        let mut setup = Setup::default();
+        setup.offer(folder.clone());
+        assert!(setup.to_move().is_none(), "not running as an app");
+        setup.use_bundle(Some(inside.clone()));
+        assert_eq!(setup.to_move(), Some((folder.as_path(), inside.as_path())));
+        assert!(setup
+            .about_the_folder()
+            .iter()
+            .any(|(_, l)| l.contains("M moves it")));
+        setup.set_working(Some(Work::Moving));
+        assert!(setup.to_move().is_none(), "not twice");
+        assert!(setup
+            .about_the_folder()
+            .iter()
+            .any(|(t, l)| *t == Tone::Good && l.contains("Moving")));
+        setup.set_working(None);
+        setup.offer(inside.clone());
+        assert!(setup.to_move().is_none(), "already in the app");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
