@@ -12,6 +12,8 @@ pub struct Setup {
     failure: Option<String>,
     /// The tool that decrypts the game as it comes off the console, when one is configured.
     tool: Option<PathBuf>,
+    /// Something to tell the player that is not a failure (the game is kept, but...), until the next offer.
+    note: Option<String>,
     /// What is running in the background, if anything.
     working: Option<Work>,
     /// Where the game goes when it is moved into the application, when the program is one.
@@ -39,6 +41,7 @@ impl Setup {
         let found = inspect(&folder);
         self.offered = Some((folder, found));
         self.failure = None;
+        self.note = None;
     }
 
     /// Which tool decrypts the console's folders, if any.
@@ -94,6 +97,15 @@ impl Setup {
     /// The folder offered could not be kept: the screen says why.
     pub fn fail(&mut self, why: String) {
         self.failure = Some(why);
+    }
+
+    /// Something the player should know although nothing failed.
+    pub fn tell(&mut self, note: String) {
+        self.note = Some(note);
+    }
+
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
     }
 
     /// The folder offered was kept after all.

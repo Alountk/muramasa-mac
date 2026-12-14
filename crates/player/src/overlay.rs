@@ -428,6 +428,10 @@ fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
     let bar = FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 170;
     canvas.fill(LEFT + 30, bar, PANEL_WIDTH - 60, ROW_HEIGHT - 12, HIGHLIGHT);
     canvas.write(font, 48.0, x, (bar + 58) as f32, TEXT, action);
+    if let (None, Some(note)) = (setup.failure(), setup.note()) {
+        let said = fit(font, 28.0, (PANEL_WIDTH - 120) as f32, note);
+        canvas.write(font, 28.0, x, (bar + 108) as f32, GOOD, &said);
+    }
     if let Some(why) = setup.failure() {
         let said = fit(
             font,

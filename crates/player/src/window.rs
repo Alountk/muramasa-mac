@@ -104,6 +104,13 @@ pub struct Shot {
     pub after: Duration,
 }
 
+/// What the first-run screen's background work answers: the folder it started with, and either the game's folder (with
+/// a note for the player, if something is left to them) or why it failed.
+type BackgroundAnswer = (
+    std::path::PathBuf,
+    Result<(std::path::PathBuf, Option<String>), String>,
+);
+
 pub struct Config {
     pub shot: Option<Shot>,
     /// The window starts at this many times 960 x 544 (logical pixels); on a high-density display the picture is
@@ -375,13 +382,12 @@ struct App {
     setup: Option<crate::setup::Setup>,
     /// When the logo started waiting in the middle of the first-run screen, once the window has a picture.
     rise_from: Option<Instant>,
-    /// The decrypting tool at work, which answers with the outcome and where the decrypted game is.
     /// `MURAMASA_DECRYPT` as the player started; a field so that a test does not depend on the environment.
     decrypt_env: Option<String>,
     /// Where the game goes when it is moved into the application, when the program is one.
     bundle_game: Option<std::path::PathBuf>,
-    decrypting:
-        Option<std::sync::mpsc::Receiver<(std::path::PathBuf, Result<std::path::PathBuf, String>)>>,
+    /// The decrypting tool or the move at work, which answers with the outcome.
+    decrypting: Option<std::sync::mpsc::Receiver<BackgroundAnswer>>,
     /// How far up the logo of the first-run screen is, from 0 (middle) to 1 (at rest).
     risen: f32,
     /// When the player started, for the times `MURAMASA_TRACE_PAD` prints.
@@ -769,7 +775,7 @@ impl App {
         );
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let done = crate::decrypt::run(&tool, &folder, &out).map(|()| out);
+            let done = crate::decrypt::run(&tool, &folder, &out).map(|()| (out, None));
             let _ = send.send((folder, done));
         });
         self.decrypting = Some(receive);
@@ -791,12 +797,7 @@ impl App {
         let (folder, inside) = (folder.to_path_buf(), inside.to_path_buf());
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let done = crate::moving::move_into(&folder, &inside).map(|note| {
-                if let Some(note) = note {
-                    eprintln!("-- {note}");
-                }
-                inside
-            });
+            let done = crate::moving::move_into(&folder, &inside).map(|note| (inside, note));
             let _ = send.send((folder, done));
         });
         self.decrypting = Some(receive);
@@ -848,7 +849,16 @@ impl App {
             }
         }
         match done {
-            Ok(out) => {
+            Ok((out, Some(note))) => {
+                // The game is in place but something is left to the player: it is said before the game starts.
+                eprintln!("-- {note}");
+                self.setup_offer(out);
+                if let Some(setup) = &mut self.setup {
+                    setup.tell(note);
+                }
+                self.show_setup();
+            }
+            Ok((out, None)) => {
                 self.setup_offer(out);
                 return self.setup_start();
             }
@@ -1539,6 +1549,45 @@ mod tests {
             crate::setup::remembered(file).map(|g| g.eboot),
             Some(inside.join("patch0/eboot.bin.elf"))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_leaves_the_original_is_said_before_the_game_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-window-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let holder = dir.join("holder");
+        let game = holder.join("game");
+        crate::install::make_game(&game);
+        std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let inside = dir.join("App.app/Contents/Resources/game");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.bundle_game = Some(inside.clone());
+        app.setup = Some(crate::setup::Setup::default());
+        app.setup_offer(game);
+        assert!(app.setup_move());
+        let mut started = false;
+        for _ in 0..200 {
+            started = app.setup_decrypted();
+            if app.decrypting.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!started && !app.restart, "it waits for the player");
+        let setup = app.setup.as_ref().unwrap();
+        assert!(setup
+            .note()
+            .is_some_and(|n| n.contains("could not be removed")));
+        assert_eq!(setup.offered_folder(), Some(inside.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
