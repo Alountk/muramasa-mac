@@ -80,7 +80,7 @@ const MODULES: [&str; 5] = ["libc", "libfios2", "libult", "libface", "libsmart"]
 fn main() {
     let mut args = std::env::args().skip(1);
     // `player --check <folder>` says whether the folder holds a game the player can run, and runs nothing.
-    if args.next().as_deref() == Some("--check".as_ref()) {
+    if args.next().as_deref() == Some("--check") {
         let folder = args.next().expect("usage: player --check <game folder>");
         let (ready, said) = install::report(std::path::Path::new(&folder));
         println!("{said}");
