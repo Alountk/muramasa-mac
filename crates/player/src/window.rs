@@ -373,6 +373,10 @@ struct App {
     splash: render::Texture,
     /// The first-run screen, while there is no game to run.
     setup: Option<crate::setup::Setup>,
+    /// When the logo started waiting in the middle of the first-run screen, once the window has a picture.
+    rise_from: Option<Instant>,
+    /// How far up the logo of the first-run screen is, from 0 (middle) to 1 (at rest).
+    risen: f32,
     /// When the player started, for the times `MURAMASA_TRACE_PAD` prints.
     started: Instant,
     /// What each Xbox controller held the last time it was read.
@@ -418,6 +422,8 @@ impl App {
             held: Held::default(),
             splash: crate::overlay::splash(),
             setup: None,
+            rise_from: None,
+            risen: 1.0,
             started: Instant::now(),
             natives: Vec::new(),
             native_ids: 0,
@@ -431,8 +437,9 @@ impl App {
         };
         if first_run {
             app.setup = Some(crate::setup::Setup::default());
+            app.risen = 0.0;
             if let Some(font) = &app.config.menu_font {
-                app.splash = crate::overlay::first_run(font, &crate::setup::Setup::default());
+                app.splash = crate::overlay::first_run(font, &crate::setup::Setup::default(), 0.0);
             }
         }
         app
@@ -686,13 +693,30 @@ impl App {
         self.scene.is_none()
     }
 
+    /// Moves the logo of the first-run screen up as far as `now` says, with a new picture when it moved.
+    fn advance_rise(&mut self, now: Instant) {
+        let (Some(setup), Some(font)) = (&self.setup, &self.config.menu_font) else {
+            return;
+        };
+        if self.risen >= 1.0 {
+            return;
+        }
+        let from = *self.rise_from.get_or_insert(now);
+        let risen = crate::overlay::rise(now.saturating_duration_since(from));
+        if risen != self.risen {
+            self.risen = risen;
+            self.splash = crate::overlay::first_run(font, setup, risen);
+            self.redraw = true;
+        }
+    }
+
     /// The folder of the game was dropped on the window or chosen: what is in it is looked at and shown.
     fn setup_offer(&mut self, folder: std::path::PathBuf) {
         let (Some(setup), Some(font)) = (&mut self.setup, &self.config.menu_font) else {
             return;
         };
         setup.offer(folder);
-        self.splash = crate::overlay::first_run(font, setup);
+        self.splash = crate::overlay::first_run(font, setup, self.risen);
         self.redraw = true;
     }
 
@@ -913,6 +937,7 @@ impl ApplicationHandler for App {
         if self.graphics.is_some() {
             return;
         }
+        crate::dock::show_icon();
         let size = LogicalSize::new(
             WIDTH as u32 * self.config.scale,
             HEIGHT as u32 * self.config.scale,
@@ -1085,6 +1110,9 @@ impl ApplicationHandler for App {
         }
         self.poll_pad(event_loop);
         self.claim_home_button();
+        if self.graphics.is_some() && self.splash_shown() {
+            self.advance_rise(Instant::now());
+        }
         if let Some(scene) = self.config.mailbox.lock().expect("scene mailbox").take() {
             self.scene = Some(scene);
             self.redraw = true;
@@ -1314,6 +1342,30 @@ mod tests {
             Some(game.join("patch0/eboot.bin.elf"))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_logo_of_the_first_screen_rises_with_time_and_asks_for_each_picture() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        app.setup = Some(crate::setup::Setup::default());
+        app.risen = 0.0;
+        let start = Instant::now();
+        app.advance_rise(start);
+        assert_eq!(app.risen, 0.0, "it waits in the middle first");
+        assert!(!app.redraw);
+        app.advance_rise(start + Duration::from_millis(1400));
+        assert!(0.0 < app.risen && app.risen < 1.0);
+        assert!(app.redraw, "a new picture is asked for");
+        app.redraw = false;
+        app.advance_rise(start + Duration::from_secs(30));
+        assert_eq!(app.risen, 1.0);
+        assert!(app.redraw);
+        app.redraw = false;
+        app.advance_rise(start + Duration::from_secs(31));
+        assert!(!app.redraw, "at rest nothing is redrawn");
     }
 
     #[test]

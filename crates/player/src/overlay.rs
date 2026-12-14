@@ -61,6 +61,18 @@ impl Canvas {
         }
     }
 
+    /// Mixes the rectangle towards white, so that only `amount` (0 to 1) of what is there shows.
+    fn fade(&mut self, x: usize, y: usize, width: usize, height: usize, amount: f32) {
+        for row in y..(y + height).min(HEIGHT) {
+            for column in x..(x + width).min(WIDTH) {
+                let at = (row * WIDTH + column) * 4;
+                for byte in &mut self.rgba[at..at + 3] {
+                    *byte = (255.0 - (255.0 - f32::from(*byte)) * amount).round() as u8;
+                }
+            }
+        }
+    }
+
     /// Lays a drawing over what is there, with its top left corner at `(x, y)`.
     fn lay(&mut self, art: &Art, x: usize, y: usize) {
         for row in 0..art.height.min(HEIGHT.saturating_sub(y)) {
@@ -311,14 +323,44 @@ fn fit(font: &FontVec, size: f32, width: f32, text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The first-run screen, in the style of the menu: the logo on its paper as at start-up, then a gold-edged panel
-/// with what to do and what was found in the folder offered.
-pub fn first_run(font: &FontVec, setup: &Setup) -> render::Texture {
+/// How long the logo stays in the middle before it moves up, and how long it takes to get there.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(700);
+const GLIDE: std::time::Duration = std::time::Duration::from_millis(900);
+/// Where the logo rests on the first-run screen, from the top.
+const LOGO_TOP: usize = 10;
+
+/// How far up the logo is, `elapsed` after the first picture: 0 in the middle, 1 at rest at the top.
+pub fn rise(elapsed: std::time::Duration) -> f32 {
+    let t = elapsed.saturating_sub(HOLD).as_secs_f32() / GLIDE.as_secs_f32();
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// The first-run screen, in the style of the menu: the logo on its paper as at start-up, which moves up (`rise`
+/// from 0 to 1) to make room for a gold-edged panel with what to do and what was found in the folder offered.
+pub fn first_run(font: &FontVec, setup: &Setup, rise: f32) -> render::Texture {
     let mut canvas = Canvas {
         rgba: vec![255; WIDTH * HEIGHT * 4],
     };
     let logo = logo();
-    canvas.lay(&logo, (WIDTH - logo.width) / 2, 10);
+    let middle = (HEIGHT - logo.height) / 2;
+    let top = middle as f32 + (LOGO_TOP as f32 - middle as f32) * rise;
+    // The panel appears over the last quarter of the way.
+    let shown = ((rise - 0.75) / 0.25).clamp(0.0, 1.0);
+    if shown > 0.0 {
+        panel(&mut canvas, font, setup);
+        canvas.fade(
+            LEFT - 4,
+            FIRST_RUN_TOP - 4,
+            PANEL_WIDTH + 8,
+            FIRST_RUN_HEIGHT + 8,
+            shown,
+        );
+    }
+    canvas.lay(&logo, (WIDTH - logo.width) / 2, top.round() as usize);
+    canvas.picture()
+}
+
+fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
     canvas.fill(
         LEFT - 4,
         FIRST_RUN_TOP - 4,
@@ -381,7 +423,6 @@ pub fn first_run(font: &FontVec, setup: &Setup) -> render::Texture {
         FAINT,
         keys,
     );
-    canvas.picture()
 }
 
 /// The menu as it stands, as a picture the size of the screen: see-through outside the panel.
@@ -542,9 +583,9 @@ mod tests {
             return;
         };
         let mut setup = Setup::default();
-        let empty = first_run(&font, &setup);
+        let empty = first_run(&font, &setup, 1.0);
         setup.offer(std::env::temp_dir().join("muramasa-first-run-nothing-here"));
-        let refused = first_run(&font, &setup);
+        let refused = first_run(&font, &setup, 1.0);
         assert_eq!((refused.width, refused.height), (WIDTH, HEIGHT));
         assert_ne!(
             empty.rgba, refused.rgba,
@@ -561,6 +602,51 @@ mod tests {
             )
             .expect("write the picture");
         }
+    }
+
+    #[test]
+    fn the_logo_waits_in_the_middle_then_rises_and_rests() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        assert_eq!(rise(ms(0)), 0.0);
+        assert_eq!(rise(HOLD), 0.0, "it waits");
+        let (early, late) = (rise(HOLD + ms(200)), rise(HOLD + ms(600)));
+        assert!(0.0 < early && early < late && late < 1.0, "{early} {late}");
+        assert_eq!(rise(HOLD + GLIDE), 1.0);
+        assert_eq!(rise(Duration::from_secs(60)), 1.0, "and stays");
+    }
+
+    #[test]
+    fn the_first_screen_starts_as_the_splash_and_ends_with_the_panel_below_the_logo() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let setup = Setup::default();
+        assert_eq!(
+            first_run(&font, &setup, 0.0).rgba,
+            splash().rgba,
+            "no jump when the screen takes over from the logo"
+        );
+        let at =
+            |p: &render::Texture, x: usize, y: usize| p.rgba[(y * WIDTH + x) * 4..][..3].to_vec();
+        let (half, done) = (first_run(&font, &setup, 0.5), first_run(&font, &setup, 1.0));
+        assert_eq!(
+            at(&half, LEFT + 20, FIRST_RUN_TOP + 20),
+            [255; 3],
+            "no panel yet"
+        );
+        assert_eq!(
+            at(&done, LEFT + 20, FIRST_RUN_TOP + 20),
+            PANEL[..3],
+            "the panel at rest"
+        );
+        let dark = |p: &render::Texture, y: usize| (0..WIDTH).any(|x| at(p, x, y)[0] < 120);
+        assert!(
+            dark(&done, 100) && !dark(&done, 425),
+            "the logo is at the top"
+        );
+        assert!(dark(&half, 200), "halfway the logo is still on its way");
     }
 
     #[test]
