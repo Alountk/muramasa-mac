@@ -2,7 +2,9 @@
 # Installs the Spanish translation of the Muramasa Team (v0.98) for the player, from the user's own copy of the patch
 # and of the game's 1.06 update. Nothing of either is part of this repository.
 #
-# The translation is the Muramasa Team's work; its page, where the patch comes from:
+# The translation is the Muramasa Team's work, as its page credits it: romhacking Darkshadow3582 and FluffyRacoon;
+# translation FluffyRacoon and Darkshadow3582; proofreading Darkshadow3582; graphics Darkshadow3582 and FluffyRacoon.
+# Its page, where the patch comes from:
 #   https://tradusquare.es/proyectos/muramasa-rebirth/
 #
 #   scripts/install-spanish.sh <patch folder> <NinPriPatch.cpk of the update> [destination]
