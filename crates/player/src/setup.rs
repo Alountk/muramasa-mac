@@ -18,6 +18,8 @@ pub struct Setup {
     working: Option<Work>,
     /// Where the game goes when it is moved into the application, when the program is one.
     bundle: Option<PathBuf>,
+    /// The Spanish translation is installed already.
+    spanish: bool,
 }
 
 /// What the first-run screen waits for.
@@ -25,6 +27,7 @@ pub struct Setup {
 pub enum Work {
     Decrypting,
     Moving,
+    Translating,
 }
 
 /// How a line of the screen is shown.
@@ -65,6 +68,23 @@ impl Setup {
     /// Where the game goes when it is moved into the application; None when the program is not one.
     pub fn use_bundle(&mut self, game_folder: Option<PathBuf>) {
         self.bundle = game_folder;
+    }
+
+    /// Whether the Spanish translation is installed already, which decides if it is offered.
+    pub fn use_spanish(&mut self, installed: bool) {
+        self.spanish = installed;
+    }
+
+    /// The update file of the game offered, which the translation's patch is applied to, when the game is ready, the
+    /// translation is not installed yet and nothing runs.
+    pub fn to_translate(&self) -> Option<PathBuf> {
+        match &self.offered {
+            Some((_, Found::Ready(game))) if self.working.is_none() && !self.spanish => game
+                .app0
+                .first()
+                .map(|update| update.join("NinPriPatch.cpk")),
+            _ => None,
+        }
     }
 
     /// The game offered and the place inside the application it can move to, when it is not there already.
@@ -137,6 +157,19 @@ impl Setup {
                 lines.push((Tone::Good, "This is the game, ready to play.".to_string()));
                 if game.addcont.is_none() {
                     lines.push((Tone::Plain, "No add-on content (optional).".to_string()));
+                }
+                if self.working == Some(Work::Translating) {
+                    lines.push((
+                        Tone::Good,
+                        "Installing the Spanish translation…".to_string(),
+                    ));
+                } else if self.to_translate().is_some() {
+                    lines.push((
+                        Tone::Plain,
+                        "T adds the Spanish translation (Muramasa Team); the patch is at"
+                            .to_string(),
+                    ));
+                    lines.push((Tone::Plain, crate::translation::PAGE.to_string()));
                 }
                 if self.working == Some(Work::Moving) {
                     lines.push((

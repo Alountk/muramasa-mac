@@ -67,6 +67,7 @@ mod native_pad;
 mod overlay;
 mod pad;
 mod setup;
+mod translation;
 mod window;
 
 use cpu::Cpu;

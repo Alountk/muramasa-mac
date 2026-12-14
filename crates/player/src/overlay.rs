@@ -391,32 +391,47 @@ fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
         "or choose it with the button below.",
     );
     y += 70.0;
-    for (tone, line) in setup.about_the_folder() {
+    let lines = setup.about_the_folder();
+    // Six lines would run under the button: they are set a little tighter.
+    let (size, step) = if lines.len() > 5 {
+        (28.0, 34.0)
+    } else {
+        (32.0, 42.0)
+    };
+    for (tone, line) in lines {
         let colour = match tone {
             Tone::Plain => TEXT,
             Tone::Good => GOOD,
             Tone::Bad => BAD,
         };
-        let line = fit(font, 32.0, (PANEL_WIDTH - 120) as f32, &line);
-        canvas.write(font, 32.0, x, y, colour, &line);
-        y += 42.0;
+        let line = fit(font, size, (PANEL_WIDTH - 120) as f32, &line);
+        canvas.write(font, size, x, y, colour, &line);
+        y += step;
     }
     let (action, keys) = if setup.to_decrypt().is_some() || setup.working() {
         (
-            if setup.working() {
-                "Decrypting…"
-            } else {
-                "Decrypt and start"
+            match setup.working_on() {
+                Some(crate::setup::Work::Moving) => "Moving…",
+                Some(crate::setup::Work::Translating) => "Installing…",
+                Some(crate::setup::Work::Decrypting) => "Decrypting…",
+                None => "Decrypt and start",
             },
             "Enter: decrypt and start     O: choose another folder     Esc: quit",
         )
     } else if setup.game().is_some() {
         (
             "Start",
-            if setup.to_move().is_some() {
-                "Enter: start     M: move into the app     O: other folder     Esc: quit"
-            } else {
-                "Enter: start     O: choose another folder     Esc: quit"
+            match (setup.to_move().is_some(), setup.to_translate().is_some()) {
+                (true, true) => {
+                    "Enter: start   M: move into the app   T: Spanish   O: other folder   Esc: quit"
+                }
+                (true, false) => {
+                    "Enter: start     M: move into the app     O: other folder     Esc: quit"
+                }
+                (false, true) => {
+                    "Enter: start     T: Spanish     O: choose another folder     Esc: quit"
+                }
+                (false, false) => "Enter: start     O: choose another folder     Esc: quit",
             },
         )
     } else {
@@ -433,12 +448,7 @@ fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
         canvas.write(font, 28.0, x, (bar + 108) as f32, GOOD, &said);
     }
     if let Some(why) = setup.failure() {
-        let said = fit(
-            font,
-            28.0,
-            (PANEL_WIDTH - 120) as f32,
-            &format!("Could not keep it: {why}"),
-        );
+        let said = fit(font, 28.0, (PANEL_WIDTH - 120) as f32, why);
         canvas.write(font, 28.0, x, (bar + 108) as f32, BAD, &said);
     }
     canvas.write(
@@ -656,6 +666,63 @@ mod tests {
             )
             .expect("write the picture");
         }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_translation_is_offered_until_it_is_installed() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let folder =
+            std::env::temp_dir().join(format!("muramasa-overlay-spanish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        crate::install::make_game(&folder);
+        let mut setup = Setup::default();
+        setup.use_bundle(Some(
+            folder.join("..").join("App.app/Contents/Resources/game"),
+        ));
+        setup.offer(folder.clone());
+        let offered = first_run(&font, &setup, 1.0);
+        setup.use_spanish(true);
+        let installed = first_run(&font, &setup, 1.0);
+        assert!(
+            offered.rgba != installed.rgba,
+            "T is shown only while it can be used"
+        );
+        if let Some(file) = std::env::var_os("MURAMASA_FIRST_RUN_SPANISH_PNG") {
+            std::fs::write(
+                file,
+                render::encode_png(WIDTH as u32, HEIGHT as u32, &offered.rgba),
+            )
+            .expect("write the picture");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_button_names_the_work_that_runs() {
+        use crate::setup::Work;
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let folder =
+            std::env::temp_dir().join(format!("muramasa-overlay-work-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        crate::install::make_game(&folder);
+        let mut setup = Setup::default();
+        setup.offer(folder.clone());
+        let mut shown = Vec::new();
+        for work in [Work::Decrypting, Work::Moving, Work::Translating] {
+            setup.set_working(Some(work));
+            shown.push(first_run(&font, &setup, 1.0).rgba);
+        }
+        assert!(
+            shown[0] != shown[1] && shown[1] != shown[2] && shown[0] != shown[2],
+            "each work has its own words"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 

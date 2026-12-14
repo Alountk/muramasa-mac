@@ -5,6 +5,11 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-14
 
+- The Spanish translation is installed from the first-run screen: T asks for the folder of the patch downloaded from
+  the Muramasa Team's page (https://tradusquare.es/proyectos/muramasa-rebirth/), applies it to the game's own update
+  file, and writes the result beside the settings. The program reads the patch's zip and applies its xdelta itself, so
+  nothing has to be installed, and carries none of the patch. The team's credit is shown when it is done. The button
+  also names the work that runs ("Moving…", "Installing…") instead of always "Decrypting…" (postmortem 035).
 - The installation is one Mac application: `scripts/bundle.sh` builds `Muramasa Mac.app`, and the game, if put in
   `Contents/Resources/game`, travels and is deleted with it; saves, trophies and settings stay in `~/.muramasa-rust`
   (#151). On the first-run screen, M moves the game offered into the app: it is copied, compared, put in place and

@@ -749,6 +749,11 @@ impl App {
                 .and_then(|f| f.parent()),
         ));
         setup.use_bundle(self.bundle_game.clone());
+        setup.use_spanish(self.config.settings_file.as_deref().is_some_and(|f| {
+            crate::translation::folder(f)
+                .join("NinPriPatch.cpk")
+                .is_file()
+        }));
         setup.offer(folder);
         self.show_setup();
     }
@@ -807,6 +812,40 @@ impl App {
         true
     }
 
+    /// Starts installing the Spanish translation from the patch folder chosen, off the window's thread. False when
+    /// there is nothing to install it into (no game ready, or one is installed).
+    fn setup_translate(&mut self, patch_folder: std::path::PathBuf) -> bool {
+        let Some(setup) = &mut self.setup else {
+            return false;
+        };
+        let (Some(source), Some((game, _)), Some(file)) = (
+            setup.to_translate(),
+            setup.game(),
+            self.config.settings_file.as_deref(),
+        ) else {
+            return false;
+        };
+        let (game, destination) = (game.to_path_buf(), crate::translation::folder(file));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let done = crate::translation::install(&patch_folder, &source, &destination)
+                .map(|()| {
+                    let note = format!(
+                        "Spanish installed. Choose it in the menu (F1). Translation: {}",
+                        crate::translation::CREDIT
+                    );
+                    (game.clone(), Some(note))
+                })
+                .map_err(|why| format!("The translation was not installed: {why}"));
+            let _ = send.send((game, done));
+        });
+        self.decrypting = Some(receive);
+        setup.clear_failure();
+        setup.set_working(Some(crate::setup::Work::Translating));
+        self.show_setup();
+        true
+    }
+
     /// The tool's answer, if it has come: the decrypted game is offered (which starts it) or the failure is shown.
     /// Enter on the first-run screen. None when there is nothing to confirm yet (the folder is to be chosen);
     /// Some(true) when the game was kept and the window should close; Some(false) when the confirmation was
@@ -838,6 +877,7 @@ impl App {
         self.decrypting = None;
         let what = match self.setup.as_ref().and_then(|s| s.working_on()) {
             Some(crate::setup::Work::Moving) => "moving the game",
+            Some(crate::setup::Work::Translating) => "installing the translation",
             _ => "decrypting",
         };
         if let Some(setup) = &mut self.setup {
@@ -894,7 +934,7 @@ impl App {
             Err(why) => {
                 eprintln!("-- cannot keep the game's folder: {why}");
                 if let Some(setup) = &mut self.setup {
-                    setup.fail(why);
+                    setup.fail(format!("Could not keep it: {why}"));
                 }
                 self.show_setup();
                 false
@@ -1189,6 +1229,16 @@ impl ApplicationHandler for App {
                             _ if confirmed == Some(true) => event_loop.exit(),
                             _ if confirmed.is_some() => {}
                             KeyCode::KeyM if self.setup_move() => {}
+                            KeyCode::KeyT
+                                if self
+                                    .setup
+                                    .as_ref()
+                                    .is_some_and(|s| s.to_translate().is_some()) =>
+                            {
+                                if let Some(folder) = crate::setup::choose_folder() {
+                                    self.setup_translate(folder);
+                                }
+                            }
                             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyO => {
                                 if let Some(folder) = crate::setup::choose_folder() {
                                     self.setup_offer(folder);
@@ -1549,6 +1599,98 @@ mod tests {
             crate::setup::remembered(file).map(|g| g.eboot),
             Some(inside.join("patch0/eboot.bin.elf"))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_spanish_translation_is_installed_from_the_patch_and_the_game_starts_after_it() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("muramasa-window-spanish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        crate::install::make_game(&game);
+        let update = game.join("patch0/NinPriPatch.cpk");
+        let original: Vec<u8> = (0..20_000u32)
+            .map(|i| (i.wrapping_mul(2654435761) >> 24) as u8)
+            .collect();
+        std::fs::write(&update, &original).unwrap();
+        let mut spanish = original.clone();
+        spanish[50..60].copy_from_slice(b"traducido!");
+        let patch = crate::translation::make_patch(&dir, &original, &spanish);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.setup = Some(crate::setup::Setup::default());
+        app.setup_offer(game.clone());
+        assert!(
+            app.setup.as_ref().unwrap().to_translate().is_some(),
+            "offered when it is not installed"
+        );
+        assert!(app.setup_translate(patch));
+        assert!(
+            app.setup.as_ref().unwrap().working(),
+            "Enter does nothing meanwhile"
+        );
+        assert_eq!(app.setup_confirm(), Some(false));
+        let mut started = true;
+        for _ in 0..200 {
+            started = app.setup_decrypted();
+            if app.decrypting.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(!started, "the player is told first, then starts");
+        let installed = dir.join("data/lang/es/NinPriPatch.cpk");
+        assert_eq!(std::fs::read(&installed).unwrap(), spanish);
+        assert_eq!(
+            std::fs::read(&update).unwrap(),
+            original,
+            "the game's own file is untouched"
+        );
+        let setup = app.setup.as_ref().unwrap();
+        let note = setup.note().expect("the credit is said");
+        assert!(
+            note.contains("Muramasa Team") && note.contains("FluffyRacoon"),
+            "{note}"
+        );
+        assert!(setup.to_translate().is_none(), "not offered again");
+        assert_eq!(setup.offered_folder(), Some(game.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_the_patch_is_shown_as_a_failure_and_changes_nothing() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("muramasa-window-nopatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        crate::install::make_game(&game);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.setup = Some(crate::setup::Setup::default());
+        app.setup_offer(game);
+        assert!(app.setup_translate(dir.join("not-a-patch")));
+        for _ in 0..200 {
+            assert!(!app.setup_decrypted());
+            if app.decrypting.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let setup = app.setup.as_ref().unwrap();
+        assert!(setup
+            .failure()
+            .is_some_and(|f| f.contains("The translation was not installed")));
+        assert!(!dir.join("data/lang").exists());
+        assert!(setup.to_translate().is_some(), "it can be tried again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

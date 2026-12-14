@@ -41,3 +41,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [032 Enter never decrypted](032-enter-never-decrypted.md) | Enter on a console folder opened the chooser: the decrypt call sat behind a guard that is false for it |
 | [033 Spanish saved without the translation](033-spanish-saved-without-translation.md) | The menu showed Spanish while the game ran in English because the translation was gone |
 | [034 Moving the game could lose or hang](034-moving-the-game-could-lose-or-hang.md) | Pipes, fixed staging names, an original that changed during the copy, and a leftover only on stderr |
+| [035 Button said Decrypting while moving](035-button-said-decrypting-while-moving.md) | The first-run button took its words from a yes/no flag written for decrypting alone |
