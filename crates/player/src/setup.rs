@@ -46,6 +46,11 @@ impl Setup {
         self.working
     }
 
+    /// The folder offered, whatever is in it.
+    pub fn offered_folder(&self) -> Option<&Path> {
+        self.offered.as_ref().map(|(folder, _)| folder.as_path())
+    }
+
     /// The console's folder offered and the tool that decrypts it, when both are there and nothing runs yet.
     pub fn to_decrypt(&self) -> Option<(&Path, &Path)> {
         match (&self.offered, &self.tool) {

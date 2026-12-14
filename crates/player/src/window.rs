@@ -378,7 +378,8 @@ struct App {
     /// The decrypting tool at work, which answers with the outcome and where the decrypted game is.
     /// `MURAMASA_DECRYPT` as the player started; a field so that a test does not depend on the environment.
     decrypt_env: Option<String>,
-    decrypting: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    decrypting:
+        Option<std::sync::mpsc::Receiver<(std::path::PathBuf, Result<std::path::PathBuf, String>)>>,
     /// How far up the logo of the first-run screen is, from 0 (middle) to 1 (at rest).
     risen: f32,
     /// When the player started, for the times `MURAMASA_TRACE_PAD` prints.
@@ -762,7 +763,8 @@ impl App {
         );
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(crate::decrypt::run(&tool, &folder, &out).map(|()| out));
+            let done = crate::decrypt::run(&tool, &folder, &out).map(|()| out);
+            let _ = send.send((folder, done));
         });
         self.decrypting = Some(receive);
         setup.clear_failure();
@@ -792,12 +794,16 @@ impl App {
         let Some(receive) = &self.decrypting else {
             return false;
         };
-        let Ok(done) = receive.try_recv() else {
+        let Ok((started_with, done)) = receive.try_recv() else {
             return false;
         };
         self.decrypting = None;
         if let Some(setup) = &mut self.setup {
             setup.set_working(false);
+            // The player chose another folder meanwhile: the answer is for a choice no longer made.
+            if setup.offered_folder() != Some(started_with.as_path()) {
+                return false;
+            }
         }
         match done {
             Ok(out) => {
@@ -1446,6 +1452,66 @@ mod tests {
             crate::setup::remembered(kept).map(|g| g.eboot),
             Some(game.join("patch0/eboot.bin.elf"))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_for_a_folder_no_longer_offered_is_dropped() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("muramasa-window-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let model = dir.join("model");
+        crate::install::make_game(&model);
+        let console = dir.join("console");
+        std::fs::create_dir_all(console.join("app/PCSE00240/sce_pfs")).unwrap();
+        let tool = dir.join("tool.sh");
+        std::fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\nsleep 0.3\ncp -R '{}'/. \"$2\"\n",
+                model.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(
+            dir.join("data/decrypt.txt"),
+            format!("{}\n", tool.display()),
+        )
+        .unwrap();
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.decrypt_env = None;
+        app.setup = Some(crate::setup::Setup::default());
+        app.setup_offer(console);
+        assert_eq!(app.setup_confirm(), Some(false));
+        let other = dir.join("other");
+        crate::install::make_game(&other);
+        app.setup_offer(other.clone());
+        for _ in 0..200 {
+            assert!(
+                !app.setup_decrypted(),
+                "the old answer must not start anything"
+            );
+            if app.decrypting.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(app.decrypting.is_none(), "the answer arrived");
+        assert!(!app.restart);
+        assert_eq!(
+            app.setup.as_ref().unwrap().offered_folder(),
+            Some(other.as_path())
+        );
+        let file = app.config.settings_file.as_ref().unwrap();
+        assert!(crate::setup::remembered(file).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

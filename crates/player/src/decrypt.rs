@@ -20,9 +20,41 @@ pub fn configured(env: Option<String>, settings_dir: Option<&Path>) -> Option<Pa
     (!line.is_empty()).then(|| PathBuf::from(line))
 }
 
+/// `path` with the links of its longest existing part resolved, so that two names for one place compare equal.
+fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path.to_path_buf();
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            return rest.iter().rev().fold(real, |p, part| p.join(part));
+        }
+        match (at.file_name().map(|n| n.to_owned()), at.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                at = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Whether one folder is the other or inside it.
+fn overlap(a: &Path, b: &Path) -> bool {
+    let (a, b) = (resolved(a), resolved(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
 /// Runs `tool` on `console`, leaving the decrypted game in `out`. On failure `out` is removed and the reason is
 /// short enough for the screen.
 pub fn run(tool: &Path, console: &Path, out: &Path) -> Result<(), String> {
+    // Before anything is deleted: the output is emptied first, so it must not be (or hold) the source.
+    if overlap(console, out) {
+        return Err(format!(
+            "the output {} and the game {} are the same place or one is inside the other",
+            out.display(),
+            console.display()
+        ));
+    }
     let _ = std::fs::remove_dir_all(out);
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
     let done = Command::new(tool)
@@ -114,7 +146,7 @@ mod tests {
             "echo first >&2; echo no key found >&2; mkdir -p \"$2/x\"; exit 3",
         );
         let out = d.join("out");
-        let why = run(&t, &d, &out).unwrap_err();
+        let why = run(&t, &d.join("console"), &out).unwrap_err();
         assert!(why.contains("no key found"), "{why}");
         assert!(!out.exists(), "a failed output is not kept");
         let _ = std::fs::remove_dir_all(&d);
@@ -125,16 +157,39 @@ mod tests {
         let d = dir("empty");
         let t = tool(&d, "exit 0");
         let out = d.join("out");
-        let why = run(&t, &d, &out).unwrap_err();
+        let why = run(&t, &d.join("console"), &out).unwrap_err();
         assert!(why.contains("not a game"), "{why}");
         assert!(!out.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
+    fn an_output_that_is_or_holds_or_is_inside_the_source_is_refused_and_nothing_is_deleted() {
+        let d = dir("overlap");
+        let src = d.join("console");
+        std::fs::create_dir_all(src.join("app")).unwrap();
+        std::fs::write(src.join("app/file"), b"keep").unwrap();
+        let t = tool(&d, "exit 0");
+        let link = d.join("alias");
+        std::os::unix::fs::symlink(&src, &link).unwrap();
+        for out in [
+            src.clone(),
+            src.join("app"),
+            src.join("new"),
+            d.clone(),
+            link,
+        ] {
+            let why = run(&t, &src, &out).unwrap_err();
+            assert!(why.contains("same place"), "{why}");
+            assert_eq!(std::fs::read(src.join("app/file")).unwrap(), b"keep");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_missing_tool_fails_with_its_path() {
         let d = dir("missing");
-        let why = run(&d.join("nope"), &d, &d.join("out")).unwrap_err();
+        let why = run(&d.join("nope"), &d.join("console"), &d.join("out")).unwrap_err();
         assert!(why.contains("nope"), "{why}");
         let _ = std::fs::remove_dir_all(&d);
     }
