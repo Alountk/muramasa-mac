@@ -5,7 +5,7 @@ members = ["crates/gxp", "crates/atrac9", "crates/bench", "crates/sce", "crates/
 [workspace.package]
 edition = "2021"
 license = "MIT OR Apache-2.0"
-authors = ["The muramasa-rust contributors"]
+authors = ["The muramasa-mac contributors"]
 
 [profile.release]
 lto = "fat"
