@@ -288,48 +288,99 @@ pub fn splash() -> render::Texture {
     canvas.picture()
 }
 
-const INK: [u8; 4] = [28, 30, 38, 255];
-const SOFT: [u8; 4] = [104, 106, 116, 255];
-const GOOD: [u8; 4] = [26, 112, 62, 255];
-const BAD: [u8; 4] = [158, 36, 36, 255];
+const GOOD: [u8; 4] = [104, 188, 128, 255];
+const BAD: [u8; 4] = [226, 64, 56, 255];
+const FIRST_RUN_TOP: usize = 430;
+const FIRST_RUN_HEIGHT: usize = 618;
 
-/// The first-run screen, a whole picture on white: the logo, what to do, and what was found in the folder offered.
+/// `text`, or its end behind an ellipsis when it is wider than `width` at `size`.
+fn fit(font: &FontVec, size: f32, width: f32, text: &str) -> String {
+    let scaled = font.as_scaled(PxScale::from(size));
+    let wide = |t: &str| {
+        t.chars()
+            .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+            .sum::<f32>()
+    };
+    if wide(text) <= width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    (1..chars.len())
+        .map(|cut| format!("…{}", chars[cut..].iter().collect::<String>()))
+        .find(|t| wide(t) <= width)
+        .unwrap_or_default()
+}
+
+/// The first-run screen, in the style of the menu: the logo on its paper as at start-up, then a gold-edged panel
+/// with what to do and what was found in the folder offered.
 pub fn first_run(font: &FontVec, setup: &Setup) -> render::Texture {
     let mut canvas = Canvas {
         rgba: vec![255; WIDTH * HEIGHT * 4],
     };
     let logo = logo();
     canvas.lay(&logo, (WIDTH - logo.width) / 2, 10);
-    let x = 460.0;
-    let mut y = 500.0;
-    canvas.write(font, 64.0, x, y, INK, "Choose your game");
+    canvas.fill(
+        LEFT - 4,
+        FIRST_RUN_TOP - 4,
+        PANEL_WIDTH + 8,
+        FIRST_RUN_HEIGHT + 8,
+        EDGE,
+    );
+    canvas.fill(LEFT, FIRST_RUN_TOP, PANEL_WIDTH, FIRST_RUN_HEIGHT, PANEL);
+    let x = (LEFT + 60) as f32;
+    let mut y = (FIRST_RUN_TOP + 90) as f32;
+    canvas.write(font, 64.0, x, y, TEXT, "Choose your game");
     y += 62.0;
     canvas.write(
         font,
-        38.0,
+        34.0,
         x,
         y,
-        SOFT,
+        FAINT,
         "Drop the folder of Muramasa Rebirth on this window,",
     );
-    y += 50.0;
-    canvas.write(font, 38.0, x, y, SOFT, "or press Enter to look for it.");
+    y += 46.0;
+    canvas.write(
+        font,
+        34.0,
+        x,
+        y,
+        FAINT,
+        "or choose it with the button below.",
+    );
     y += 70.0;
     for (tone, line) in setup.about_the_folder() {
         let colour = match tone {
-            Tone::Plain => INK,
+            Tone::Plain => TEXT,
             Tone::Good => GOOD,
             Tone::Bad => BAD,
         };
-        canvas.write(font, 34.0, x, y, colour, &line);
-        y += 44.0;
+        let line = fit(font, 32.0, (PANEL_WIDTH - 120) as f32, &line);
+        canvas.write(font, 32.0, x, y, colour, &line);
+        y += 42.0;
     }
-    let keys = if setup.game().is_some() {
-        "Enter: start     O: choose another folder     Esc: quit"
+    let (action, keys) = if setup.game().is_some() {
+        (
+            "Start",
+            "Enter: start     O: choose another folder     Esc: quit",
+        )
     } else {
-        "Enter: choose the folder     Esc: quit"
+        (
+            "Choose the folder",
+            "Enter: choose the folder     Esc: quit",
+        )
     };
-    canvas.write(font, 30.0, x, (HEIGHT - 60) as f32, SOFT, keys);
+    let bar = FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 170;
+    canvas.fill(LEFT + 30, bar, PANEL_WIDTH - 60, ROW_HEIGHT - 12, HIGHLIGHT);
+    canvas.write(font, 48.0, x, (bar + 58) as f32, TEXT, action);
+    canvas.write(
+        font,
+        30.0,
+        x,
+        (FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 40) as f32,
+        FAINT,
+        keys,
+    );
     canvas.picture()
 }
 
@@ -500,7 +551,7 @@ mod tests {
             "the folder and its faults are written"
         );
         assert!(
-            refused.rgba.chunks(4).any(|p| p[0] > 140 && p[1] < 60),
+            refused.rgba.chunks(4).any(|p| p[0] > 200 && p[1] < 80),
             "in red"
         );
         if let Some(file) = std::env::var_os("MURAMASA_FIRST_RUN_PNG") {
@@ -510,6 +561,18 @@ mod tests {
             )
             .expect("write the picture");
         }
+    }
+
+    #[test]
+    fn a_long_line_is_cut_at_its_start_to_fit_the_panel() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let long = "/a/very/long/path/".repeat(12) + "game";
+        let shown = fit(&font, 32.0, 880.0, &long);
+        assert!(shown.starts_with('…') && shown.ends_with("game"), "{shown}");
+        assert_eq!(fit(&font, 32.0, 880.0, "short"), "short");
     }
 
     #[test]
