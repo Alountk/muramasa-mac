@@ -401,7 +401,16 @@ fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
         canvas.write(font, 32.0, x, y, colour, &line);
         y += 42.0;
     }
-    let (action, keys) = if setup.game().is_some() {
+    let (action, keys) = if setup.to_decrypt().is_some() || setup.working() {
+        (
+            if setup.working() {
+                "Decrypting…"
+            } else {
+                "Decrypt and start"
+            },
+            "Enter: decrypt and start     O: choose another folder     Esc: quit",
+        )
+    } else if setup.game().is_some() {
         (
             "Start",
             "Enter: start     O: choose another folder     Esc: quit",
