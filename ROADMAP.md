@@ -1,8 +1,8 @@
 # Roadmap
 
-Status: **proposal**, written 2026-12-04. Nothing here has been agreed as a commitment; it is the maintainer's and the
-assistant's current reading of what separates the repository from a game that boots. Items marked *(assumption)* are
-not verified yet and each phase says how it would be verified.
+Status: **updated 2026-12-14** (first written 2026-12-04 as a proposal). The phases below were the plan; most of
+them are done and each now carries a status line saying what was measured and what is not. Items marked
+*(assumption)* are not verified yet. `CHANGELOG.md` has the dated history.
 
 The goal is stated in `README.md`: run *Muramasa Rebirth* (PS Vita, PCSE00240) natively on Apple Silicon with an
 independent runtime that implements the system API the game imports, under `MIT OR Apache-2.0`. Read `CLEANROOM.md`
@@ -13,14 +13,14 @@ firmware or anyone's GPL code enters the repository.
 
 | Area | State |
 |---|---|
-| GXP shader behaviour | Round 23 of `docs/gxp-programs.md`. The game has 64 small fragment/vertex programs. The common vertex programs and fragment variants V0, V1, V2 and V5 are fitted against per-draw reference output, each pinned by a test in `crates/bench/tests/`. V3 and V4 have never appeared in a draw. Instruction encoding is **not** decoded. |
-| `sceGxm` surface | Inventoried (67 functions, `docs/game-gxm-imports.md`). Object model, shader patcher, textures and draw state are implemented (`gxm.rs`, `patcher.rs`, `texture.rs`, `draw.rs`): every draw is recorded as a `DrawCall` snapshot (state, programs, streams, textures, uniform bytes); nothing is rasterised yet. On the decrypted content the game now runs 63 scenes with 1226 draws in 6 s of virtual time without an unhandled import (`MURAMASA_DRAWS=1` lists the draws of the last scene: triangle strips of 4-6 vertices, 3 vertex programs, about 5 fragment programs). Audio: `sceAudioOut` blocks reach the Mac's audio output in the player, but `sceNgs` still mixes nothing, so they are silence (see Phase 6); the controller reads a neutral pad. A software renderer (`crates/render`, `MURAMASA_PNG=file.png` on the `run` example) already draws the last scene from those snapshots: BC1/BC2/BC3 textures, triangle fans, strips and lists, the viewport and a matrix from the vertex uniforms; the AKSYS GAMES logo comes out recognisable. Fragment programs are not decoded (a modulate stand-in is used) but the blend follows the program's last instruction word (alpha, add or subtract); depth state is not modelled; `MURAMASA_PNG_EVERY=N` writes a picture every N scenes, and nothing is compared with the reference frames yet (the game's title and menu are not reached without input). |
-| Other system libraries | All 299 imported symbols (295 functions, 4 variables, 33 libraries) are named in `docs/imports.md`, from the `sce` crate's reading of the import table and the public vitasdk NID database. Biggest: SceGxm 67, SceLibc 33 (+3 variables), SceNgs 32, SceLibKernel 24, SceCommonDialog 19, SceNetCtl 12, SceLibm 11. |
-| CPU, loader, kernel layer | Loader started (`crates/loader`): guest memory, segment mapping, relocation of the five modules and the list of import stubs. CPU interpreter started (`crates/cpu`: Thumb-state registers and flags, the 16-bit instructions that matter for running code, and from the 32-bit forms the branches (`b.w`, `bl`, `blx`, conditional `b.w`), data processing with a modified immediate or a shifted register, and the plain-immediate forms `movw`, `movt`, `addw`, `subw`, `bfi`, `bfc`, `ubfx`, `sbfx`; and the single loads and stores (`ldr`/`str`, halfword, byte, signed; 12-bit, 8-bit with indexing and write-back, literal and register offsets); `ldm`/`stm`/`push.w`/`pop.w`, `ldrd`/`strd` and `tbb`/`tbh`; the `run` example executes the game's real entry point, logs its calls into imports (answered with 0 for now) and stops at the first unmodelled instruction: the game's own five modules are loaded and their start routines run (the `SceLibc` imports are bound to the game's own `libc.suprx`), then the executable's start routine runs as a thread and the engine creates its own (the CRI middleware threads, the render thread), sleeps, waits on event flags and mutexes, and reads its content through `app0:` (read-only files over the user's own `patch` + `app` directories: open, read, pread, lseek, getstat); with `MURAMASA_LENIENT=1` the survey now reaches GXM set-up, the next stop; VFP register transfers (`vmov` with a core register, `vmrs`/`vmsr`, `vldr`/`vstr`, `vldm`/`vstm`/`vpush`/`vpop`) and arithmetic (add, sub, mul, div, multiply-accumulate, abs, neg, sqrt, compare, `vcvt`, `vmov` immediate; round-to-nearest only, no fused multiply-add) are in; IT blocks, 16-bit extend/reverse, shifts by register, extends, `rev`, `clz`, multiplies and divides are in; NEON covers the integer and single-precision arithmetic, bitwise, compare, shift, permute and immediate forms and the `vld1`/`vst1` lane forms the game uses; exclusives, barriers and preload hints are in; no `svc`, ARM state, `vld2`..`vld4` or the fused VFP operations yet). Kernel layer started (`crates/kernel`: a deterministic cooperative thread scheduler with virtual time, mutexes, lightweight mutexes and conditions, event flags, sleeping and vertical-blank waits, memory blocks, per-thread TLS areas, the process parameter block, linking of module exports to imports; an unknown import is an error, never a silent success; files, GXM and the rest are next, see the survey in the `run` example with `MURAMASA_LENIENT=1`). The CPU strategy is decided (interpreter first, `docs/decisions/0001-cpu-execution.md`). |
-| The game running | No. The running game is used only as a black-box oracle (Project Nativ, GPL-2.0, never read or copied). |
-
-Crates: `gxp` (program reader, 129 lines) and `bench` (headless wgpu shader bench, 244 lines). The repository holds
-measurements and a test bench; it holds no runtime yet.
+| The game running | Yes, in a window on Apple Silicon: logos, menus, tutorial, opening story and credits were seen on screen; sound, controller, saves and trophies work. Fights and the later areas are **not** checked against the original, and no full play-through has been done. |
+| CPU | Interpreter for Thumb, Thumb-2, VFP and NEON (`crates/cpu`), plus an experimental block-translating JIT (`crates/jit`, behind `MURAMASA_JIT=1`; `docs/decisions/0002-jit.md`). The game's clock is held to the wall clock. |
+| System layer | `crates/kernel`: memory, threads, synchronisation, files, save data, trophies, the `sceGxm` object model and the NGS audio mixer. The 299 imported symbols are named in `docs/imports.md`; a per-stub hit-count log is still missing. |
+| Graphics | Draws are recorded by the kernel and drawn by `crates/gpu` (wgpu, Metal) at any whole multiple of 960 x 544, with the CPU renderer (`crates/render`) as the reference. Shaders are a table keyed by program: V0, V1, V2 and V5 are fitted and pinned by tests in `crates/bench`; V3 and V4 have never appeared in a capture. |
+| Audio | ATRAC9 decoder bit-exact against LibAtrac9 (`crates/atrac9`), NGS voices, mixing, callbacks and reverb, played on the default device. |
+| The player | Window, settings menu (pre-beta), keyboard and controller with remapping, Spanish when the user installs the translation, first-run screen, Dock icon. No `.app` bundle yet. |
+| Installer | Done: first-run screen, folder check, remembered choice, external decrypting tool. Pending: choosing an install location and moving the game into it, and the translation step (`odd/tasks/installer.md`). |
+| Reference | Project Nativ is used only as a black-box oracle (GPL-2.0, never read or copied). |
 
 ## Principles
 
@@ -39,6 +39,8 @@ Each phase has an exit criterion. They overlap in practice; the order is the dep
 
 ### Phase 0: close the shader catalogue (current, time-boxed)
 
+**Status (2026-12-14): stopped at round 23 as planned.** V0, V1, V2 and V5 are pinned; V3 and V4 stay unobserved.
+
 The shader work has reached diminishing returns: each round explains one more program but does not bring the game
 closer to running. Finish what is cheap and stop.
 
@@ -54,6 +56,8 @@ with the reason. No further rounds unless a later phase needs one.
 
 ### Phase 1: inventory the system surface
 
+**Status (2026-12-14): the names are done; the usage column is not.** The surface was driven by running the game instead.
+
 Produce, for the 295 imports, what the game needs from each, so that later phases can be sized and ordered. The
 table itself is already read (the `sce` crate); what is left is naming and measuring.
 
@@ -68,6 +72,8 @@ not); a short list of the functions that decide
 the plan (threads, memory, file access, display, audio).
 
 ### Phase 2: decide how to execute the game's CPU code
+
+**Status (2026-12-14): done.** Interpreter first (`docs/decisions/0001-cpu-execution.md`), then a JIT that is still experimental (`docs/decisions/0002-jit.md`).
 
 **Decision record:** `docs/decisions/0001-cpu-execution.md` (accepted 2026-12-05: interpreter first as the reference, JIT if
 measurement asks for it, ahead-of-time translation deferred).
@@ -137,6 +143,8 @@ reason, and a spike that runs one real function of the game and checks its resul
 
 ### Phase 3: loader and address space
 
+**Status (2026-12-14): done.** The executable and its five modules load, relocate and bind their imports to the kernel.
+
 - Read the game's executable and its modules in our own code (the user supplies a decrypted dump; decryption is out
   of scope).
 - Reproduce the 32-bit guest address space layout the game expects, relocations, and the import stubs that trap
@@ -197,6 +205,8 @@ lists unhandled imports, and `MURAMASA_TRACE_IO`/`MURAMASA_TRACE_LIBC` trace fil
 
 ### Phase 5: `sceGxm` over Metal
 
+**Status (2026-12-14): done with `wgpu`** (Metal underneath); shaders are the table route (a). Frames were compared with the reference in the bench tests and by eye on captures; a frame-by-frame comparison of the whole game has not been run.
+
 The 67 functions fall into lifecycle, scenes and surfaces, memory mapping, shaders, draw state and sync
 (`docs/game-gxm-imports.md`).
 
@@ -216,11 +226,13 @@ bench tests use (mean error of a few units of 255 over covered pixels).
 
 ### Phase 6: input, audio, saves and the rest
 
+**Status (2026-12-14): done for the keyboard, game controllers, audio, save data and trophies.** Touch is not wired. Unlocking a trophy in real play has not been seen. There is no on-screen trophy notification.
+
 - Controller and touch (the game's menus take touch-cursor input), on macOS game controllers and keyboard.
-  Started: `crates/player` opens a window with the software renderer's pictures and the keyboard as the pad
-  (`cargo run --release -p player -- game/eboot.bin.elf game/modules`, keys in the file's header); touch, game
-  controllers are open. The pad has the buttons and the left analogue stick (keyboard I/J/K/L; the `run` example's
-  script takes `stick_up|down|left|right`); the right stick is not wired.
+  *(Written 2026-12-06; game controllers have since been added, see the status above.)* `crates/player` opened a
+  window with the software renderer's pictures and the keyboard as the pad; it now draws on the GPU. Touch is still
+  open. The pad has the buttons and the left analogue stick (keyboard I/J/K/L; the `run` example's script takes
+  `stick_up|down|left|right`); the right stick is not wired.
   Speed: the interpreter runs about 96 million instructions a second on this machine (31 million at the start).
   The game does not need the console's 200 million: the scheduler jumps its clock forward whenever every thread
   waits, and 3e9 executed steps were 138.7 s of game time, about 22 million steps per game second. The player holds
@@ -234,15 +246,16 @@ bench tests use (mean error of a few units of 255 over covered pixels).
   virtual time is fragile (a different press changes which screen a later press lands on); a script driven by what is
   on screen would need a hook on the game's state, which does not exist yet.
 - Audio: measured in `docs/audio-survey.md`: the game mixes ATRAC9 voices through NGS (CRI Atom middleware) into
-  `sceAudioOut`. Done: the output port's blocks are played on the Mac's default device (`crates/player`, cpal) and an
-  ATRAC9 decoder (`crates/atrac9`, bit-exact against LibAtrac9). Next: the NGS mixer (voices, racks, patches with a
-  volume matrix, master and reverb buses) that feeds the decoder's samples to the port; until then the game is
-  silent.
+  `sceAudioOut`. Done: the output port's blocks are played on the Mac's default device (`crates/player`, cpal), an
+  ATRAC9 decoder (`crates/atrac9`, bit-exact against LibAtrac9) and, since 2026-12-10, the NGS mixer (voices,
+  callbacks, volume matrix, master and reverb buses): the game is heard.
 - Save data, system dialogs, trophies and similar: stubs first, real behaviour only where the game depends on it.
 
 **Exit:** a menu can be navigated with a controller and a save written and read back.
 
 ### Phase 7: the game, in order
+
+**Status (2026-12-14): in progress and not systematically measured.** The title, tutorial and opening story were seen; fights, abilities and the first area have not been compared with the reference.
 
 Boot to the title screen, then the Load Game screen, then a new game, then a fight with abilities, then the full
 first area. Each step is checked against a reference capture of the same moment and ends with a short report of
@@ -252,6 +265,8 @@ what differs.
 triaged.
 
 ### Phase 8: performance and the player's experience
+
+**Status (2026-12-14): started.** Resolution scale, frame pacing, full screen, a settings menu, the first-run screen and the logo exist. Packaging (an `.app`), a shader cache and the memory figures remain.
 
 Frame pacing, resolution scale, shader cache, memory use on the Mac Mini, a launcher, packaging, and a compatibility
 note for the next person. Only after Phase 7 works.
@@ -265,12 +280,15 @@ note for the next person. Only after Phase 7 works.
 - **CI.** `cargo fmt`, `clippy -D warnings` and the tests that need no GPU or game data. The rest skip.
 - **Reviews.** Every change goes through a pull request with CodeRabbit before merging.
 
-## Decisions needed from the maintainer
+## Decisions taken
 
-1. **CPU strategy** (Phase 2). Which of the three options to prototype first.
-2. **Scope.** This game only, or a general Vita runtime. A general runtime multiplies Phases 4 to 6.
-3. **Graphics API** (Phase 5). `wgpu` or direct Metal.
-4. **When to stop Phase 0.** The proposal is one more short round, then stop.
+1. **CPU strategy.** Interpreter first, JIT when measurement asks for it (`docs/decisions/0001-cpu-execution.md`,
+   `0002-jit.md`).
+2. **Scope.** This game only.
+3. **Graphics API.** `wgpu`, which uses Metal on the Mac.
+4. **Phase 0.** Stopped after round 23.
+5. **Decryption.** The project carries no keys and no decryption; the player runs a tool the user configures.
+6. **Translation.** Never part of the repository; installed from the user's own copy.
 
 ## Risks
 
@@ -282,13 +300,11 @@ note for the next person. Only after Phase 7 works.
 - Reference captures are heavy (140 to 530 MB each) and the capture process stalls the game; the oracle is
   expensive to use.
 
-## Next three steps
+## Next steps
 
-1. Done in a separate PR: the `sce` crate reads the module-information block and the import table with our own code
-   (33 libraries, 295 functions, 4 variables, matching the earlier measurement) and, in a second PR, the export
-   table (the Thumb entry point) and the unwind index (the function list). The third segment is not relocations (see
-   Phase 3) and nothing needs relocating. Next: disassemble a few functions from the list to settle the ARMv7
-   revision and the instruction mix, then bind the import stubs.
-2. Disassemble enough of the code to settle the instruction-set mix and the architecture revision, then write the
-   Phase 2 decision record.
-3. Phase 2 spike: choose and run one real game function.
+1. Installer: choose an install location and move the game into it (S6, S7 of `odd/tasks/installer.md`).
+2. Installer: the translation step, showing the translators' page with its credit and applying the patch to the
+   user's own file; settle what happens when Spanish was saved and the translation is later removed.
+3. Phase 7: play the first area against reference captures and list the differences.
+4. Trophy notification on screen, and a check that an unlock happens in real play.
+5. Packaging as an `.app`.

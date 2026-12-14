@@ -5,7 +5,39 @@ Silicon. It is not a fork of, and takes no code from, Project Nativ or any other
 
 The folders `~/.muramasa-rust/` (settings, saves, translation) keep their old name so that nothing already saved is lost. The earlier study with Project Nativ lives in the private repository `muramasa-nativ-mac`.
 
-Status: **investigation**. Nothing runs yet. See `docs/` for what has been measured. See `ROADMAP.md` for the proposed path to a running game.
+Status: **pre-beta**. The game starts, shows its logos, menus and story, plays its sound and takes a keyboard or a
+game controller; its saves are kept and its trophy calls are recorded (an unlock has not been seen in real play); it paces itself to the console's speed on an Apple Silicon Mac. How
+far it can be played is not measured: fights and the later areas have not been checked against the original. See
+`CHANGELOG.md` for what changed and when, `ROADMAP.md` for where the work stands, and `docs/` for what has been
+measured.
+
+## Running it
+
+You need your own copy of the game, and a Rust toolchain.
+
+```
+cargo run --release -p player
+```
+
+With no game chosen yet, the window asks for it: drop the game's folder on the window, or press Enter to choose it.
+The choice is remembered (`~/.muramasa-rust/game.txt`) and the player starts again with it. `cargo run --release -p player -- --check <folder>` says whether a folder has the files the player needs and
+executables that start with the ELF signature, without opening a window (it does not parse them).
+
+- **A decrypted game** (the folder with `app0/`, `patch0/` and, optionally, `addcont0/`) runs as it is.
+- **The game as it comes off the console** (`app/ patch/ addcont/`) is recognised but is encrypted. This project
+  carries no keys and no decryption. If you have a tool that decrypts it, point `MURAMASA_DECRYPT` at it (or put its
+  path on the first line of `decrypt.txt` beside the settings): the player runs it as
+  `<tool> <console folder> <output folder>` and keeps the output only if it passes that same folder check.
+- **Saves, trophies and settings** live in `~/.muramasa-rust/`, outside any game folder.
+- **Controls:** keyboard or a PlayStation or Xbox controller; F1 (or the controller's Start and Select together) opens
+  the settings menu, where the controls can be changed. The first lines of `crates/player/src/main.rs` list every
+  option and `MURAMASA_*` variable.
+- **Spanish** is not shipped: `scripts/install-spanish.sh` installs the Muramasa Team's translation from your own
+  copy of it.
+
+Development can name the files explicitly: `player <patch0/eboot.bin.elf> <app0/sce_module>`, with `MURAMASA_APP0`
+naming the content folders (and `MURAMASA_ADDCONT` the add-ons). Omitting the second argument looks for `modules`
+beside the executable. The header of `crates/player/src/main.rs` lists every option.
 
 ## Nothing of the game ships
 
@@ -29,11 +61,12 @@ across 33 libraries, 67 of them `sceGxm`) rather than recompiling Sony's own lib
 - `crates/bench`: headless graphics bench (`wgpu`, Metal on macOS) that renders a texture through a candidate WGSL
   shader and returns the pixels, to compare shader translations with reference images. Its tests need GPU access;
   without an adapter they skip.
-- `crates/jit`: executable memory for the AArch64 code the recompiler generates (`MAP_JIT`, Apple Silicon only).
+- `crates/jit`: executable memory (`MAP_JIT`, Apple Silicon only) and the block translator from Thumb to AArch64
+  behind `MURAMASA_JIT=1` (experimental; `docs/decisions/0002-jit.md`).
 - `crates/render`: software renderer for the draws the kernel records; the reference the GPU output is compared with.
 - `crates/gpu`: the GPU backend (wgpu, Metal on macOS) that draws a prepared scene at any whole multiple of 960 x 544.
-- `crates/player`: runs the game in a window, with the keyboard as the controller and the game's audio output played
-  on the Mac's default device.
+- `crates/player`: runs the game in a window (wgpu), with the keyboard or a game controller, the settings menu, the
+  first-run screen and the game's audio played on the Mac's default device.
 - `crates/atrac9`: decoder for ATRAC9, the codec of the game's sounds; a port of LibAtrac9 (MIT), bit-exact against it
   on the 2375 ATRAC9 files of `NinPri.cpk` (checked offline, `crates/atrac9/tools/README.md`).
 

@@ -1,0 +1,82 @@
+# Changelog
+
+All notable changes, newest first, grouped by the day they were merged. The project has no versioned releases yet;
+each entry names the pull request. The commit history (`git log`) has the rest.
+
+## 2026-12-14
+
+- The project is named **muramasa-mac** (#146). The folder `~/.muramasa-rust/` keeps its name so nothing saved is lost.
+- First run: with no game chosen the window asks for it, in the game's menu style, with the logo rising from the
+  middle; a folder dropped on the window or chosen with Enter is checked, shown, and remembered once Enter confirms it
+  (#147, #148). The Dock shows the project's icon while the player runs.
+- The game as it comes off the console (`app/ patch/ addcont/`) is recognised. The player carries no keys and no
+  decryption: it runs a tool the user configures (`MURAMASA_DECRYPT`, or `decrypt.txt` beside the settings) as
+  `<tool> <console folder> <output folder>` and keeps the output only if it passes the folder check (the required
+  files are there and the executables start with the ELF signature; they are not parsed) (#149).
+
+## 2026-12-11
+
+- In-game settings menu (pre-beta): volume, full screen, resolution, enhanced text, language, controls (#134-#137).
+- Game controllers (PlayStation, Xbox) with analogue sticks, remapping of keyboard and controller, and a controls
+  screen that draws the controller (#139-#143).
+- The Muramasa Mac logo is shown while the game loads (#144).
+- Trophies: `sceNpTrophyUnlockTrophy` is accepted and the unlocked trophies are kept (#145); an unlock has not been
+  seen in real play.
+- The game's serif text is redrawn at four times its size and the brush lettering enlarged with a sharp outline
+  (#129, #130, #138).
+- The reverb bus has its reverberation (#132); native-code loader keeps translated code when memory is remapped (#128).
+
+## 2026-12-10
+
+- Audio: the game is heard. ATRAC9 decoder, bit-exact against the reference decoder (#124); NGS voices, mixing and
+  callbacks (#126); output played on the Mac's default device (#123); stalls covered by the sound queue no longer cut
+  the sound (#127).
+- Save data under `savedata0:` (#111).
+- JIT stages 3 and 4: VFP, NEON float, push/pop/ldm/stm, write-back loads and stores, blocks chained without the
+  kernel's step loop (#113-#118). Still behind `MURAMASA_JIT=1` (experimental).
+- Texture caching in the renderer and the GPU, and faster hashing (#115, #119, #120, #131).
+
+## 2026-12-09
+
+- Colour buffers on the GPU at the window's real pixels; full-screen window; recording of the keys pressed as a pad
+  script (#99-#101).
+- Experimental block-translating JIT for Thumb code and the first native paths (#104-#108); natively run
+  decompression routine (#102).
+
+## 2026-12-08
+
+- The window is drawn on the GPU (winit and wgpu); scenes that feed a texture are drawn first, colour buffers persist
+  between scenes, stencil and texture filters are honoured (#80, #84-#98).
+- Add-on content is mounted as `addcont0:` and the game offers its add-on selector (#88).
+- Emulation runs on a worker thread while the window draws on its own (#91).
+
+## 2026-12-07
+
+- Banded multi-thread software renderer, the game's clock held to the wall clock, every presented frame drawn (#73-#76).
+- `crates/gpu`: draws a prepared scene with wgpu at any whole multiple of 960 x 544 (#79).
+- Left analogue stick through virtual buttons, scripted pad and picture dumps for repeatable sessions (#68, #77).
+- Release profile with fat LTO (#69); audio survey of the game's NGS and AudioOut calls (#71).
+
+## 2026-12-06
+
+- `crates/render`: software renderer that draws the kernel's recorded scenes to PNG (#58-#60).
+- `crates/player`: the game in a window with the keyboard as the pad (#62). Interpreter speed work (#63, #64).
+- Draw state, vertex layouts and stream bytes are recorded by the kernel (#55-#57).
+
+## 2026-12-05
+
+- `crates/sce`: module information, imports, exports, the unwind index (function list) and relocation records of the
+  game's executables (#21-#26).
+- `crates/loader`: guest memory and a module loader with relocations (#28, #40).
+- `crates/cpu`: Thumb and Thumb-2 interpreter, VFP and NEON (#29-#38, #43), written from the ARM Architecture
+  Reference Manual. CPU strategy proposed and decided: `docs/decisions/0001-cpu-execution.md` (#27).
+- `crates/kernel`: the system layer: memory blocks, threads, scheduler and synchronisation objects, read-only files,
+  system services, the `sceGxm` object model, shader patcher and texture descriptors, null audio devices (#39-#54).
+- Inventory of all 299 imported symbols and survey of the executable and its five modules (#24, #25).
+
+## 2026-12-03 to 2026-12-04
+
+- Repository bootstrapped with licences, the clean-room rules and the `sceGxm` import list.
+- `crates/gxp`: reader for the game's GXP shader programs (#2, #3).
+- `crates/bench`: headless graphics bench; blend modes and fits of the V0, V1, V2 and V5 fragment programs and the
+  fog and fill programs, each pinned by a test (#4-#19). Roadmap written (#20).
