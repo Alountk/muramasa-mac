@@ -58,6 +58,7 @@ mod audio;
 mod bindings;
 mod drawing;
 mod home_button;
+mod install;
 mod menu;
 mod native_pad;
 mod overlay;
@@ -77,6 +78,14 @@ use window::Mailbox;
 /// The modules the executable's own loader brings in, in the order we start them.
 const MODULES: [&str; 5] = ["libc", "libfios2", "libult", "libface", "libsmart"];
 fn main() {
+    let mut args = std::env::args().skip(1);
+    // `player --check <folder>` says whether the folder holds a game the player can run, and runs nothing.
+    if args.next().as_deref() == Some("--check".as_ref()) {
+        let folder = args.next().expect("usage: player --check <game folder>");
+        let (ready, said) = install::report(std::path::Path::new(&folder));
+        println!("{said}");
+        std::process::exit(if ready { 0 } else { 1 });
+    }
     let mut args = std::env::args().skip(1);
     let eboot = PathBuf::from(
         args.next()
@@ -266,7 +275,7 @@ fn settings_file(
 ) -> Option<PathBuf> {
     named
         .map(PathBuf::from)
-        .or_else(|| home.map(|h| PathBuf::from(h).join(".muramasa-rust").join("settings.txt")))
+        .or_else(|| home.map(|h| install::data_dir(std::path::Path::new(&h)).join("settings.txt")))
 }
 
 /// The font the settings menu is written with. Without one there is no menu.
@@ -829,7 +838,7 @@ fn emulate(
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
-                .map(|h| PathBuf::from(h).join(".muramasa-rust").join("savedata"))
+                .map(|h| install::data_dir(std::path::Path::new(&h)).join("savedata"))
         });
     if let Some(dir) = save_dir {
         match system.kernel.set_save_root(dir.clone()) {
