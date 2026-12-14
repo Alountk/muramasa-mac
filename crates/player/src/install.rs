@@ -138,6 +138,26 @@ fn head(file: &Path) -> Option<[u8; 4]> {
         .map(|()| head)
 }
 
+/// Where the game lives when the program is a Mac application: `<name>.app/Contents/Resources/game`, for an
+/// executable at `<name>.app/Contents/MacOS/<program>`. None for a program that is not inside a bundle.
+pub fn bundle_game_folder(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    let in_bundle = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && app.extension()? == "app";
+    in_bundle.then(|| contents.join("Resources").join("game"))
+}
+
+/// The game kept inside the application, when the program is one and the game is there and can run.
+pub fn bundled(exe: &Path) -> Option<Game> {
+    match inspect(&bundle_game_folder(exe)?) {
+        Found::Ready(game) => Some(game),
+        _ => None,
+    }
+}
+
 /// What `--check <folder>` says, one line a problem.
 pub fn report(folder: &Path) -> (bool, String) {
     match inspect(folder) {
@@ -214,6 +234,41 @@ mod tests {
             put(&dir, &format!("app0/sce_module/{module}"), b"\x7fELF");
         }
         dir
+    }
+
+    #[test]
+    fn the_game_folder_of_a_bundle_is_found_from_its_executable() {
+        assert_eq!(
+            bundle_game_folder(Path::new("/Apps/Muramasa Mac.app/Contents/MacOS/player")),
+            Some(PathBuf::from(
+                "/Apps/Muramasa Mac.app/Contents/Resources/game"
+            ))
+        );
+        for not in [
+            "/usr/local/bin/player",
+            "/Apps/Muramasa Mac.app/player",
+            "/Apps/Muramasa Mac.app/Contents/Other/player",
+            "/Apps/folder/Contents/MacOS/player",
+            "player",
+        ] {
+            assert_eq!(bundle_game_folder(Path::new(not)), None, "{not}");
+        }
+    }
+
+    #[test]
+    fn a_game_inside_the_bundle_is_used_and_one_that_cannot_run_is_not() {
+        let app = folder("bundle").join("Muramasa Mac.app");
+        let exe = app.join("Contents/MacOS/player");
+        assert!(bundled(&exe).is_none(), "no game inside yet");
+        std::fs::create_dir_all(app.join("Contents/Resources/game/app0")).unwrap();
+        assert!(bundled(&exe).is_none(), "an incomplete game is not used");
+        make_game(&app.join("Contents/Resources/game"));
+        let game = bundled(&exe).expect("the game inside runs");
+        assert_eq!(
+            game.eboot,
+            app.join("Contents/Resources/game/patch0/eboot.bin.elf")
+        );
+        let _ = std::fs::remove_dir_all(app.parent().unwrap());
     }
 
     #[test]

@@ -103,7 +103,12 @@ fn main() {
                 .map_or_else(|| eboot.with_file_name("modules"), PathBuf::from);
             (Some(Launch::of(eboot, modules_dir, None)), false)
         }
-        None => match settings_file.as_deref().and_then(setup::remembered) {
+        // The game inside the application wins over the one chosen on a first run.
+        None => match std::env::current_exe()
+            .ok()
+            .and_then(|exe| install::bundled(&exe))
+            .or_else(|| settings_file.as_deref().and_then(setup::remembered))
+        {
             Some(game) => (
                 Some(Launch::of(
                     game.eboot.clone(),
