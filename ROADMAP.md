@@ -229,10 +229,10 @@ bench tests use (mean error of a few units of 255 over covered pixels).
 **Status (2026-12-14): done for the keyboard, game controllers, audio, save data and trophies.** Touch is not wired. Unlocking a trophy in real play has not been seen. There is no on-screen trophy notification.
 
 - Controller and touch (the game's menus take touch-cursor input), on macOS game controllers and keyboard.
-  Started: `crates/player` opens a window with the software renderer's pictures and the keyboard as the pad
-  (`cargo run --release -p player -- game/eboot.bin.elf game/modules`, keys in the file's header); touch, game
-  controllers are open. The pad has the buttons and the left analogue stick (keyboard I/J/K/L; the `run` example's
-  script takes `stick_up|down|left|right`); the right stick is not wired.
+  *(Written 2026-12-06; game controllers have since been added, see the status above.)* `crates/player` opened a
+  window with the software renderer's pictures and the keyboard as the pad; it now draws on the GPU. Touch is still
+  open. The pad has the buttons and the left analogue stick (keyboard I/J/K/L; the `run` example's script takes
+  `stick_up|down|left|right`); the right stick is not wired.
   Speed: the interpreter runs about 96 million instructions a second on this machine (31 million at the start).
   The game does not need the console's 200 million: the scheduler jumps its clock forward whenever every thread
   waits, and 3e9 executed steps were 138.7 s of game time, about 22 million steps per game second. The player holds
@@ -246,10 +246,9 @@ bench tests use (mean error of a few units of 255 over covered pixels).
   virtual time is fragile (a different press changes which screen a later press lands on); a script driven by what is
   on screen would need a hook on the game's state, which does not exist yet.
 - Audio: measured in `docs/audio-survey.md`: the game mixes ATRAC9 voices through NGS (CRI Atom middleware) into
-  `sceAudioOut`. Done: the output port's blocks are played on the Mac's default device (`crates/player`, cpal) and an
-  ATRAC9 decoder (`crates/atrac9`, bit-exact against LibAtrac9). Next: the NGS mixer (voices, racks, patches with a
-  volume matrix, master and reverb buses) that feeds the decoder's samples to the port; until then the game is
-  silent.
+  `sceAudioOut`. Done: the output port's blocks are played on the Mac's default device (`crates/player`, cpal), an
+  ATRAC9 decoder (`crates/atrac9`, bit-exact against LibAtrac9) and, since 2026-12-10, the NGS mixer (voices,
+  callbacks, volume matrix, master and reverb buses): the game is heard.
 - Save data, system dialogs, trophies and similar: stubs first, real behaviour only where the game depends on it.
 
 **Exit:** a menu can be navigated with a controller and a save written and read back.

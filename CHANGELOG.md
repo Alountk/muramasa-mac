@@ -7,11 +7,12 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 - The project is named **muramasa-mac** (#146). The folder `~/.muramasa-rust/` keeps its name so nothing saved is lost.
 - First run: with no game chosen the window asks for it, in the game's menu style, with the logo rising from the
-  middle; a folder dropped on the window or chosen with Enter is checked and remembered (#147, #148). The Dock shows
-  the project's icon while the player runs.
+  middle; a folder dropped on the window or chosen with Enter is checked, shown, and remembered once Enter confirms it
+  (#147, #148). The Dock shows the project's icon while the player runs.
 - The game as it comes off the console (`app/ patch/ addcont/`) is recognised. The player carries no keys and no
   decryption: it runs a tool the user configures (`MURAMASA_DECRYPT`, or `decrypt.txt` beside the settings) as
-  `<tool> <console folder> <output folder>` and keeps the output only if it is a game that can run (#149).
+  `<tool> <console folder> <output folder>` and keeps the output only if it passes the folder check (the required
+  files are there and the executables start with the ELF signature; they are not parsed) (#149).
 
 ## 2026-12-11
 
@@ -19,7 +20,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 - Game controllers (PlayStation, Xbox) with analogue sticks, remapping of keyboard and controller, and a controls
   screen that draws the controller (#139-#143).
 - The Muramasa Mac logo is shown while the game loads (#144).
-- Trophies: `sceNpTrophyUnlockTrophy` is accepted and the unlocked trophies are kept (#145).
+- Trophies: `sceNpTrophyUnlockTrophy` is accepted and the unlocked trophies are kept (#145); an unlock has not been
+  seen in real play.
 - The game's serif text is redrawn at four times its size and the brush lettering enlarged with a sharp outline
   (#129, #130, #138).
 - The reverb bus has its reverberation (#132); native-code loader keeps translated code when memory is remapped (#128).

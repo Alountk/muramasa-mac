@@ -6,7 +6,7 @@ Silicon. It is not a fork of, and takes no code from, Project Nativ or any other
 The folders `~/.muramasa-rust/` (settings, saves, translation) keep their old name so that nothing already saved is lost. The earlier study with Project Nativ lives in the private repository `muramasa-nativ-mac`.
 
 Status: **pre-beta**. The game starts, shows its logos, menus and story, plays its sound and takes a keyboard or a
-game controller; its saves and trophies are kept; it paces itself to the console's speed on an Apple Silicon Mac. How
+game controller; its saves are kept and its trophy calls are recorded (an unlock has not been seen in real play); it paces itself to the console's speed on an Apple Silicon Mac. How
 far it can be played is not measured: fights and the later areas have not been checked against the original. See
 `CHANGELOG.md` for what changed and when, `ROADMAP.md` for where the work stands, and `docs/` for what has been
 measured.
@@ -20,14 +20,14 @@ cargo run --release -p player
 ```
 
 With no game chosen yet, the window asks for it: drop the game's folder on the window, or press Enter to choose it.
-The choice is remembered (`~/.muramasa-rust/game.txt`) and the player starts again with it. `player --check <folder>`
-says whether a folder holds a game the player can run, without opening a window.
+The choice is remembered (`~/.muramasa-rust/game.txt`) and the player starts again with it. `cargo run --release -p player -- --check <folder>` says whether a folder has the files the player needs and
+executables that start with the ELF signature, without opening a window (it does not parse them).
 
 - **A decrypted game** (the folder with `app0/`, `patch0/` and, optionally, `addcont0/`) runs as it is.
 - **The game as it comes off the console** (`app/ patch/ addcont/`) is recognised but is encrypted. This project
   carries no keys and no decryption. If you have a tool that decrypts it, point `MURAMASA_DECRYPT` at it (or put its
   path on the first line of `decrypt.txt` beside the settings): the player runs it as
-  `<tool> <console folder> <output folder>` and keeps the output only if it is a game that can run.
+  `<tool> <console folder> <output folder>` and keeps the output only if it passes that same folder check.
 - **Saves, trophies and settings** live in `~/.muramasa-rust/`, outside any game folder.
 - **Controls:** keyboard or a PlayStation or Xbox controller; F1 (or the controller's Start and Select together) opens
   the settings menu, where the controls can be changed. The first lines of `crates/player/src/main.rs` list every
@@ -35,7 +35,9 @@ says whether a folder holds a game the player can run, without opening a window.
 - **Spanish** is not shipped: `scripts/install-spanish.sh` installs the Muramasa Team's translation from your own
   copy of it.
 
-Development uses the same binary with the explicit form `player <eboot.bin.elf> [modules-dir]`.
+Development can name the files explicitly: `player <patch0/eboot.bin.elf> <app0/sce_module>`, with `MURAMASA_APP0`
+naming the content folders (and `MURAMASA_ADDCONT` the add-ons). Omitting the second argument looks for `modules`
+beside the executable. The header of `crates/player/src/main.rs` lists every option.
 
 ## Nothing of the game ships
 
