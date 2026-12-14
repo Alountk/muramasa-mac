@@ -46,6 +46,16 @@ impl Setup {
                     lines.push((Tone::Plain, "No add-on content (optional).".to_string()));
                 }
             }
+            Found::Console => {
+                lines.push((
+                    Tone::Bad,
+                    "This is the game as it comes off the console.".to_string(),
+                ));
+                lines.push((
+                    Tone::Bad,
+                    "It is encrypted and has to be decrypted first.".to_string(),
+                ));
+            }
             Found::Encrypted => lines.push((
                 Tone::Bad,
                 "The game is still encrypted: it has to be decrypted first.".to_string(),

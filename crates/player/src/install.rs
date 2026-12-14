@@ -41,13 +41,27 @@ pub enum Found {
     Ready(Game),
     /// The files are there but the executable is not decrypted yet (it starts with `SCE\0`).
     Encrypted,
+    /// The game as it comes off the console (`app/<id>`, `patch/<id>`, `addcont/<id>`, each with its `sce_pfs`): encrypted.
+    Console,
     /// Files that are not there, as paths inside the folder.
     Missing(Vec<String>),
+}
+
+/// Whether `folder` holds the game as the console keeps it: an `app/<id>` folder with an encrypted file system.
+fn on_the_console(folder: &Path) -> bool {
+    std::fs::read_dir(folder.join("app")).is_ok_and(|titles| {
+        titles
+            .flatten()
+            .any(|title| title.path().join("sce_pfs").is_dir())
+    })
 }
 
 /// Looks at `folder`: that the files are there and that the executables are ELF files (by their first four bytes,
 /// not parsed). It says a folder looks like the game; the loader still has the last word on the files.
 pub fn inspect(folder: &Path) -> Found {
+    if on_the_console(folder) {
+        return Found::Console;
+    }
     let (app0, patch0) = (folder.join("app0"), folder.join("patch0"));
     let eboot = patch0.join("eboot.bin.elf");
     let modules = app0.join("sce_module");
@@ -132,6 +146,11 @@ pub fn report(folder: &Path) -> (bool, String) {
                     ", no add-on content (optional)"
                 }
             ),
+        ),
+        Found::Console => (
+            false,
+            "this is the game as it comes off the console: it has to be decrypted first"
+                .to_string(),
         ),
         Found::Encrypted => (
             false,
@@ -239,6 +258,27 @@ mod tests {
         assert_eq!(files.len(), 8);
         assert_eq!(inspect(&dir.join("nowhere")), inspect(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_game_as_it_comes_off_the_console_is_told_apart() {
+        let dir = folder("console");
+        put(&dir, "app/PCSE00240/eboot.bin", b"Z)\xc8\xb5");
+        put(&dir, "app/PCSE00240/sce_pfs/files.db", b"x");
+        put(&dir, "patch/PCSE00240/NinPriPatch.cpk", b"x");
+        assert_eq!(inspect(&dir), Found::Console);
+        let (ready, said) = report(&dir);
+        assert!(!ready);
+        assert!(
+            said.contains("console") && said.contains("decrypt"),
+            "{said}"
+        );
+        // A folder with an app folder that is not the game's is not it.
+        let other = folder("console-not");
+        put(&other, "app/Other/readme.txt", b"x");
+        assert!(matches!(inspect(&other), Found::Missing(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     #[test]
