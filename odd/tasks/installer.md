@@ -54,3 +54,5 @@ Engram mirror `odd/installer/tasks`: pending (the memory tool cannot tell the pr
   `NinPri.cpk` (`app0`) and the update's `NinPriPatch.cpk`; `MURAMASA_APP0` is a list of folders, the one holding
   the update first and then the one holding the base game (both files in one folder also works). The add-on content
   (`MURAMASA_ADDCONT`) is optional: without it the player goes straight to the story. Nothing in the repository decrypts anything.
+- 2026-12-14 user: "me gusta que al empezar se enseñe nuestro logo [...]" then wanted the first-run screen "más con el estilo del menu del juego" (done), the logo "en medio y luego que se desplazara hacia arriba" and the icon "en el icono de mac cuando se ejectua" (done, Dock only while running).
+- 2026-12-14 evidence: the user's own game folder `/Volumes/Mac_Nvme/Games/Muramasa` is the console layout (`app/`, `patch/`, `addcont/`, `license/`), encrypted; now recognised (`Found::Console`). Decided with the user: T6 = one folder, ask once for what is missing (game licence, firmware), also accept PKG files (licence as zRIF or work.bin); decryption written clean-room from public format docs.
