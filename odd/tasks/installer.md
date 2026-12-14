@@ -35,8 +35,8 @@ Engram mirror `odd/installer/tasks`: pending (the memory tool cannot tell the pr
 - T3a (S1, S4): the first-run screen: with no game chosen the window asks for it (folder dropped on it, or Enter for the system's dialog), shows what was found, keeps the choice in `game.txt` beside the settings and starts again. Done; the user is to try it. Choosing the place to install (S6) is T3b with T5.
 - T4 (S2, S3): the translation step: the team's page, the patch applied to the user's own file. Pending.
 - T5 (S7): moving the game into the installation. Pending.
-- T6 (S5): the game as it comes off the console (decrypted self files to the ELF the player reads). Pending, and it
-  needs the user's decision on keys.
+- T6 (S5): the game as it comes off the console (decrypted self files to the ELF the player reads). Done as an external tool the user configures
+  (`MURAMASA_DECRYPT` / `decrypt.txt`); the player has no keys (see the 2026-12-14 decision in the Log).
 
 ## Log
 
@@ -56,3 +56,4 @@ Engram mirror `odd/installer/tasks`: pending (the memory tool cannot tell the pr
   (`MURAMASA_ADDCONT`) is optional: without it the player goes straight to the story. Nothing in the repository decrypts anything.
 - 2026-12-14 user: "me gusta que al empezar se enseñe nuestro logo [...]" then wanted the first-run screen "más con el estilo del menu del juego" (done), the logo "en medio y luego que se desplazara hacia arriba" and the icon "en el icono de mac cuando se ejectua" (done, Dock only while running).
 - 2026-12-14 evidence: the user's own game folder `/Volumes/Mac_Nvme/Games/Muramasa` is the console layout (`app/`, `patch/`, `addcont/`, `license/`), encrypted; now recognised (`Found::Console`). Decided with the user: T6 = one folder, ask once for what is missing (game licence, firmware), also accept PKG files (licence as zRIF or work.bin); decryption written clean-room from public format docs.
+- 2026-12-14 decision (user, verbatim): "No quiero que las implementes en el instalador, eso seria ilegal. Utiliza la solucion del repo antiguo." T6 changes: the player carries no keys and no decryption. For the console layout it runs a decrypting tool the player configures (`MURAMASA_DECRYPT`, or the first line of `decrypt.txt` beside the settings) as `<tool> <console folder> <output folder>`, in a thread, and keeps the output (`~/.muramasa-rust/game`) only if it passes `install::inspect`. Same shape as the old study repo's `scripts/decrypt_addcont.sh`, whose tool stays on the user's machine. PKG input and firmware handling are dropped from the player.

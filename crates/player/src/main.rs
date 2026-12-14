@@ -56,6 +56,7 @@
 //! start.
 mod audio;
 mod bindings;
+mod decrypt;
 mod dock;
 mod drawing;
 mod home_button;

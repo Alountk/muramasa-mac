@@ -375,6 +375,8 @@ struct App {
     setup: Option<crate::setup::Setup>,
     /// When the logo started waiting in the middle of the first-run screen, once the window has a picture.
     rise_from: Option<Instant>,
+    /// The decrypting tool at work, which answers with the outcome and where the decrypted game is.
+    decrypting: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
     /// How far up the logo of the first-run screen is, from 0 (middle) to 1 (at rest).
     risen: f32,
     /// When the player started, for the times `MURAMASA_TRACE_PAD` prints.
@@ -423,6 +425,7 @@ impl App {
             splash: crate::overlay::splash(),
             setup: None,
             rise_from: None,
+            decrypting: None,
             risen: 1.0,
             started: Instant::now(),
             natives: Vec::new(),
@@ -723,8 +726,75 @@ impl App {
         let Some(setup) = &mut self.setup else {
             return;
         };
+        setup.use_tool(crate::decrypt::configured(
+            std::env::var("MURAMASA_DECRYPT").ok(),
+            self.config
+                .settings_file
+                .as_deref()
+                .and_then(|f| f.parent()),
+        ));
         setup.offer(folder);
         self.show_setup();
+    }
+
+    /// Starts the decrypting tool on the console's folder offered, off the window's thread. False when there is
+    /// nothing to decrypt.
+    fn setup_decrypt(&mut self) -> bool {
+        let Some(setup) = &mut self.setup else {
+            return false;
+        };
+        let Some((folder, tool)) = setup.to_decrypt() else {
+            return false;
+        };
+        let Some(file) = &self.config.settings_file else {
+            let why = "there is no place for the decrypted game".to_string();
+            setup.fail(why);
+            self.show_setup();
+            return true;
+        };
+        let (folder, tool, out) = (
+            folder.to_path_buf(),
+            tool.to_path_buf(),
+            file.with_file_name("game"),
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(crate::decrypt::run(&tool, &folder, &out).map(|()| out));
+        });
+        self.decrypting = Some(receive);
+        setup.clear_failure();
+        setup.set_working(true);
+        self.show_setup();
+        true
+    }
+
+    /// The tool's answer, if it has come: the decrypted game is offered (which starts it) or the failure is shown.
+    /// True when the game was kept and the window should close for the player to start again.
+    fn setup_decrypted(&mut self) -> bool {
+        let Some(receive) = &self.decrypting else {
+            return false;
+        };
+        let Ok(done) = receive.try_recv() else {
+            return false;
+        };
+        self.decrypting = None;
+        if let Some(setup) = &mut self.setup {
+            setup.set_working(false);
+        }
+        match done {
+            Ok(out) => {
+                self.setup_offer(out);
+                return self.setup_start();
+            }
+            Err(why) => {
+                eprintln!("-- decrypting failed: {why}");
+                if let Some(setup) = &mut self.setup {
+                    setup.fail(why);
+                }
+                self.show_setup();
+            }
+        }
+        false
     }
 
     /// Keeps the folder offered as the game and starts the player again, which runs it. False when there is nothing
@@ -1041,6 +1111,8 @@ impl ApplicationHandler for App {
                             KeyCode::Enter | KeyCode::NumpadEnter if ready => {
                                 if self.setup_start() {
                                     event_loop.exit();
+                                } else {
+                                    self.setup_decrypt();
                                 }
                             }
                             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyO => {
@@ -1124,6 +1196,10 @@ impl ApplicationHandler for App {
         }
         self.poll_pad(event_loop);
         self.claim_home_button();
+        if self.setup_decrypted() {
+            event_loop.exit();
+            return;
+        }
         if self.graphics.is_some() && self.splash_shown() {
             self.advance_rise(Instant::now());
         }
@@ -1354,6 +1430,57 @@ mod tests {
         assert_eq!(
             crate::setup::remembered(kept).map(|g| g.eboot),
             Some(game.join("patch0/eboot.bin.elf"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_console_folder_is_decrypted_by_the_tool_and_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("muramasa-window-decrypt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let model = dir.join("model");
+        crate::install::make_game(&model);
+        let console = dir.join("console");
+        std::fs::create_dir_all(console.join("app/PCSE00240/sce_pfs")).unwrap();
+        let tool = dir.join("tool.sh");
+        std::fs::write(
+            &tool,
+            format!("#!/bin/sh\ncp -R '{}'/. \"$2\"\n", model.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(
+            dir.join("data/decrypt.txt"),
+            format!("{}\n", tool.display()),
+        )
+        .unwrap();
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.setup = Some(crate::setup::Setup::default());
+        assert!(!app.setup_decrypt(), "nothing offered yet");
+        app.setup_offer(console);
+        assert!(app.setup_decrypt());
+        let mut kept = false;
+        for _ in 0..200 {
+            if app.setup_decrypted() {
+                kept = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(kept, "the decrypted game is kept");
+        assert!(app.restart);
+        let file = app.config.settings_file.as_ref().unwrap();
+        assert_eq!(
+            crate::setup::remembered(file).map(|g| g.eboot),
+            Some(dir.join("data/game/patch0/eboot.bin.elf"))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

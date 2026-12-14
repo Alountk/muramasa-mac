@@ -10,6 +10,10 @@ pub struct Setup {
     offered: Option<(PathBuf, Found)>,
     /// Why the folder offered could not be kept, until the next offer.
     failure: Option<String>,
+    /// The tool that decrypts the game as it comes off the console, when one is configured.
+    tool: Option<PathBuf>,
+    /// The tool is running.
+    working: bool,
 }
 
 /// How a line of the screen is shown.
@@ -26,6 +30,28 @@ impl Setup {
         let found = inspect(&folder);
         self.offered = Some((folder, found));
         self.failure = None;
+    }
+
+    /// Which tool decrypts the console's folders, if any.
+    pub fn use_tool(&mut self, tool: Option<PathBuf>) {
+        self.tool = tool;
+    }
+
+    /// The tool is running (or has stopped): the screen says so while it does.
+    pub fn set_working(&mut self, working: bool) {
+        self.working = working;
+    }
+
+    pub fn working(&self) -> bool {
+        self.working
+    }
+
+    /// The console's folder offered and the tool that decrypts it, when both are there and nothing runs yet.
+    pub fn to_decrypt(&self) -> Option<(&Path, &Path)> {
+        match (&self.offered, &self.tool) {
+            (Some((folder, Found::Console)), Some(tool)) if !self.working => Some((folder, tool)),
+            _ => None,
+        }
     }
 
     /// The folder offered could not be kept: the screen says why.
@@ -65,14 +91,35 @@ impl Setup {
                 }
             }
             Found::Console => {
+                let tone = if self.tool.is_some() {
+                    Tone::Plain
+                } else {
+                    Tone::Bad
+                };
                 lines.push((
-                    Tone::Bad,
+                    tone,
                     "This is the game as it comes off the console.".to_string(),
                 ));
                 lines.push((
-                    Tone::Bad,
+                    tone,
                     "It is encrypted and has to be decrypted first.".to_string(),
                 ));
+                if self.working {
+                    lines.push((
+                        Tone::Good,
+                        "Decrypting: this can take a few minutes.".to_string(),
+                    ));
+                } else if let Some(tool) = &self.tool {
+                    lines.push((
+                        Tone::Plain,
+                        format!("It will be decrypted with {}.", tool.display()),
+                    ));
+                } else {
+                    lines.push((
+                        Tone::Bad,
+                        "Set MURAMASA_DECRYPT to a decrypting tool.".to_string(),
+                    ));
+                }
             }
             Found::Encrypted => lines.push((
                 Tone::Bad,
@@ -158,6 +205,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn console(name: &str) -> PathBuf {
+        let folder = dir(name);
+        std::fs::create_dir_all(folder.join("app/PCSE00240/sce_pfs")).unwrap();
+        folder
+    }
+
+    #[test]
+    fn the_console_folder_is_decrypted_only_when_a_tool_is_set() {
+        let folder = console("tool");
+        let mut setup = Setup::default();
+        setup.offer(folder.clone());
+        assert!(setup.to_decrypt().is_none());
+        let lines = setup.about_the_folder();
+        assert!(lines
+            .iter()
+            .any(|(t, l)| *t == Tone::Bad && l.contains("MURAMASA_DECRYPT")));
+        setup.use_tool(Some(PathBuf::from("/x/tool")));
+        assert_eq!(
+            setup.to_decrypt(),
+            Some((folder.as_path(), Path::new("/x/tool")))
+        );
+        let lines = setup.about_the_folder();
+        assert!(!lines.iter().any(|(t, _)| *t == Tone::Bad));
+        assert!(lines.iter().any(|(_, l)| l.contains("/x/tool")));
+        setup.set_working(true);
+        assert!(setup.to_decrypt().is_none(), "it does not run twice");
+        assert!(setup
+            .about_the_folder()
+            .iter()
+            .any(|(t, l)| *t == Tone::Good && l.contains("Decrypting")));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_tool_changes_nothing_for_a_folder_that_is_not_the_console_s() {
+        let folder = dir("plain");
+        crate::install::make_game(&folder);
+        let mut setup = Setup::default();
+        setup.use_tool(Some(PathBuf::from("/x/tool")));
+        setup.offer(folder.clone());
+        assert!(setup.to_decrypt().is_none());
+        assert!(setup.game().is_some());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
