@@ -149,10 +149,9 @@ fn main() {
         .as_ref()
         .map(|f| f.with_file_name("lang").join("es"))
         .filter(|dir| dir.join("NinPriPatch.cpk").is_file());
-    let running = match (settings.language, &spanish) {
-        (menu::Language::Spanish, Some(_)) => menu::Language::Spanish,
-        _ => menu::Language::English,
-    };
+    let running = menu::language_in_use(settings.language, spanish.is_some());
+    // The menu shows what runs; `saved` keeps the choice, which comes back if the translation does.
+    settings.language = running;
     let menu = menu::Menu::new(spanish.is_some(), running);
     let controls = Controls {
         translation: spanish.filter(|_| running == menu::Language::Spanish),
