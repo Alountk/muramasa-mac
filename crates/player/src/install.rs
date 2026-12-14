@@ -16,6 +16,9 @@ const MODULES: [&str; 5] = [
     "libsmart.suprx.elf",
 ];
 
+/// The first four bytes of an ELF file.
+const ELF: &[u8; 4] = b"\x7fELF";
+
 /// The first four bytes of a console executable that is still encrypted.
 const ENCRYPTED: &[u8; 4] = b"SCE\0";
 
@@ -65,10 +68,31 @@ pub fn inspect(folder: &Path) -> Found {
         .collect();
     if !missing.is_empty() {
         // Executables that are there but not decrypted are told apart from files that are not there at all.
-        if is_encrypted(&patch0.join("eboot.bin")) && !eboot.is_file() {
+        if !eboot.is_file() && head(&patch0.join("eboot.bin")).as_ref() == Some(ENCRYPTED) {
             return Found::Encrypted;
         }
         return Found::Missing(missing);
+    }
+    // The files the loader reads must be ELF files: an executable that is there but encrypted is not usable.
+    let mut not_elf = Vec::new();
+    let mut encrypted = false;
+    let executables = std::iter::once(("patch0/eboot.bin.elf".to_string(), eboot.clone())).chain(
+        MODULES
+            .iter()
+            .map(|name| (format!("app0/sce_module/{name}"), modules.join(name))),
+    );
+    for (shown, path) in executables {
+        match head(&path) {
+            Some(h) if &h == ENCRYPTED => encrypted = true,
+            Some(h) if &h == ELF => {}
+            _ => not_elf.push(format!("{shown} (not an ELF file)")),
+        }
+    }
+    if encrypted {
+        return Found::Encrypted;
+    }
+    if !not_elf.is_empty() {
+        return Found::Missing(not_elf);
     }
     let addcont = folder.join("addcont0");
     Found::Ready(Game {
@@ -79,14 +103,18 @@ pub fn inspect(folder: &Path) -> Found {
     })
 }
 
-/// Whether `file` is a console executable that has not been decrypted.
-fn is_encrypted(file: &Path) -> bool {
+/// The first four bytes of a regular file, if it has them.
+fn head(file: &Path) -> Option<[u8; 4]> {
     use std::io::Read;
+    // Only a regular file is opened: a pipe or a device would block or never end.
+    if !file.is_file() {
+        return None;
+    }
     let mut head = [0u8; 4];
     std::fs::File::open(file)
         .and_then(|mut f| f.read_exact(&mut head))
-        .is_ok()
-        && &head == ENCRYPTED
+        .ok()
+        .map(|()| head)
 }
 
 /// What `--check <folder>` says, one line a problem.
@@ -207,6 +235,35 @@ mod tests {
         // The same file with an ELF next to it is not a reason to stop.
         put(&dir, "patch0/eboot.bin.elf", b"\x7fELF");
         assert!(matches!(inspect(&dir), Found::Missing(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn executables_that_are_there_but_still_encrypted_are_not_ready() {
+        let dir = complete("encrypted-elf");
+        put(&dir, "patch0/eboot.bin", b"SCE\0unused");
+        assert!(
+            matches!(inspect(&dir), Found::Ready(_)),
+            "an unused encrypted file does not matter"
+        );
+        put(&dir, "patch0/eboot.bin.elf", b"SCE\0rest");
+        assert_eq!(inspect(&dir), Found::Encrypted);
+        let dir = complete("encrypted-module");
+        put(&dir, "app0/sce_module/libc.suprx.elf", b"SCE\0rest");
+        assert_eq!(inspect(&dir), Found::Encrypted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_an_elf_is_named() {
+        let dir = complete("not-elf");
+        put(&dir, "app0/sce_module/libult.suprx.elf", b"junk");
+        assert_eq!(
+            inspect(&dir),
+            Found::Missing(vec![
+                "app0/sce_module/libult.suprx.elf (not an ELF file)".to_string()
+            ])
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
