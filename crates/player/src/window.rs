@@ -872,7 +872,7 @@ impl ApplicationHandler for App {
             HEIGHT as u32 * self.config.scale,
         );
         let attributes = Window::default_attributes()
-            .with_title("muramasa-rust")
+            .with_title("Muramasa Mac")
             .with_inner_size(size)
             .with_fullscreen(
                 self.config
