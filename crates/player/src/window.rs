@@ -749,13 +749,22 @@ impl App {
                 .and_then(|f| f.parent()),
         ));
         setup.use_bundle(self.bundle_game.clone());
-        setup.use_spanish(self.config.settings_file.as_deref().is_some_and(|f| {
+        setup.offer(folder);
+        self.refresh_spanish();
+        self.show_setup();
+    }
+
+    /// Looks again at whether the translation is installed: it is shared by every game offered, and a worker may have
+    /// installed it while another folder was on the screen.
+    fn refresh_spanish(&mut self) {
+        let installed = self.config.settings_file.as_deref().is_some_and(|f| {
             crate::translation::folder(f)
                 .join("NinPriPatch.cpk")
                 .is_file()
-        }));
-        setup.offer(folder);
-        self.show_setup();
+        });
+        if let Some(setup) = &mut self.setup {
+            setup.use_spanish(installed);
+        }
     }
 
     /// Starts the decrypting tool on the console's folder offered, off the window's thread. False when there is
@@ -830,10 +839,8 @@ impl App {
         std::thread::spawn(move || {
             let done = crate::translation::install(&patch_folder, &source, &destination)
                 .map(|()| {
-                    let note = format!(
-                        "Spanish installed. Choose it in the menu (F1). Translation: {}",
-                        crate::translation::CREDIT
-                    );
+                    eprintln!("-- Spanish installed. {}", crate::translation::CREDIT);
+                    let note = "Spanish installed. Choose it in the menu (F1).".to_string();
                     (game.clone(), Some(note))
                 })
                 .map_err(|why| format!("The translation was not installed: {why}"));
@@ -884,6 +891,7 @@ impl App {
             setup.set_working(None);
             // The player chose another folder meanwhile: the answer is for a choice no longer made.
             if setup.offered_folder() != Some(started_with.as_path()) {
+                self.refresh_spanish();
                 self.show_setup();
                 return false;
             }
@@ -1652,13 +1660,65 @@ mod tests {
             "the game's own file is untouched"
         );
         let setup = app.setup.as_ref().unwrap();
-        let note = setup.note().expect("the credit is said");
+        let note = setup.note().expect("the install is said");
         assert!(
-            note.contains("Muramasa Team") && note.contains("FluffyRacoon"),
+            note.contains("Spanish installed") && note.contains("F1"),
             "{note}"
+        );
+        let credit = setup
+            .about_the_folder()
+            .into_iter()
+            .map(|(_, line)| line)
+            .find(|line| line.contains("Muramasa Team"))
+            .expect("the team's credit stays on the screen");
+        assert!(
+            credit.contains("FluffyRacoon") && credit.contains("Darkshadow3582"),
+            "{credit}"
         );
         assert!(setup.to_translate().is_none(), "not offered again");
         assert_eq!(setup.offered_folder(), Some(game.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_translation_finished_for_a_game_no_longer_offered_still_hides_the_offer() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("muramasa-window-stale-es-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        for g in [&a, &b] {
+            crate::install::make_game(g);
+        }
+        let original: Vec<u8> = (0..20_000u32)
+            .map(|i| (i.wrapping_mul(2654435761) >> 24) as u8)
+            .collect();
+        std::fs::write(a.join("patch0/NinPriPatch.cpk"), &original).unwrap();
+        let patch = crate::translation::make_patch(&dir, &original, &original);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.setup = Some(crate::setup::Setup::default());
+        app.setup_offer(a);
+        assert!(app.setup_translate(patch));
+        app.setup_offer(b);
+        for _ in 0..200 {
+            assert!(!app.setup_decrypted(), "the answer was for the other game");
+            if app.decrypting.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(
+            dir.join("data/lang/es/NinPriPatch.cpk").is_file(),
+            "it was installed"
+        );
+        assert!(
+            app.setup.as_ref().unwrap().to_translate().is_none(),
+            "so it is not offered again for the game now shown"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

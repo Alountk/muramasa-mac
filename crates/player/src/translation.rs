@@ -4,7 +4,7 @@
 //! the team's page ([`PAGE`]); its zip holds an xdelta of `NinPriPatch.cpk`, which is applied to the update in the
 //! game folder and written under `lang/es` beside the settings, where the player reads it in place of the game's file.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Where the patch is downloaded from.
@@ -13,6 +13,9 @@ pub const PAGE: &str = "https://tradusquare.es/proyectos/muramasa-rebirth/";
 /// The team's credit, as its page gives it.
 pub const CREDIT: &str = "Muramasa Team. Romhacking: Darkshadow3582, FluffyRacoon. Translation: FluffyRacoon, Darkshadow3582. \
 Proofreading: Darkshadow3582. Graphics: Darkshadow3582, FluffyRacoon.";
+
+/// The credit in a line that fits the first-run screen.
+pub const CREDIT_SHORT: &str = "Spanish: Muramasa Team, FluffyRacoon, Darkshadow3582";
 
 /// The zip inside the patch folder, and the entry in it that holds the delta.
 const ARCHIVE: &str = "parcheador/Mara.Patcher_Data/StreamingAssets/update-vita.zip";
@@ -45,6 +48,9 @@ pub fn install(patch_folder: &Path, source: &Path, destination: &Path) -> Result
             source.display()
         )
     })?;
+    if translated.is_empty() {
+        return Err("the patch makes an empty file".to_string());
+    }
     std::fs::create_dir_all(destination)
         .map_err(|e| format!("cannot make {}: {e}", destination.display()))?;
     let target = destination.join("NinPriPatch.cpk");
@@ -54,16 +60,40 @@ pub fn install(patch_folder: &Path, source: &Path, destination: &Path) -> Result
             target.display()
         ));
     }
-    let work = destination.join(".NinPriPatch.cpk.new");
-    std::fs::write(&work, &translated)
-        .map_err(|e| format!("cannot write {}: {e}", work.display()))?;
+    // Its own name, made new: another player installing at the same time never writes the same file.
+    let (work, mut file) = staging(destination)?;
+    let written = file.write_all(&translated).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&work);
+        return Err(format!("cannot write {}: {e}", work.display()));
+    }
     std::fs::rename(&work, &target).map_err(|e| {
         let _ = std::fs::remove_file(&work);
         format!("cannot put the translation in place: {e}")
     })
 }
 
-/// A patch folder whose zip holds a delta from `from` to `to`, for tests.
+/// A file made new in `destination` under a name nobody else has.
+fn staging(destination: &Path) -> Result<(PathBuf, std::fs::File), String> {
+    for n in 0..100u32 {
+        let work = destination.join(format!(".NinPriPatch.cpk.{}.{n}.new", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&work)
+        {
+            Ok(file) => return Ok((work, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("cannot write {}: {e}", work.display())),
+        }
+    }
+    Err(format!(
+        "cannot make a work file in {}",
+        destination.display()
+    ))
+}
+
 #[cfg(test)]
 pub(crate) fn make_patch(dir: &Path, from: &[u8], to: &[u8]) -> PathBuf {
     use std::io::Write;
@@ -138,6 +168,26 @@ mod tests {
             std::fs::read(out.join("NinPriPatch.cpk")).unwrap(),
             b"older translation"
         );
+    }
+
+    #[test]
+    fn a_patch_that_makes_an_empty_file_is_refused() {
+        let dir = scratch("empty");
+        let source = dir.join("a.cpk");
+        std::fs::write(&source, b"abc").unwrap();
+        let folder = make_patch(&dir, b"abc", b"");
+        let out = dir.join("out");
+        let why = install(&folder, &source, &out).unwrap_err();
+        assert!(why.contains("empty"), "{why}");
+        assert!(!out.join("NinPriPatch.cpk").exists());
+    }
+
+    #[test]
+    fn two_installs_do_not_share_a_work_file() {
+        let dir = scratch("staging");
+        let (first, _a) = staging(&dir).unwrap();
+        let (second, _b) = staging(&dir).unwrap();
+        assert_ne!(first, second);
     }
 
     #[test]

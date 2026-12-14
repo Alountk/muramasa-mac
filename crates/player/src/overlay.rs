@@ -360,6 +360,16 @@ pub fn first_run(font: &FontVec, setup: &Setup, rise: f32) -> render::Texture {
     canvas.picture()
 }
 
+/// The words on the button while the tool runs, a move or an install is under way, or the tool is waiting to start.
+fn button_label(setup: &Setup) -> &'static str {
+    match setup.working_on() {
+        Some(crate::setup::Work::Moving) => "Moving…",
+        Some(crate::setup::Work::Translating) => "Installing…",
+        Some(crate::setup::Work::Decrypting) => "Decrypting…",
+        None => "Decrypt and start",
+    }
+}
+
 fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
     canvas.fill(
         LEFT - 4,
@@ -410,12 +420,7 @@ fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
     }
     let (action, keys) = if setup.to_decrypt().is_some() || setup.working() {
         (
-            match setup.working_on() {
-                Some(crate::setup::Work::Moving) => "Moving…",
-                Some(crate::setup::Work::Translating) => "Installing…",
-                Some(crate::setup::Work::Decrypting) => "Decrypting…",
-                None => "Decrypt and start",
-            },
+            button_label(setup),
             "Enter: decrypt and start     O: choose another folder     Esc: quit",
         )
     } else if setup.game().is_some() {
@@ -704,26 +709,16 @@ mod tests {
     #[test]
     fn the_button_names_the_work_that_runs() {
         use crate::setup::Work;
-        let Some(font) = font() else {
-            eprintln!("skipped: no system font");
-            return;
-        };
-        let folder =
-            std::env::temp_dir().join(format!("muramasa-overlay-work-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        crate::install::make_game(&folder);
         let mut setup = Setup::default();
-        setup.offer(folder.clone());
-        let mut shown = Vec::new();
-        for work in [Work::Decrypting, Work::Moving, Work::Translating] {
+        assert_eq!(button_label(&setup), "Decrypt and start");
+        for (work, words) in [
+            (Work::Decrypting, "Decrypting…"),
+            (Work::Moving, "Moving…"),
+            (Work::Translating, "Installing…"),
+        ] {
             setup.set_working(Some(work));
-            shown.push(first_run(&font, &setup, 1.0).rgba);
+            assert_eq!(button_label(&setup), words);
         }
-        assert!(
-            shown[0] != shown[1] && shown[1] != shown[2] && shown[0] != shown[2],
-            "each work has its own words"
-        );
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

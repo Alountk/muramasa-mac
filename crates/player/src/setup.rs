@@ -158,6 +158,9 @@ impl Setup {
                 if game.addcont.is_none() {
                     lines.push((Tone::Plain, "No add-on content (optional).".to_string()));
                 }
+                if self.spanish && self.working.is_none() {
+                    lines.push((Tone::Good, crate::translation::CREDIT_SHORT.to_string()));
+                }
                 if self.working == Some(Work::Translating) {
                     lines.push((
                         Tone::Good,
