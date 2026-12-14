@@ -802,6 +802,7 @@ impl App {
             setup.set_working(false);
             // The player chose another folder meanwhile: the answer is for a choice no longer made.
             if setup.offered_folder() != Some(started_with.as_path()) {
+                self.show_setup();
                 return false;
             }
         }
@@ -1505,6 +1506,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         assert!(app.decrypting.is_none(), "the answer arrived");
+        assert!(
+            !app.setup.as_ref().unwrap().working(),
+            "the screen no longer says it works"
+        );
         assert!(!app.restart);
         assert_eq!(
             app.setup.as_ref().unwrap().offered_folder(),
