@@ -45,7 +45,8 @@ pub enum Found {
     Missing(Vec<String>),
 }
 
-/// Looks at `folder`.
+/// Looks at `folder`: that the files are there and that the executables are ELF files (by their first four bytes,
+/// not parsed). It says a folder looks like the game; the loader still has the last word on the files.
 pub fn inspect(folder: &Path) -> Found {
     let (app0, patch0) = (folder.join("app0"), folder.join("patch0"));
     let eboot = patch0.join("eboot.bin.elf");
