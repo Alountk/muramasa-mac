@@ -376,6 +376,8 @@ struct App {
     /// When the logo started waiting in the middle of the first-run screen, once the window has a picture.
     rise_from: Option<Instant>,
     /// The decrypting tool at work, which answers with the outcome and where the decrypted game is.
+    /// `MURAMASA_DECRYPT` as the player started; a field so that a test does not depend on the environment.
+    decrypt_env: Option<String>,
     decrypting: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
     /// How far up the logo of the first-run screen is, from 0 (middle) to 1 (at rest).
     risen: f32,
@@ -425,6 +427,7 @@ impl App {
             splash: crate::overlay::splash(),
             setup: None,
             rise_from: None,
+            decrypt_env: std::env::var("MURAMASA_DECRYPT").ok(),
             decrypting: None,
             risen: 1.0,
             started: Instant::now(),
@@ -727,7 +730,7 @@ impl App {
             return;
         };
         setup.use_tool(crate::decrypt::configured(
-            std::env::var("MURAMASA_DECRYPT").ok(),
+            self.decrypt_env.clone(),
             self.config
                 .settings_file
                 .as_deref()
@@ -769,6 +772,21 @@ impl App {
     }
 
     /// The tool's answer, if it has come: the decrypted game is offered (which starts it) or the failure is shown.
+    /// Enter on the first-run screen. None when there is nothing to confirm yet (the folder is to be chosen);
+    /// Some(true) when the game was kept and the window should close; Some(false) when the confirmation was
+    /// handled and the screen stays (decrypting started or running, or the failure shown).
+    fn setup_confirm(&mut self) -> Option<bool> {
+        let setup = self.setup.as_ref()?;
+        if !(setup.game().is_some() || setup.to_decrypt().is_some() || setup.working()) {
+            return None;
+        }
+        if setup.game().is_some() {
+            return Some(self.setup_start());
+        }
+        self.setup_decrypt();
+        Some(false)
+    }
+
     /// True when the game was kept and the window should close for the player to start again.
     fn setup_decrypted(&mut self) -> bool {
         let Some(receive) = &self.decrypting else {
@@ -1106,15 +1124,12 @@ impl ApplicationHandler for App {
                 }
                 if self.setup.is_some() {
                     if pressed && !event.repeat {
-                        let ready = self.setup.as_ref().is_some_and(|s| s.game().is_some());
+                        let confirmed = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter)
+                            .then(|| self.setup_confirm())
+                            .flatten();
                         match code {
-                            KeyCode::Enter | KeyCode::NumpadEnter if ready => {
-                                if self.setup_start() {
-                                    event_loop.exit();
-                                } else {
-                                    self.setup_decrypt();
-                                }
-                            }
+                            _ if confirmed == Some(true) => event_loop.exit(),
+                            _ if confirmed.is_some() => {}
                             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyO => {
                                 if let Some(folder) = crate::setup::choose_folder() {
                                     self.setup_offer(folder);
@@ -1463,10 +1478,16 @@ mod tests {
         )
         .unwrap();
         app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.decrypt_env = None;
         app.setup = Some(crate::setup::Setup::default());
-        assert!(!app.setup_decrypt(), "nothing offered yet");
+        assert_eq!(app.setup_confirm(), None, "nothing offered yet");
         app.setup_offer(console);
-        assert!(app.setup_decrypt());
+        assert_eq!(app.setup_confirm(), Some(false), "Enter starts the tool");
+        assert_eq!(
+            app.setup_confirm(),
+            Some(false),
+            "and does not open the chooser while it runs"
+        );
         let mut kept = false;
         for _ in 0..200 {
             if app.setup_decrypted() {
