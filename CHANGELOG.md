@@ -5,6 +5,10 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-14
 
+- The installation is one Mac application: `scripts/bundle.sh` builds `Muramasa Mac.app`, and the game, if put in
+  `Contents/Resources/game`, travels and is deleted with it; saves, trophies and settings stay in `~/.muramasa-rust`
+  (#151). On the first-run screen, M moves the game offered into the app: it is copied, compared, put in place and
+  only then is the original removed.
 - The project is named **muramasa-mac** (#146). The folder `~/.muramasa-rust/` keeps its name so nothing saved is lost.
 - First run: with no game chosen the window asks for it, in the game's menu style, with the logo rising from the
   middle; a folder dropped on the window or chosen with Enter is checked, shown, and remembered once Enter confirms it

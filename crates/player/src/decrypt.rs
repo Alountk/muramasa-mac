@@ -39,7 +39,7 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// Whether one folder is the other or inside it.
-fn overlap(a: &Path, b: &Path) -> bool {
+pub(crate) fn overlap(a: &Path, b: &Path) -> bool {
     let (a, b) = (resolved(a), resolved(b));
     a.starts_with(&b) || b.starts_with(&a)
 }

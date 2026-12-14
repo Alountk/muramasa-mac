@@ -104,6 +104,13 @@ pub struct Shot {
     pub after: Duration,
 }
 
+/// What the first-run screen's background work answers: the folder it started with, and either the game's folder (with
+/// a note for the player, if something is left to them) or why it failed.
+type BackgroundAnswer = (
+    std::path::PathBuf,
+    Result<(std::path::PathBuf, Option<String>), String>,
+);
+
 pub struct Config {
     pub shot: Option<Shot>,
     /// The window starts at this many times 960 x 544 (logical pixels); on a high-density display the picture is
@@ -375,11 +382,12 @@ struct App {
     setup: Option<crate::setup::Setup>,
     /// When the logo started waiting in the middle of the first-run screen, once the window has a picture.
     rise_from: Option<Instant>,
-    /// The decrypting tool at work, which answers with the outcome and where the decrypted game is.
     /// `MURAMASA_DECRYPT` as the player started; a field so that a test does not depend on the environment.
     decrypt_env: Option<String>,
-    decrypting:
-        Option<std::sync::mpsc::Receiver<(std::path::PathBuf, Result<std::path::PathBuf, String>)>>,
+    /// Where the game goes when it is moved into the application, when the program is one.
+    bundle_game: Option<std::path::PathBuf>,
+    /// The decrypting tool or the move at work, which answers with the outcome.
+    decrypting: Option<std::sync::mpsc::Receiver<BackgroundAnswer>>,
     /// How far up the logo of the first-run screen is, from 0 (middle) to 1 (at rest).
     risen: f32,
     /// When the player started, for the times `MURAMASA_TRACE_PAD` prints.
@@ -429,6 +437,9 @@ impl App {
             setup: None,
             rise_from: None,
             decrypt_env: std::env::var("MURAMASA_DECRYPT").ok(),
+            bundle_game: std::env::current_exe()
+                .ok()
+                .and_then(|exe| crate::install::bundle_game_folder(&exe)),
             decrypting: None,
             risen: 1.0,
             started: Instant::now(),
@@ -737,6 +748,7 @@ impl App {
                 .as_deref()
                 .and_then(|f| f.parent()),
         ));
+        setup.use_bundle(self.bundle_game.clone());
         setup.offer(folder);
         self.show_setup();
     }
@@ -763,12 +775,34 @@ impl App {
         );
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let done = crate::decrypt::run(&tool, &folder, &out).map(|()| out);
+            let done = crate::decrypt::run(&tool, &folder, &out).map(|()| (out, None));
             let _ = send.send((folder, done));
         });
         self.decrypting = Some(receive);
         setup.clear_failure();
-        setup.set_working(true);
+        setup.set_working(Some(crate::setup::Work::Decrypting));
+        self.show_setup();
+        true
+    }
+
+    /// Starts moving the game offered into the application, off the window's thread. False when it cannot be
+    /// moved (no application, or it is there already).
+    fn setup_move(&mut self) -> bool {
+        let Some(setup) = &mut self.setup else {
+            return false;
+        };
+        let Some((folder, inside)) = setup.to_move() else {
+            return false;
+        };
+        let (folder, inside) = (folder.to_path_buf(), inside.to_path_buf());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let done = crate::moving::move_into(&folder, &inside).map(|note| (inside, note));
+            let _ = send.send((folder, done));
+        });
+        self.decrypting = Some(receive);
+        setup.clear_failure();
+        setup.set_working(Some(crate::setup::Work::Moving));
         self.show_setup();
         true
     }
@@ -779,7 +813,11 @@ impl App {
     /// handled and the screen stays (decrypting started or running, or the failure shown).
     fn setup_confirm(&mut self) -> Option<bool> {
         let setup = self.setup.as_ref()?;
-        if !(setup.game().is_some() || setup.to_decrypt().is_some() || setup.working()) {
+        if setup.working() {
+            // Nothing is kept while the tool or the move runs: a move is about to delete the folder offered.
+            return Some(false);
+        }
+        if !(setup.game().is_some() || setup.to_decrypt().is_some()) {
             return None;
         }
         if setup.game().is_some() {
@@ -798,8 +836,12 @@ impl App {
             return false;
         };
         self.decrypting = None;
+        let what = match self.setup.as_ref().and_then(|s| s.working_on()) {
+            Some(crate::setup::Work::Moving) => "moving the game",
+            _ => "decrypting",
+        };
         if let Some(setup) = &mut self.setup {
-            setup.set_working(false);
+            setup.set_working(None);
             // The player chose another folder meanwhile: the answer is for a choice no longer made.
             if setup.offered_folder() != Some(started_with.as_path()) {
                 self.show_setup();
@@ -807,12 +849,21 @@ impl App {
             }
         }
         match done {
-            Ok(out) => {
+            Ok((out, Some(note))) => {
+                // The game is in place but something is left to the player: it is said before the game starts.
+                eprintln!("-- {note}");
+                self.setup_offer(out);
+                if let Some(setup) = &mut self.setup {
+                    setup.tell(note);
+                }
+                self.show_setup();
+            }
+            Ok((out, None)) => {
                 self.setup_offer(out);
                 return self.setup_start();
             }
             Err(why) => {
-                eprintln!("-- decrypting failed: {why}");
+                eprintln!("-- {what} failed: {why}");
                 if let Some(setup) = &mut self.setup {
                     setup.fail(why);
                 }
@@ -1137,6 +1188,7 @@ impl ApplicationHandler for App {
                         match code {
                             _ if confirmed == Some(true) => event_loop.exit(),
                             _ if confirmed.is_some() => {}
+                            KeyCode::KeyM if self.setup_move() => {}
                             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::KeyO => {
                                 if let Some(folder) = crate::setup::choose_folder() {
                                     self.setup_offer(folder);
@@ -1453,6 +1505,89 @@ mod tests {
             crate::setup::remembered(kept).map(|g| g.eboot),
             Some(game.join("patch0/eboot.bin.elf"))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_game_moves_into_the_app_and_is_kept_there() {
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-window-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        crate::install::make_game(&game);
+        let inside = dir.join("App.app/Contents/Resources/game");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.bundle_game = Some(inside.clone());
+        app.setup = Some(crate::setup::Setup::default());
+        assert!(!app.setup_move(), "nothing offered yet");
+        app.setup_offer(game.clone());
+        assert!(app.setup_move());
+        assert_eq!(
+            app.setup_confirm(),
+            Some(false),
+            "Enter keeps nothing while it moves"
+        );
+        assert!(!app.setup_move(), "not twice");
+        let mut kept = false;
+        for _ in 0..200 {
+            if app.setup_decrypted() {
+                kept = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(kept, "the game inside the app is kept");
+        assert!(app.restart);
+        assert!(!game.exists(), "the original is gone");
+        let file = app.config.settings_file.as_ref().unwrap();
+        assert_eq!(
+            crate::setup::remembered(file).map(|g| g.eboot),
+            Some(inside.join("patch0/eboot.bin.elf"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_leaves_the_original_is_said_before_the_game_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some((mut app, _)) = app() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("muramasa-window-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let holder = dir.join("holder");
+        let game = holder.join("game");
+        crate::install::make_game(&game);
+        std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let inside = dir.join("App.app/Contents/Resources/game");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        app.config.settings_file = Some(dir.join("data").join("settings.txt"));
+        app.bundle_game = Some(inside.clone());
+        app.setup = Some(crate::setup::Setup::default());
+        app.setup_offer(game);
+        assert!(app.setup_move());
+        let mut started = false;
+        for _ in 0..200 {
+            started = app.setup_decrypted();
+            if app.decrypting.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!started && !app.restart, "it waits for the player");
+        let setup = app.setup.as_ref().unwrap();
+        assert!(setup
+            .note()
+            .is_some_and(|n| n.contains("could not be removed")));
+        assert_eq!(setup.offered_folder(), Some(inside.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

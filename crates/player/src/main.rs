@@ -62,6 +62,7 @@ mod drawing;
 mod home_button;
 mod install;
 mod menu;
+mod moving;
 mod native_pad;
 mod overlay;
 mod pad;

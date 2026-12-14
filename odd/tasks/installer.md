@@ -34,8 +34,8 @@ Engram mirror `odd/installer/tasks`: pending (the memory tool cannot tell the pr
 - T2 (S5, S6, S7, S8): what makes a game folder valid (`install.rs`, `player --check <folder>`), and `data_dir`, where saves stay outside every installation. Done. Assumption: add-on content is `addcont0/` in the game folder (the user's dump keeps it elsewhere: it reports none).
 - T3a (S1, S4): the first-run screen: with no game chosen the window asks for it (folder dropped on it, or Enter for the system's dialog), shows what was found, keeps the choice in `game.txt` beside the settings and starts again. Done; the user is to try it. Choosing the place to install (S6) is T3b with T5.
 - T4 (S2, S3): the translation step: the team's page, the patch applied to the user's own file. S3's open exception is closed (postmortem 033): the menu shows what runs and the saved Spanish is kept. The page and credit need the translators' address, which the user has not given and I do not guess; the patch step needs `xdelta3` and the user's own copy, as `scripts/install-spanish.sh` does. Pending on the address.
-- T5a (S6): `scripts/bundle.sh` builds `Muramasa Mac.app`; the player prefers the game inside the bundle. Pending.
-- T5b (S7): move the game into the app from the first-run screen. Pending.
+- T5a (S6): `scripts/bundle.sh` builds `Muramasa Mac.app`; the player prefers the game inside the bundle. Done (#151); a rebuild keeps the game inside.
+- T5b (S7): move the game into the app from the first-run screen (key M, only when the program is a bundle and the game is not already inside; copy, compare, put in place, then remove the original). Done; the user is to try it in the real app.
 - T6 (S5): the game as it comes off the console (decrypted self files to the ELF the player reads). Done as an external tool the user configures
   (`MURAMASA_DECRYPT` / `decrypt.txt`); the player has no keys (see the 2026-12-14 decision in the Log).
 

@@ -28,6 +28,10 @@ executables that start with the ELF signature, without opening a window (it does
   carries no keys and no decryption. If you have a tool that decrypts it, point `MURAMASA_DECRYPT` at it (or put its
   path on the first line of `decrypt.txt` beside the settings): the player runs it as
   `<tool> <console folder> <output folder>` and keeps the output only if it passes that same folder check.
+- **As a Mac application:** `scripts/bundle.sh` builds `dist/Muramasa Mac.app`. Put it where you want it installed.
+  When the game is offered on the first-run screen, M moves it into the app (`Contents/Resources/game`; the original
+  folder is deleted once the copy is checked), so that deleting the app deletes the program and the game. The app is
+  not notarised: the first launch asks for confirmation.
 - **Saves, trophies and settings** live in `~/.muramasa-rust/`, outside any game folder.
 - **Controls:** keyboard or a PlayStation or Xbox controller; F1 (or the controller's Start and Select together) opens
   the settings menu, where the controls can be changed. The first lines of `crates/player/src/main.rs` list every

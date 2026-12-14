@@ -413,7 +413,11 @@ fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
     } else if setup.game().is_some() {
         (
             "Start",
-            "Enter: start     O: choose another folder     Esc: quit",
+            if setup.to_move().is_some() {
+                "Enter: start     M: move into the app     O: other folder     Esc: quit"
+            } else {
+                "Enter: start     O: choose another folder     Esc: quit"
+            },
         )
     } else {
         (
@@ -424,6 +428,10 @@ fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
     let bar = FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 170;
     canvas.fill(LEFT + 30, bar, PANEL_WIDTH - 60, ROW_HEIGHT - 12, HIGHLIGHT);
     canvas.write(font, 48.0, x, (bar + 58) as f32, TEXT, action);
+    if let (None, Some(note)) = (setup.failure(), setup.note()) {
+        let said = fit(font, 28.0, (PANEL_WIDTH - 120) as f32, note);
+        canvas.write(font, 28.0, x, (bar + 108) as f32, GOOD, &said);
+    }
     if let Some(why) = setup.failure() {
         let said = fit(
             font,
@@ -620,6 +628,35 @@ mod tests {
             )
             .expect("write the picture");
         }
+    }
+
+    #[test]
+    fn a_game_that_can_move_into_the_app_is_offered_the_move() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let folder =
+            std::env::temp_dir().join(format!("muramasa-overlay-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        crate::install::make_game(&folder);
+        let mut setup = Setup::default();
+        setup.offer(folder.clone());
+        let plain = first_run(&font, &setup, 1.0);
+        setup.use_bundle(Some(
+            folder.join("..").join("App.app/Contents/Resources/game"),
+        ));
+        setup.offer(folder.clone());
+        let movable = first_run(&font, &setup, 1.0);
+        assert!(movable.rgba != plain.rgba, "the move is shown");
+        if let Some(file) = std::env::var_os("MURAMASA_FIRST_RUN_MOVE_PNG") {
+            std::fs::write(
+                file,
+                render::encode_png(WIDTH as u32, HEIGHT as u32, &movable.rgba),
+            )
+            .expect("write the picture");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
