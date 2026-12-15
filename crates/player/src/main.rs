@@ -362,6 +362,18 @@ fn settings_file(
         .or_else(|| home.map(|h| install::data_dir(std::path::Path::new(&h)).join("settings.txt")))
 }
 
+/// The line that opens a run in the log: which player, and how it runs the game. A problem report starts from it.
+fn run_line(version: &str, jit_on: bool) -> String {
+    format!(
+        "-- player {version}: running {}",
+        if jit_on {
+            "translated blocks"
+        } else {
+            "the interpreter alone"
+        }
+    )
+}
+
 /// Notices that the game's clock falls behind the wall clock, which is the one sign that the emulator cannot keep up,
 /// whatever the cause (the interpreter alone, a slow disk, a busy machine). It looks at windows of five seconds and
 /// speaks after two in a row, then not again until the game has caught up.
@@ -964,6 +976,7 @@ fn emulate(
             }
         }
     }
+    eprintln!("{}", run_line(env!("CARGO_PKG_VERSION"), jit_on));
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
     system.kernel.trace_io = std::env::var_os("MURAMASA_TRACE_IO").is_some();
     system.kernel.live_buttons = Some(controls.live.clone());
@@ -1474,6 +1487,18 @@ mod tests {
         assert_eq!(lag.look(5_000_000, 1_000_000, false), None);
         assert_eq!(lag.look(10_000_000, 4_000_000, false), None);
         assert!(lag.look(15_000_000, 6_000_000, false).is_some());
+    }
+
+    #[test]
+    fn a_run_opens_its_log_with_the_way_it_runs_the_game() {
+        assert_eq!(
+            run_line("0.0.1", true),
+            "-- player 0.0.1: running translated blocks"
+        );
+        assert_eq!(
+            run_line("0.0.1", false),
+            "-- player 0.0.1: running the interpreter alone"
+        );
     }
 
     #[test]

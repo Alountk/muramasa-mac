@@ -44,6 +44,7 @@ const BROWSE_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
 const ADDONS_FIELD_AT: Rect = Rect::new(68.0, 442.0, 560.0, 52.0);
 const ADDONS_AT: Rect = Rect::new(640.0, 442.0, 120.0, 52.0);
 const PLAY_AT: Rect = Rect::new(800.0, 620.0, 312.0, 70.0);
+const REPORT_AT: Rect = Rect::new(68.0, 690.0, 220.0, 36.0);
 
 /// Where a tab is: they end at the panel's right edge, side by side, resting on it.
 pub fn tab_at(index: usize) -> Rect {
@@ -64,6 +65,7 @@ pub enum Hit {
     Browse,
     Addons,
     Play,
+    Report,
 }
 
 /// What is at the point (`x`, `y`) of the window, in logical points.
@@ -74,6 +76,9 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
         .find(|(i, _)| tab_at(*i).holds(x, y))
     {
         return Some(Hit::Tab(*tab.1));
+    }
+    if REPORT_AT.holds(x, y) {
+        return Some(Hit::Report);
     }
     match launcher.tab {
         Tab::Game if BROWSE_AT.holds(x, y) => Some(Hit::Browse),
@@ -177,6 +182,7 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
     match launcher.tab {
         Tab::Game => game_page(&mut pen, launcher),
     }
+    report_link(&mut pen);
     canvas
 }
 
@@ -258,6 +264,17 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
         "PLAY"
     };
     pen.centred(PLAY_AT, 30.0, if ready { IVORY } else { GREY }, label);
+}
+
+/// The way to tell what went wrong, on every page.
+fn report_link(pen: &mut Pen) {
+    pen.text(
+        REPORT_AT.x,
+        REPORT_AT.y + 24.0,
+        18.0,
+        GREY,
+        "Report a problem",
+    );
 }
 
 /// The text up to its first line break.
@@ -354,6 +371,8 @@ mod tests {
         assert_eq!(hit(&launcher, x, y), Some(Hit::Addons));
         let (x, y) = at(PLAY_AT);
         assert_eq!(hit(&launcher, x, y), Some(Hit::Play));
+        let (x, y) = at(REPORT_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Report));
         let (x, y) = at(tab_at(0));
         assert_eq!(hit(&launcher, x, y), Some(Hit::Tab(Tab::Game)));
         assert_eq!(hit(&launcher, 5.0, 5.0), None);

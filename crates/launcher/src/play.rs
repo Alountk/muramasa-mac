@@ -14,6 +14,21 @@ pub fn player_exe(named: Option<std::ffi::OsString>, launcher: &Path) -> Option<
         .find(|candidate| candidate.is_file())
 }
 
+/// Adds a line to the log, so that a run starts with a line that says so. Failing to write it is no reason to stop.
+pub fn note(log: &Path, line: &str) {
+    use std::io::Write;
+    if let Some(dir) = log.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 /// The command that starts `player` with no arguments, its output going to `log`. The player finds the game in the
 /// file the launcher keeps beside the settings.
 pub fn command(player: &Path, log: &Path) -> std::io::Result<Command> {
@@ -49,6 +64,15 @@ mod tests {
         std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         file
+    }
+
+    #[test]
+    fn a_note_goes_on_a_line_of_its_own_after_what_was_there() {
+        let dir = scratch("note");
+        let log = dir.join("logs").join("launcher.log");
+        note(&log, "-- one");
+        note(&log, "-- two");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "-- one\n-- two\n");
     }
 
     #[test]
