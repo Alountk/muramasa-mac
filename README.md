@@ -30,8 +30,7 @@ executables that start with the ELF signature, without opening a window (it does
   path on the first line of `decrypt.txt` beside the settings): the launcher runs it as
   `<tool> <console folder> <output folder>` and keeps the output only if it passes that same folder check.
 - **As a Mac application:** `scripts/bundle.sh` builds `dist/Muramasa Mac.app`. Put it where you want it installed.
-  The app does not hold the launcher yet (it is the next step of `odd/tasks/launcher.md`), so until it does, the game
-  is chosen with `cargo run --release -p launcher`. Once the launcher is in the app, its Game page's "Move into the app" moves the game into the app (`Contents/Resources/game`; the original
+  The app opens the launcher, which starts the player (both are in `Contents/MacOS`). On its Game page, "Move into the app" moves the game into the app (`Contents/Resources/game`; the original
   folder is deleted once the copy is checked), so that deleting the app deletes the program and the game. The app is
   not notarised: the first launch asks for confirmation.
 - **Saves, trophies and settings** live in `~/.muramasa-rust/`, outside any game folder.

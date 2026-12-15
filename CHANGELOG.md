@@ -5,6 +5,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-15
 
+- `scripts/bundle.sh` builds both programs into the app: the launcher is what the app opens (`CFBundleExecutable`) and
+  it starts the player beside it in `Contents/MacOS`. Both are signed. A test pins the layout.
 - The player no longer has a first-run screen. Choosing, decrypting, moving and translating the game belong to the
   launcher; a player with no game shows the logo and says "No game chosen", asking to open Muramasa Mac. Its first
   argument is still the `eboot` path, for development, and it still reads `game.txt` and the game inside the app.

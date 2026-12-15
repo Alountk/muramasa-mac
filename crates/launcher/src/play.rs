@@ -109,6 +109,24 @@ mod tests {
     }
 
     #[test]
+    fn the_app_bundle_opens_the_launcher_and_holds_the_player_beside_it() {
+        let script = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/bundle.sh"),
+        )
+        .expect("the bundle script");
+        assert!(script.contains("<key>CFBundleExecutable</key><string>launcher</string>"));
+        for program in ["player", "launcher"] {
+            assert!(
+                script.contains(&format!(
+                    "cp target/release/{program} \"$app/Contents/MacOS/{program}\""
+                )),
+                "{program} goes in Contents/MacOS, where the launcher looks for the player"
+            );
+        }
+        assert!(script.contains("cargo build --release -p player -p launcher"));
+    }
+
+    #[test]
     fn the_player_is_found_beside_the_launcher_unless_one_is_named() {
         let dir = scratch("beside");
         let launcher = dir.join("launcher");
