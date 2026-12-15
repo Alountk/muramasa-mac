@@ -3,6 +3,7 @@
 //!
 //! `MURAMASA_SETTINGS` names another settings file and `MURAMASA_PLAYER` another player executable.
 mod play;
+mod report;
 mod state;
 mod view;
 
@@ -90,10 +91,20 @@ impl App {
                 }
             }
             Some(Hit::Play) => self.play(),
+            Some(Hit::Report) => self.report(),
             Some(Hit::Tab(tab)) => self.launcher.tab = tab,
             None => {}
         }
         self.redraw();
+    }
+
+    fn report(&mut self) {
+        let log = self.launcher.settings_file().with_file_name("launcher.log");
+        let home = std::env::var("HOME").ok();
+        self.launcher.notice = match report::send(&log, home.as_deref()) {
+            Ok(()) => Some("The report is open in your browser: read it and send it.".to_string()),
+            Err(e) => Some(format!("Could not open the browser: {e}")),
+        };
     }
 
     fn play(&mut self) {
@@ -110,6 +121,13 @@ impl App {
             return;
         };
         let log = self.launcher.settings_file().with_file_name("launcher.log");
+        play::note(
+            &log,
+            &format!(
+                "-- launcher {} starts the player",
+                env!("CARGO_PKG_VERSION")
+            ),
+        );
         let started = play::command(&player, &log).and_then(|mut command| command.spawn());
         match started {
             Ok(mut child) => {
