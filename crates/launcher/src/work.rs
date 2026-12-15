@@ -30,7 +30,11 @@ pub fn run(job: Job) -> Done {
         } => Done {
             work: Work::Translating,
             result: provision::translation::install(&patch, &source, &destination).map(|()| {
-                eprintln!("-- Spanish installed. {}", provision::translation::CREDIT);
+                // A diagnostic only: a failed write to stderr must not stop the worker before it reports.
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!("-- Spanish installed. {}\n", provision::translation::CREDIT),
+                );
                 (game, None)
             }),
         },
