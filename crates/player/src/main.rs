@@ -350,6 +350,56 @@ fn settings_file(
         .or_else(|| home.map(|h| install::data_dir(std::path::Path::new(&h)).join("settings.txt")))
 }
 
+/// Notices that the game's clock falls behind the wall clock, which is the one sign that the emulator cannot keep up,
+/// whatever the cause (the interpreter alone, a slow disk, a busy machine). It looks at windows of five seconds and
+/// speaks after two in a row, then not again until the game has caught up.
+struct Lag {
+    wall_us: u64,
+    game_us: u64,
+    behind: u32,
+    said: bool,
+}
+
+/// Below this fraction of real time a window counts as behind.
+const LAG_RATIO: f64 = 0.85;
+
+impl Lag {
+    fn new() -> Lag {
+        Lag {
+            wall_us: 0,
+            game_us: 0,
+            behind: 0,
+            said: false,
+        }
+    }
+
+    /// Looks at the clocks. A window in which the menu paused the game is skipped, since it holds no game time. The
+    /// fraction of real time the game ran at, when this is the moment to say so.
+    fn look(&mut self, wall_us: u64, game_us: u64, paused: bool) -> Option<f64> {
+        let window = wall_us.saturating_sub(self.wall_us);
+        if window < 5_000_000 {
+            return None;
+        }
+        let ran = game_us.saturating_sub(self.game_us);
+        (self.wall_us, self.game_us) = (wall_us, game_us);
+        if paused {
+            self.behind = 0;
+            return None;
+        }
+        let ratio = ran as f64 / window as f64;
+        if ratio >= LAG_RATIO {
+            (self.behind, self.said) = (0, false);
+            return None;
+        }
+        self.behind += 1;
+        if self.behind >= 2 && !self.said {
+            self.said = true;
+            return Some(ratio);
+        }
+        None
+    }
+}
+
 /// Whether the game's code runs as translated blocks.
 #[derive(Debug, PartialEq, Eq)]
 enum Jit {
@@ -880,6 +930,7 @@ fn emulate(
     } = launch;
     let mut system = System::new();
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
+    let mut jit_on = false;
     match jit_choice(
         std::env::var_os("MURAMASA_JIT").as_deref(),
         std::env::var_os("MURAMASA_PLAYER_PCHIST").is_some(),
@@ -890,7 +941,8 @@ fn emulate(
             eprintln!("MURAMASA_JIT ignored: MURAMASA_PLAYER_PCHIST needs instruction-level steps");
         }
         Jit::On => {
-            if !system.enable_jit() {
+            jit_on = system.enable_jit();
+            if !jit_on {
                 eprintln!("-- no executable memory: running the interpreter, which is slower");
             }
         }
@@ -983,6 +1035,8 @@ fn emulate(
     let paced = std::env::var_os("MURAMASA_PLAYER_UNPACED").is_none();
     let stats = std::env::var_os("MURAMASA_PLAYER_STATS").is_some();
     let mut last_stats = 0u64;
+    let mut lag = Lag::new();
+    let mut paused_lately = false;
     let mut tick = 0u32;
     // For the stats: microseconds the emulator spent preparing scenes, and the time it slept to keep to the wall clock.
     let (mut prepare_us, mut slept_us, mut asked_us) = (0u64, 0u64, 0u64);
@@ -1075,9 +1129,21 @@ fn emulate(
         if tick.is_multiple_of(2048) {
             // The settings menu is open: the game waits where it is. The pacer forgets the time spent here.
             while controls.paused.load(Ordering::Relaxed) && !quit.load(Ordering::Relaxed) {
+                paused_lately = true;
                 std::thread::sleep(Duration::from_millis(10));
             }
             let wall = started.elapsed().as_micros() as u64;
+            if let Some(ratio) = lag.look(
+                wall,
+                system.kernel.now_us(),
+                std::mem::take(&mut paused_lately),
+            ) {
+                eprintln!(
+                    "-- the game falls behind real time ({:.2} times): the emulator cannot keep up, running {}",
+                    ratio,
+                    if jit_on { "translated blocks" } else { "the interpreter alone" }
+                );
+            }
             if stats && wall / 5_000_000 != last_stats {
                 last_stats = wall / 5_000_000;
                 let handed = render_stats.handed.load(Ordering::Relaxed);
@@ -1342,6 +1408,55 @@ fn emulate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_game_that_keeps_to_real_time_is_never_reported() {
+        let mut lag = Lag::new();
+        for second in (5..=60u64).step_by(5) {
+            assert_eq!(lag.look(second * 1_000_000, second * 990_000, false), None);
+        }
+    }
+
+    #[test]
+    fn two_windows_behind_in_a_row_are_reported_once_until_it_catches_up() {
+        let mut lag = Lag::new();
+        // 60 % of real time in each window of five seconds.
+        assert_eq!(
+            lag.look(5_000_000, 3_000_000, false),
+            None,
+            "one is not yet a trend"
+        );
+        let said = lag
+            .look(10_000_000, 6_000_000, false)
+            .expect("the second window says it");
+        assert!((said - 0.6).abs() < 1e-9, "{said}");
+        assert_eq!(
+            lag.look(15_000_000, 9_000_000, false),
+            None,
+            "not again while it lasts"
+        );
+        // Back to real time, then behind again: it says so again.
+        assert_eq!(lag.look(20_000_000, 14_000_000, false), None);
+        assert_eq!(lag.look(25_000_000, 17_000_000, false), None);
+        assert!(lag.look(30_000_000, 20_000_000, false).is_some());
+    }
+
+    #[test]
+    fn a_window_in_which_the_menu_paused_the_game_does_not_count() {
+        let mut lag = Lag::new();
+        assert_eq!(lag.look(5_000_000, 0, true), None);
+        assert_eq!(lag.look(10_000_000, 0, true), None);
+        assert_eq!(lag.look(15_000_000, 0, true), None);
+        // Nothing was counted: it takes two real windows after the menu to say anything.
+        assert_eq!(lag.look(20_000_000, 3_000_000, false), None);
+    }
+
+    #[test]
+    fn a_short_window_is_not_looked_at() {
+        let mut lag = Lag::new();
+        assert_eq!(lag.look(1_000_000, 0, false), None);
+        assert_eq!(lag.look(4_999_999, 0, false), None);
+    }
+
     use std::ffi::OsStr;
 
     #[test]

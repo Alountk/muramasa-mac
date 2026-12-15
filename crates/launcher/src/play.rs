@@ -103,4 +103,19 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn the_player_is_started_with_the_environment_it_would_have_from_a_terminal() {
+        // The game runs well only with translated blocks, which the player turns on itself: a launcher that set a
+        // variable for the player could switch them off without anyone noticing (postmortem 036).
+        let dir = scratch("env");
+        let command = command(Path::new("player"), &dir.join("l.log")).unwrap();
+        assert_eq!(
+            command.get_envs().count(),
+            0,
+            "no variable is set or removed"
+        );
+        assert_eq!(command.get_args().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
