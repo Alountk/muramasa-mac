@@ -8,8 +8,8 @@
 //! reference runtime does; without it the game goes straight to the story. `MURAMASA_TRACE_IO=1` prints every
 //! `sceIoOpen` and `sceIoGetstat` (path and result) to stderr.
 //!
-//! `MURAMASA_JIT=1` runs guest code as translated blocks (`docs/decisions/0002-jit.md`; experimental; ignored together with
-//! `MURAMASA_PLAYER_PCHIST`, which samples instruction-level steps).
+//! Guest code runs as translated blocks (`docs/decisions/0002-jit.md`), the default; `MURAMASA_JIT=0` runs the interpreter instead, as does
+//! `MURAMASA_PLAYER_PCHIST`, which samples instruction-level steps.
 //! `MURAMASA_PLAYER_FULLSCREEN=1` opens the window borderless over the whole display (F11 switches either way).
 //! `MURAMASA_PLAYER_PCHIST=from-to` prints where the guest spent its instructions between two seconds of game time.
 //! `MURAMASA_PLAYER_SCALE=N` (default 2) opens the window at N times 960 x 544 logical pixels: 2 is about 1080p, 4
@@ -348,6 +348,26 @@ fn settings_file(
     named
         .map(PathBuf::from)
         .or_else(|| home.map(|h| install::data_dir(std::path::Path::new(&h)).join("settings.txt")))
+}
+
+/// Whether the game's code runs as translated blocks.
+#[derive(Debug, PartialEq, Eq)]
+enum Jit {
+    On,
+    Off,
+    /// Asked for, but the program-counter histogram needs one instruction at a time.
+    NotWithHistogram,
+}
+
+/// Translated blocks are the default: the interpreter alone cannot keep up with the game once the logos end (about
+/// 0.6 times real time on an M2 Pro). `MURAMASA_JIT=0` runs the interpreter instead, and the histogram needs it.
+fn jit_choice(var: Option<&std::ffi::OsStr>, histogram: bool) -> Jit {
+    match var {
+        Some(v) if v == "0" => Jit::Off,
+        Some(_) if histogram => Jit::NotWithHistogram,
+        None if histogram => Jit::Off,
+        _ => Jit::On,
+    }
 }
 
 /// The font the settings menu is written with. Without one there is no menu.
@@ -860,12 +880,19 @@ fn emulate(
     } = launch;
     let mut system = System::new();
     system.lenient = std::env::var_os("MURAMASA_LENIENT").is_some();
-    if std::env::var_os("MURAMASA_JIT").is_some() {
-        if std::env::var_os("MURAMASA_PLAYER_PCHIST").is_some() {
-            // The histogram samples once per step, and a translated block is one step: it would profile blocks.
+    match jit_choice(
+        std::env::var_os("MURAMASA_JIT").as_deref(),
+        std::env::var_os("MURAMASA_PLAYER_PCHIST").is_some(),
+    ) {
+        Jit::Off => {}
+        // The histogram samples once per step, and a translated block is one step: it would profile blocks.
+        Jit::NotWithHistogram => {
             eprintln!("MURAMASA_JIT ignored: MURAMASA_PLAYER_PCHIST needs instruction-level steps");
-        } else if !system.enable_jit() {
-            eprintln!("MURAMASA_JIT: no executable memory, running the interpreter");
+        }
+        Jit::On => {
+            if !system.enable_jit() {
+                eprintln!("-- no executable memory: running the interpreter, which is slower");
+            }
         }
     }
     // MURAMASA_TRACE_IO=1 prints every sceIoOpen and sceIoGetstat (path and result) to stderr.
@@ -1315,6 +1342,25 @@ fn emulate(
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
+    #[test]
+    fn translated_blocks_run_unless_the_interpreter_is_asked_for() {
+        assert_eq!(jit_choice(None, false), Jit::On, "the default");
+        assert_eq!(jit_choice(Some(OsStr::new("1")), false), Jit::On);
+        assert_eq!(jit_choice(Some(OsStr::new("0")), false), Jit::Off);
+    }
+
+    #[test]
+    fn the_histogram_needs_the_interpreter_and_says_so_only_when_the_blocks_were_asked_for() {
+        assert_eq!(jit_choice(None, true), Jit::Off);
+        assert_eq!(
+            jit_choice(Some(OsStr::new("1")), true),
+            Jit::NotWithHistogram
+        );
+        assert_eq!(jit_choice(Some(OsStr::new("0")), true), Jit::Off);
+    }
+
     #[test]
     fn the_mounts_come_from_the_game_chosen_unless_the_environment_names_them() {
         let game = install::Game {
