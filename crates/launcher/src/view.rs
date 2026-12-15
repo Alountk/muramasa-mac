@@ -199,10 +199,10 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
     match &launcher.check {
         Some(check) if check.ready => {
             pen.text(68.0, 378.0, 19.0, GOOD, "This is the game, ready to play.");
-            let add_ons = if check.says.contains("no add-on") {
-                "No add-on content (optional)."
-            } else {
+            let add_ons = if check.add_ons {
                 "With add-on content."
+            } else {
+                "No add-on content (optional)."
             };
             pen.text(68.0, 408.0, 16.0, GREY, add_ons);
         }

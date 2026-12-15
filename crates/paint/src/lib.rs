@@ -10,11 +10,14 @@ pub struct Art {
 }
 
 impl Art {
-    /// The pixels of a PNG file, as RGBA. `None` when the file is not a PNG this can read.
+    /// The pixels of a PNG file of 8-bit RGBA. `None` for any other file, PNGs of other formats included.
     pub fn from_png(file: &[u8]) -> Option<Art> {
         let mut reader = png::Decoder::new(std::io::Cursor::new(file))
             .read_info()
             .ok()?;
+        if reader.output_color_type() != (png::ColorType::Rgba, png::BitDepth::Eight) {
+            return None;
+        }
         let mut rgba = vec![0; reader.output_buffer_size()?];
         let frame = reader.next_frame(&mut rgba).ok()?;
         Some(Art {
@@ -260,5 +263,28 @@ mod tests {
     #[test]
     fn a_png_is_read_as_rgba_and_other_bytes_are_refused() {
         assert!(Art::from_png(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_png_that_is_not_eight_bit_rgba_is_refused_rather_than_misread() {
+        let mut file = Vec::new();
+        let mut out = png::Encoder::new(&mut file, 1, 1);
+        out.set_color(png::ColorType::Rgb);
+        out.set_depth(png::BitDepth::Eight);
+        out.write_header()
+            .unwrap()
+            .write_image_data(&[1, 2, 3])
+            .unwrap();
+        assert!(Art::from_png(&file).is_none());
+
+        let mut file = Vec::new();
+        let mut out = png::Encoder::new(&mut file, 1, 1);
+        out.set_color(png::ColorType::Rgba);
+        out.set_depth(png::BitDepth::Eight);
+        out.write_header()
+            .unwrap()
+            .write_image_data(&[1, 2, 3, 4])
+            .unwrap();
+        assert_eq!(Art::from_png(&file).map(|a| a.rgba), Some(vec![1, 2, 3, 4]));
     }
 }

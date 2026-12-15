@@ -1,5 +1,5 @@
 //! What the launcher knows and what its buttons do, apart from how it is drawn.
-use gamedir::{remember, remembered_folder, report};
+use gamedir::{inspect, remember, remembered_folder, report, Found};
 use std::path::{Path, PathBuf};
 
 /// The pages of the window. The others (controls, display, audio, save folder) come with their own work.
@@ -22,6 +22,8 @@ impl Tab {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Check {
     pub ready: bool,
+    /// Whether the add-on content is there, which only a game that is ready can say.
+    pub add_ons: bool,
     pub says: String,
 }
 
@@ -56,7 +58,12 @@ impl Launcher {
     /// Takes `folder` as the game and checks it.
     pub fn choose(&mut self, folder: PathBuf) {
         let (ready, says) = report(&folder);
-        self.check = Some(Check { ready, says });
+        let add_ons = matches!(inspect(&folder), Found::Ready(game) if game.addcont.is_some());
+        self.check = Some(Check {
+            ready,
+            add_ons,
+            says,
+        });
         self.folder = Some(folder);
         self.notice = None;
     }
@@ -72,6 +79,14 @@ impl Launcher {
             return Err("There is no game to play yet".to_string());
         }
         let folder = self.folder.clone().expect("a ready game has a folder");
+        // The folder may have changed since it was chosen: look again before keeping it.
+        self.choose(folder.clone());
+        if !self.can_play() {
+            return Err(self
+                .check
+                .as_ref()
+                .map_or_else(String::new, |c| c.says.clone()));
+        }
         remember(&self.settings_file, &folder)
             .map_err(|e| format!("Could not keep the game folder: {e}"))?;
         Ok(folder)
@@ -169,5 +184,34 @@ mod tests {
             Some(PathBuf::from("/Users/me/.muramasa-rust/settings.txt"))
         );
         assert_eq!(settings_file(None, None), None);
+    }
+
+    #[test]
+    fn a_folder_that_stopped_being_the_game_is_not_kept_and_says_why() {
+        let (data, game) = (scratch("data4"), scratch("game4"));
+        gamedir::make_game(&game);
+        let settings = data.join("settings.txt");
+        let mut launcher = Launcher::open(settings.clone());
+        launcher.choose(game.clone());
+        assert!(launcher.can_play());
+        std::fs::remove_file(game.join("patch0/NinPriPatch.cpk")).unwrap();
+        let why = launcher.prepare_to_play().unwrap_err();
+        assert!(why.starts_with("missing:"), "{why}");
+        assert!(!launcher.can_play(), "the screen no longer offers Play");
+        assert!(!data.join("game.txt").exists(), "nothing was kept");
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn add_ons_are_known_from_the_folder_not_from_its_name() {
+        let parent = scratch("addons");
+        let game = parent.join("no add-on backup");
+        gamedir::make_game(&game);
+        std::fs::create_dir_all(game.join("addcont0")).unwrap();
+        let mut launcher = Launcher::open(parent.join("settings.txt"));
+        launcher.choose(game);
+        assert!(launcher.check.as_ref().unwrap().add_ons);
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }

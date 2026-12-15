@@ -17,6 +17,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 const SYSTEM_SERIF: &str = "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf";
@@ -90,7 +91,8 @@ impl App {
 
     fn play(&mut self) {
         if let Err(why) = self.launcher.prepare_to_play() {
-            if self.launcher.can_play() {
+            // Nothing to play yet needs no telling: the page says so. A folder that failed now does.
+            if self.launcher.folder.is_some() {
                 self.launcher.notice = Some(why);
             }
             return;
@@ -147,6 +149,15 @@ impl ApplicationHandler<Event> for App {
             WindowEvent::RedrawRequested
             | WindowEvent::Resized(_)
             | WindowEvent::ScaleFactorChanged { .. } => {
+                self.redraw();
+            }
+            // Enter plays too, so that a short screen that cuts the window off still can.
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && matches!(event.logical_key, Key::Named(NamedKey::Enter)) =>
+            {
+                self.play();
                 self.redraw();
             }
             WindowEvent::CursorMoved { position, .. } => self.cursor = position,
