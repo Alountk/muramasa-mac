@@ -36,7 +36,7 @@ pub struct Launcher {
     /// While the game runs the window is hidden and Play does nothing.
     pub playing: bool,
     /// Whether the game is the one inside the application: the player runs that one before any folder kept.
-    pub bundled: bool,
+    bundle: Option<PathBuf>,
     settings_file: PathBuf,
 }
 
@@ -51,7 +51,7 @@ impl Launcher {
             check: None,
             notice: None,
             playing: false,
-            bundled: bundled.is_some(),
+            bundle: bundled.clone(),
             settings_file,
         };
         if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
@@ -62,10 +62,15 @@ impl Launcher {
 
     /// Takes `folder` as the game and checks it.
     pub fn choose(&mut self, folder: PathBuf) {
-        if self.bundled && self.folder.as_ref().is_some_and(|f| *f != folder) {
-            self.notice =
-                Some("The game is inside the app, and that is the one that runs".to_string());
-            return;
+        // The player runs the game inside the app while it can; once that stops being so, any folder will do.
+        if let Some(bundle) = self.bundle.clone() {
+            if !matches!(inspect(&bundle), Found::Ready(_)) {
+                self.bundle = None;
+            } else if folder != bundle {
+                self.notice =
+                    Some("The game is inside the app, and that is the one that runs".to_string());
+                return;
+            }
         }
         let (ready, says) = report(&folder);
         let add_ons = matches!(inspect(&folder), Found::Ready(game) if game.addcont.is_some());
@@ -244,6 +249,21 @@ mod tests {
             .unwrap()
             .contains("inside the app"));
         assert_eq!(launcher.prepare_to_play(), Ok(inside.clone()));
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&inside);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn once_the_game_inside_the_app_cannot_run_another_folder_can_be_chosen() {
+        let (data, inside, other) = (scratch("data6"), scratch("inside2"), scratch("other2"));
+        gamedir::make_game(&inside);
+        gamedir::make_game(&other);
+        let mut launcher = Launcher::open(data.join("settings.txt"), Some(inside.clone()));
+        std::fs::remove_file(inside.join("patch0/NinPriPatch.cpk")).unwrap();
+        launcher.choose(other.clone());
+        assert_eq!(launcher.folder.as_deref(), Some(other.as_path()));
+        assert!(launcher.can_play(), "the player will use this folder now");
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&inside);
         let _ = std::fs::remove_dir_all(&other);
