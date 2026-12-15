@@ -1,0 +1,9 @@
+[package]
+name = "gamedir"
+version = "0.0.1"
+description = "What a game folder is made of and whether it can be run: shared by the launcher, which installs it, and the player, which runs it"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
