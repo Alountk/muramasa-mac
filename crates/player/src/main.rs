@@ -56,18 +56,15 @@
 //! start.
 mod audio;
 mod bindings;
-mod decrypt;
 mod dock;
 mod drawing;
 mod home_button;
 use gamedir as install;
 mod menu;
-mod moving;
 mod native_pad;
 mod overlay;
 mod pad;
 mod setup;
-mod translation;
 mod window;
 
 use cpu::Cpu;

@@ -5,7 +5,7 @@
 //! `<tool> <console folder> <output folder>`. The program must leave in the output folder the decrypted layout
 //! `install::inspect` accepts; anything else is a failure, and the output is not kept.
 
-use crate::install::{inspect, Found};
+use gamedir::{inspect, Found};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -114,7 +114,7 @@ mod tests {
         let src = d.join("console");
         std::fs::create_dir_all(&src).unwrap();
         let model = d.join("model");
-        crate::install::make_game(&model);
+        gamedir::make_game(&model);
         let t = tool(&d, &format!("cp -R '{}'/. \"$2\"", model.display()));
         let out = d.join("out");
         assert_eq!(run(&t, &src, &out), Ok(()));
