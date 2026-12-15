@@ -1,5 +1,8 @@
 //! What the launcher knows and what its buttons do, apart from how it is drawn.
-use gamedir::{addcont, inspect, remember, remember_addcont, remembered_folder, report, Found};
+use gamedir::{
+    addcont, inspect, remember, remember_addcont, remembered_addcont, remembered_folder, report,
+    Found,
+};
 use std::path::{Path, PathBuf};
 
 /// The pages of the window. The others (controls, display, audio, save folder) come with their own work.
@@ -44,6 +47,10 @@ pub enum Job {
     Move {
         folder: PathBuf,
         inside: PathBuf,
+        /// Where the add-on folder chosen by hand is inside the game, when it is: it moves with the game, and the file
+        /// that keeps the choice is `settings`.
+        addcont: Option<PathBuf>,
+        settings: PathBuf,
     },
     Translate {
         patch: PathBuf,
@@ -308,7 +315,15 @@ impl Launcher {
             Work::Moving,
             "Moving the game into the app: this can take a minute.",
         );
-        Some(Job::Move { folder, inside })
+        let addcont = remembered_addcont(&self.settings_file)
+            .and_then(|chosen| chosen.strip_prefix(&folder).ok().map(Path::to_path_buf));
+        let settings = self.settings_file.clone();
+        Some(Job::Move {
+            folder,
+            inside,
+            addcont,
+            settings,
+        })
     }
 
     /// Begins installing the translation from the folder of the patch the player downloaded.
@@ -712,7 +727,9 @@ mod tests {
             launcher.move_job(),
             Some(Job::Move {
                 folder: game,
-                inside: inside.clone()
+                inside: inside.clone(),
+                addcont: None,
+                settings: data.join("settings.txt"),
             })
         );
         // The move is done: the game inside is the one that runs from now on, and it cannot be moved again.
@@ -725,6 +742,33 @@ mod tests {
             launcher.status.as_deref(),
             Some("The game is inside the app now.")
         );
+    }
+
+    #[test]
+    fn an_add_on_folder_chosen_inside_the_game_goes_with_the_move_by_its_place_in_it() {
+        let (data, game, outside) = (scratch("ma-data"), scratch("ma-game"), scratch("ma-dlc"));
+        gamedir::make_game(&game);
+        let inside_game = game.join("custom-dlc");
+        std::fs::create_dir_all(inside_game.join("OBOROMURAMASAPK1")).unwrap();
+        std::fs::create_dir_all(outside.join("OBOROMURAMASAPK1")).unwrap();
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.use_bundle_folder(Some(data.join("app").join("game")));
+        launcher.choose(game.clone());
+        launcher.choose_addcont(inside_game);
+        let Some(Job::Move { addcont, .. }) = launcher.move_job() else {
+            panic!("a move job");
+        };
+        assert_eq!(addcont, Some(PathBuf::from("custom-dlc")));
+        // One that is outside the game stays where it is: nothing is carried.
+        launcher.finish(Done {
+            work: Work::Moving,
+            result: Err("no".to_string()),
+        });
+        launcher.choose_addcont(outside);
+        let Some(Job::Move { addcont, .. }) = launcher.move_job() else {
+            panic!("a move job");
+        };
+        assert_eq!(addcont, None);
     }
 
     #[test]

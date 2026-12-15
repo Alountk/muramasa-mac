@@ -94,16 +94,35 @@ pub fn run(tool: &Path, console: &Path, out: &Path) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(why);
     }
-    // The new game is good: only now does it take the place of the old one. If it cannot be put there, it stays
-    // where it is, since it is the only copy that passed.
-    let _ = std::fs::remove_dir_all(out);
-    std::fs::rename(&staging, out).map_err(|e| {
-        format!(
+    // The new game is good: only now does it take the place of the old one. The old one is put aside first and comes
+    // back if the new one cannot be put in place; if even that fails, the new game stays where it is, since it is the
+    // only copy that passed.
+    let backup = out.with_file_name(format!(
+        ".{}.replaced.{}",
+        out.file_name()
+            .map_or_else(|| "game".into(), |n| n.to_string_lossy()),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&backup);
+    let had_old = out.exists();
+    if had_old {
+        std::fs::rename(out, &backup).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&staging);
+            format!("cannot set the old game in {} aside: {e}", out.display())
+        })?;
+    }
+    if let Err(e) = std::fs::rename(&staging, out) {
+        if had_old {
+            let _ = std::fs::rename(&backup, out);
+        }
+        return Err(format!(
             "cannot put the decrypted game in {} (it is left in {}): {e}",
             out.display(),
             staging.display()
-        )
-    })
+        ));
+    }
+    let _ = std::fs::remove_dir_all(&backup);
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
@@ -179,23 +198,50 @@ mod tests {
         let d = dir("keep");
         let out = d.join("out");
         gamedir::make_game(&out);
-        for t in [
-            tool(&d, "mkdir -p \"$2/x\"; exit 3"),
-            tool(&d, "exit 0"),
-            d.join("no-such-tool"),
-        ] {
+        // Each tool is written and run in its turn: they share one file.
+        for body in ["mkdir -p \"$2/x\"; exit 3", "exit 0"] {
+            let t = tool(&d, body);
             assert!(run(&t, &d.join("console"), &out).is_err());
             assert!(
                 matches!(inspect(&out), Found::Ready(_)),
                 "the game was kept"
             );
         }
+        assert!(run(&d.join("no-such-tool"), &d.join("console"), &out).is_err());
+        assert!(
+            matches!(inspect(&out), Found::Ready(_)),
+            "the game was kept"
+        );
         let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().collect();
         assert!(
             left.iter()
                 .all(|e| !e.file_name().to_string_lossy().contains("decrypting")),
             "no staging folder is left behind"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_old_game_that_cannot_be_set_aside_stays_and_leaves_no_staging() {
+        let d = dir("aside");
+        let (out, model) = (d.join("out"), d.join("model"));
+        gamedir::make_game(&model);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("old"), b"old").unwrap();
+        // The backup name is taken by something that cannot be removed: a read-only folder with a file in it.
+        let taken = d.join(format!(".out.replaced.{}", std::process::id()));
+        std::fs::create_dir_all(taken.join("sub")).unwrap();
+        std::fs::write(taken.join("sub/f"), b"x").unwrap();
+        std::fs::set_permissions(taken.join("sub"), std::fs::Permissions::from_mode(0o555))
+            .unwrap();
+        let t = tool(&d, &format!("cp -R '{}'/. \"$2\"", model.display()));
+        let result = run(&t, &d.join("console"), &out);
+        std::fs::set_permissions(taken.join("sub"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert!(result.is_err(), "the old game could not be set aside");
+        assert!(out.join("old").exists(), "so it stays, whole");
+        let staging = d.join(format!(".out.decrypting.{}", std::process::id()));
+        assert!(!staging.exists(), "and the new one is not left behind");
         let _ = std::fs::remove_dir_all(&d);
     }
 
