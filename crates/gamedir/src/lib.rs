@@ -192,6 +192,44 @@ pub fn data_dir(home: &Path) -> PathBuf {
     home.join(".muramasa-rust")
 }
 
+/// The file that keeps the game folder chosen, beside the settings.
+fn kept(settings_file: &Path) -> PathBuf {
+    settings_file.with_file_name("game.txt")
+}
+
+/// The game folder chosen in an earlier run, if it is still a game.
+pub fn remembered(settings_file: &Path) -> Option<Game> {
+    let text = std::fs::read_to_string(kept(settings_file)).ok()?;
+    match inspect(Path::new(text.strip_suffix('\n').unwrap_or(&text))) {
+        Found::Ready(game) => Some(game),
+        _ => None,
+    }
+}
+
+/// Keeps `folder` as the game, through a staging file of its own so that a failure leaves what was there and another
+/// process keeping its folder at the same time cannot publish a half-written file.
+pub fn remember(settings_file: &Path, folder: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = kept(settings_file);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let staging = file.with_extension(format!("txt.{}.new", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .and_then(|mut f| {
+            f.write_all(format!("{}\n", folder.display()).as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&staging, &file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    written
+}
+
 /// A folder with everything the player needs, for the tests of this crate and of those that read it.
 #[doc(hidden)]
 pub fn make_game(dir: &Path) {
@@ -414,5 +452,60 @@ mod tests {
             data_dir(Path::new("/Users/me")),
             PathBuf::from("/Users/me/.muramasa-rust")
         );
+    }
+
+    #[test]
+    fn a_folder_name_ending_in_a_newline_is_kept_whole() {
+        let parent = folder("newline");
+        let folder = parent.join("game\n");
+        make_game(&folder);
+        let settings = parent.join("data").join("settings.txt");
+        remember(&settings, &folder).unwrap();
+        let game = remembered(&settings).expect("the folder is found again");
+        assert_eq!(game.eboot, folder.join("patch0/eboot.bin.elf"));
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn keeping_the_folder_leaves_another_writers_staging_file_alone() {
+        let parent = folder("staging");
+        let settings = parent.join("settings.txt");
+        let other = parent.join("game.txt.new");
+        std::fs::write(&other, b"another process, half written").unwrap();
+        remember(&settings, &parent).unwrap();
+        assert_eq!(
+            std::fs::read(&other).unwrap(),
+            b"another process, half written"
+        );
+        let names: Vec<_> = std::fs::read_dir(&parent)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with("game.txt.") && n != "game.txt.new"),
+            "no staging file is left behind: {names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn the_folder_chosen_is_remembered_while_it_is_still_a_game() {
+        let (data, folder) = (folder("data"), folder("kept"));
+        make_game(&folder);
+        let settings = data.join("settings.txt");
+        assert!(remembered(&settings).is_none());
+        remember(&settings, &folder).unwrap();
+        assert_eq!(
+            remembered(&settings).map(|g| g.eboot),
+            Some(folder.join("patch0/eboot.bin.elf"))
+        );
+        assert!(!data.join("game.txt.new").exists());
+        // Moved or deleted: the screen asks again.
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(remembered(&settings).is_none());
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
