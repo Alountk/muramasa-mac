@@ -42,3 +42,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [033 Spanish saved without the translation](033-spanish-saved-without-translation.md) | The menu showed Spanish while the game ran in English because the translation was gone |
 | [034 Moving the game could lose or hang](034-moving-the-game-could-lose-or-hang.md) | Pipes, fixed staging names, an original that changed during the copy, and a leftover only on stderr |
 | [035 Button said Decrypting while moving](035-button-said-decrypting-while-moving.md) | The first-run button took its words from a yes/no flag written for decrypting alone |
+| [036 The game fell behind without the JIT](036-game-fell-behind-without-the-jit.md) | Fluid runs had `MURAMASA_JIT=1` set by hand; the switch was off by default, so a plain launch ran the interpreter alone at 0.6 times real time |

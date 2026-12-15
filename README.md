@@ -65,8 +65,8 @@ across 33 libraries, 67 of them `sceGxm`) rather than recompiling Sony's own lib
 - `crates/bench`: headless graphics bench (`wgpu`, Metal on macOS) that renders a texture through a candidate WGSL
   shader and returns the pixels, to compare shader translations with reference images. Its tests need GPU access;
   without an adapter they skip.
-- `crates/jit`: executable memory (`MAP_JIT`, Apple Silicon only) and the block translator from Thumb to AArch64
-  behind `MURAMASA_JIT=1` (experimental; `docs/decisions/0002-jit.md`).
+- `crates/jit`: executable memory (`MAP_JIT`, Apple Silicon only) and the block translator from Thumb to AArch64,
+  on by default (`MURAMASA_JIT=0` turns it off; `docs/decisions/0002-jit.md`).
 - `crates/render`: software renderer for the draws the kernel records; the reference the GPU output is compared with.
 - `crates/gpu`: the GPU backend (wgpu, Metal on macOS) that draws a prepared scene at any whole multiple of 960 x 544.
 - `crates/player`: runs the game in a window (wgpu), with the keyboard or a game controller, the settings menu, the

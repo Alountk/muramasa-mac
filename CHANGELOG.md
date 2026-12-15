@@ -3,6 +3,11 @@
 All notable changes, newest first, grouped by the day they were merged. The project has no versioned releases yet;
 each entry names the pull request. The commit history (`git log`) has the rest.
 
+## 2026-12-15
+
+- The game's code runs as translated blocks by default (`MURAMASA_JIT=0` runs the interpreter). Without them the game
+  fell behind real time from the end of the logos and its sound cut (postmortem 036).
+
 ## 2026-12-14
 
 - The Spanish translation is installed from the first-run screen: T asks for the folder of the patch downloaded from
