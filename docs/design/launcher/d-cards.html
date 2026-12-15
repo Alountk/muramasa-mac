@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>D · Cards</title><link rel="stylesheet" href="launcher.css"><style>
+.win{flex-direction:column;padding:16px 28px 22px}
+.head{display:flex;align-items:center;justify-content:space-between}
+.head .logo{width:330px}
+.head .play{width:260px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;flex:1;margin-top:8px}
+.card{padding:22px 24px;display:flex;flex-direction:column;gap:10px}
+.card h3{font-size:24px;border-bottom:1px solid var(--edge);padding-bottom:8px;margin-bottom:4px}
+.card .btn{margin-top:auto;align-self:flex-start}
+.wide{grid-column:span 2}
+</style><body><div class="win"><header class="head"><img class="logo" src="logo.png" alt="Muramasa Mac"><button class="play">PLAY</button></header>
+<div class="grid">
+<section class="card panel wide"><h3>Game</h3><div class="field"><span>/Users/you/Games/Muramasa Rebirth</span><button class="btn">Browse</button></div><p class="good" style="font-size:19px">This is the game, ready to play.</p><p class="note">No add-on content (optional).</p><button class="btn">Move into the app</button></section>
+<section class="card panel"><h3>Spanish</h3><p class="faint" style="font-size:18px">Not installed</p><p class="note">Muramasa Team<br>tradusquare.es/proyectos/muramasa-rebirth</p><button class="btn">Install</button></section>
+<section class="card panel"><h3>Controls</h3><p class="faint" style="font-size:18px">Keyboard and pad, remappable</p><button class="btn">Open</button></section>
+<section class="card panel"><h3>Display</h3><p class="faint" style="font-size:18px">Windowed &middot; 2&times; &middot; sharp text</p><button class="btn">Open</button></section>
+<section class="card panel"><h3>Audio &amp; saves</h3><p class="faint" style="font-size:18px">Volume 100% &middot; ~/.muramasa-rust</p><button class="btn">Open</button></section>
+</div><div style="margin-top:12px;text-align:center"><p class="note">Translation: Muramasa Team &mdash; FluffyRacoon, Darkshadow3582</p></div><div class="tag">D · Cards</div></div></body></html>
