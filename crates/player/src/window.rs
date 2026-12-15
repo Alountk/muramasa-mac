@@ -398,6 +398,16 @@ const POLL: Duration = Duration::from_millis(4);
 /// The ids the Xbox controllers read natively get among the controllers, apart from those of `gilrs`.
 const NATIVE_PADS: usize = 1000;
 
+/// The window's title. With no game it says what to do, which is the one place left to say it when there is no font
+/// to write the panel with.
+fn title(no_game: bool) -> &'static str {
+    if no_game {
+        "Muramasa Mac: no game chosen, open the launcher"
+    } else {
+        "Muramasa Mac"
+    }
+}
+
 impl App {
     fn new(config: Config) -> App {
         let no_game = config.no_game;
@@ -885,7 +895,7 @@ impl ApplicationHandler for App {
             HEIGHT as u32 * self.config.scale,
         );
         let attributes = Window::default_attributes()
-            .with_title("Muramasa Mac")
+            .with_title(title(self.no_game))
             .with_inner_size(size)
             .with_fullscreen(
                 self.config
@@ -964,7 +974,10 @@ impl ApplicationHandler for App {
                 }
                 if self.no_game {
                     // Nothing to play: the window only says where the game is chosen, and goes away.
-                    if pressed && !event.repeat && matches!(code, KeyCode::Escape | KeyCode::Enter) {
+                    if pressed && !event.repeat && matches!(
+                            code,
+                            KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
+                        ) {
                         event_loop.exit();
                     }
                     return;
@@ -1044,8 +1057,9 @@ impl ApplicationHandler for App {
             self.fresh = true;
         }
         // A requested picture of the window waits for its time with nothing else to draw: wake it up for that.
-        let shot_due =
-            self.scene.is_some() && self.graphics.as_ref().is_some_and(Graphics::shot_due);
+        // With no game there is no scene, but the screen that says so is a picture a screenshot may be due for.
+        let shot_due = (self.scene.is_some() || self.no_game)
+            && self.graphics.as_ref().is_some_and(Graphics::shot_due);
         if self.redraw || shot_due {
             if let Some(g) = &self.graphics {
                 g.window.request_redraw();
@@ -1239,6 +1253,12 @@ mod tests {
             held: held.to_vec(),
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn the_title_of_a_window_with_no_game_says_to_open_the_launcher() {
+        assert_eq!(title(false), "Muramasa Mac");
+        assert!(title(true).contains("no game chosen") && title(true).contains("launcher"));
     }
 
     #[test]
