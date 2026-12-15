@@ -11,6 +11,7 @@ cpu = { path = "../cpu" }
 kernel = { path = "../kernel" }
 render = { path = "../render" }
 sce = { path = "../sce" }
+gamedir = { path = "../gamedir" }
 gpu = { path = "../gpu" }
 wgpu = "30"
 winit = "0.30"

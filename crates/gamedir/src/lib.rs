@@ -1,4 +1,5 @@
-//! What an installation is made of, and whether a folder holds a game the player can run.
+//! What an installation is made of, and whether a folder holds a game the player can run. Shared by the launcher
+//! (which installs and checks it) and the player (which runs it).
 //!
 //! The game folder is the console's own layout, decrypted: `app0/` is the game (`NinPri.cpk`, and the modules in
 //! `sce_module/`), `patch0/` is the update (the executable that is run, and `NinPriPatch.cpk`), and `addcont0/`, when
@@ -191,9 +192,9 @@ pub fn data_dir(home: &Path) -> PathBuf {
     home.join(".muramasa-rust")
 }
 
-/// A folder with everything the player needs, for tests of this module and of those that read it.
-#[cfg(test)]
-pub(crate) fn make_game(dir: &Path) {
+/// A folder with everything the player needs, for the tests of this crate and of those that read it.
+#[doc(hidden)]
+pub fn make_game(dir: &Path) {
     for file in ["app0/NinPri.cpk", "patch0/NinPriPatch.cpk"] {
         std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
         std::fs::write(dir.join(file), b"x").unwrap();

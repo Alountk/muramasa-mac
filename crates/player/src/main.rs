@@ -60,7 +60,7 @@ mod decrypt;
 mod dock;
 mod drawing;
 mod home_button;
-mod install;
+use gamedir as install;
 mod menu;
 mod moving;
 mod native_pad;
