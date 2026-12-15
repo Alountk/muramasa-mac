@@ -121,7 +121,19 @@ pub fn issue_url(version: &str, machine: &Machine, log: &[&str]) -> String {
 
 /// Opens `url` in the person's browser.
 pub fn open(url: &str) -> std::io::Result<()> {
-    Command::new("open").arg(url).spawn().map(|_| ())
+    open_with("open", url)
+}
+
+/// Runs `program url` and waits for it, so that a failure is told and the process is reaped.
+fn open_with(program: &str, url: &str) -> std::io::Result<()> {
+    let status = Command::new(program).arg(url).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "{program} ended with {status}"
+        )))
+    }
 }
 
 /// Opens the report for the log at `log_file`.
@@ -171,6 +183,14 @@ mod tests {
     #[test]
     fn a_disk_at_the_end_of_the_text_is_scrubbed_too() {
         assert_eq!(scrub("at /Volumes/Secret", None), "at /Volumes/<disk>");
+    }
+
+    #[test]
+    fn a_browser_helper_that_fails_is_an_error() {
+        assert!(open_with("true", "https://example.org").is_ok());
+        let failed = open_with("false", "https://example.org").unwrap_err();
+        assert!(failed.to_string().contains("false"), "{failed}");
+        assert!(open_with("/no/such/program", "https://example.org").is_err());
     }
 
     #[test]
