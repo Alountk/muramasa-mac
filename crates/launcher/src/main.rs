@@ -1,0 +1,227 @@
+//! The launcher: the program that opens first. It checks the game and starts the player, hiding while the game runs
+//! and coming back when it ends. The player keeps its own in-game menu.
+//!
+//! `MURAMASA_SETTINGS` names another settings file and `MURAMASA_PLAYER` another player executable.
+mod play;
+mod state;
+mod view;
+
+use ab_glyph::FontVec;
+use paint::Art;
+use state::Launcher;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::rc::Rc;
+use view::Hit;
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
+
+const SYSTEM_SERIF: &str = "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf";
+
+/// What the thread that waits for the player says when it is done.
+enum Event {
+    PlayerEnded(Result<std::process::ExitStatus, String>),
+}
+
+struct App {
+    launcher: Launcher,
+    font: FontVec,
+    logo: Art,
+    proxy: EventLoopProxy<Event>,
+    window: Option<Rc<Window>>,
+    surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+    cursor: PhysicalPosition<f64>,
+}
+
+impl App {
+    fn unit(&self) -> f32 {
+        self.window
+            .as_ref()
+            .map_or(1.0, |w| w.scale_factor() as f32)
+    }
+
+    fn redraw(&mut self) {
+        let (Some(window), Some(surface)) = (self.window.clone(), self.surface.as_mut()) else {
+            return;
+        };
+        let size = window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return;
+        };
+        if surface.resize(w, h).is_err() {
+            return;
+        }
+        let unit = window.scale_factor() as f32;
+        let canvas = view::draw(&self.launcher, &self.font, &self.logo, unit);
+        let Ok(mut buffer) = surface.buffer_mut() else {
+            return;
+        };
+        // The canvas is the window's size when the scale is a whole number of pixels; otherwise what is not covered stays white.
+        buffer.fill(0x00FF_FFFF);
+        for y in 0..canvas.height.min(size.height as usize) {
+            for x in 0..canvas.width.min(size.width as usize) {
+                let at = (y * canvas.width + x) * 4;
+                let p = &canvas.rgba[at..at + 3];
+                buffer[y * size.width as usize + x] =
+                    u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+            }
+        }
+        let _ = buffer.present();
+    }
+
+    fn click(&mut self) {
+        let unit = f64::from(self.unit());
+        let (x, y) = ((self.cursor.x / unit) as f32, (self.cursor.y / unit) as f32);
+        match view::hit(&self.launcher, x, y) {
+            Some(Hit::Browse) => {
+                if let Some(folder) = choose_folder() {
+                    self.launcher.choose(folder);
+                }
+            }
+            Some(Hit::Play) => self.play(),
+            Some(Hit::Tab(tab)) => self.launcher.tab = tab,
+            None => {}
+        }
+        self.redraw();
+    }
+
+    fn play(&mut self) {
+        if let Err(why) = self.launcher.prepare_to_play() {
+            if self.launcher.can_play() {
+                self.launcher.notice = Some(why);
+            }
+            return;
+        }
+        let exe = std::env::current_exe().unwrap_or_default();
+        let Some(player) = play::player_exe(std::env::var_os("MURAMASA_PLAYER"), &exe) else {
+            self.launcher.notice = Some("The player is missing next to the launcher".to_string());
+            return;
+        };
+        let log = self.launcher.settings_file().with_file_name("launcher.log");
+        let started = play::command(&player, &log).and_then(|mut command| command.spawn());
+        match started {
+            Ok(mut child) => {
+                self.launcher.playing = true;
+                self.launcher.notice = None;
+                if let Some(window) = &self.window {
+                    window.set_visible(false);
+                }
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = proxy
+                        .send_event(Event::PlayerEnded(child.wait().map_err(|e| e.to_string())));
+                });
+            }
+            Err(e) => self.launcher.notice = Some(format!("Could not start the player: {e}")),
+        }
+    }
+}
+
+impl ApplicationHandler<Event> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attributes = Window::default_attributes()
+            .with_title("Muramasa Mac")
+            .with_inner_size(LogicalSize::new(view::WIDTH, view::HEIGHT))
+            .with_resizable(false);
+        let Ok(window) = event_loop.create_window(attributes) else {
+            eprintln!("-- the launcher could not open its window");
+            event_loop.exit();
+            return;
+        };
+        let window = Rc::new(window);
+        let context = softbuffer::Context::new(window.clone()).expect("a drawing context");
+        self.surface = softbuffer::Surface::new(&context, window.clone()).ok();
+        self.window = Some(window);
+        self.redraw();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::RedrawRequested
+            | WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. } => {
+                self.redraw();
+            }
+            WindowEvent::CursorMoved { position, .. } => self.cursor = position,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.click();
+            }
+            _ => {}
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
+        let Event::PlayerEnded(ended) = event;
+        self.launcher.playing = false;
+        self.launcher.notice = match ended {
+            Ok(status) if status.success() => None,
+            Ok(status) => Some(format!(
+                "The game stopped ({status}). The log is next to the settings."
+            )),
+            Err(e) => Some(format!("Lost the game: {e}")),
+        };
+        if let Some(window) = &self.window {
+            window.set_visible(true);
+            window.focus_window();
+        }
+        self.redraw();
+    }
+}
+
+/// Asks for a folder with the system's own dialog. `None` when it was cancelled or cannot be shown.
+fn choose_folder() -> Option<PathBuf> {
+    let script =
+        "POSIX path of (choose folder with prompt \"Choose the folder of Muramasa Rebirth\")";
+    let out = std::process::Command::new("osascript")
+        .args(["-e", script])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let text = text.trim_end_matches('\n');
+    (out.status.success() && !text.is_empty()).then(|| PathBuf::from(text.trim_end_matches('/')))
+}
+
+fn main() {
+    let Some(settings) = state::settings_file(
+        std::env::var_os("MURAMASA_SETTINGS"),
+        std::env::var_os("HOME"),
+    ) else {
+        eprintln!(
+            "-- the launcher needs HOME or MURAMASA_SETTINGS to know where to keep what you choose"
+        );
+        std::process::exit(2);
+    };
+    let font = std::fs::read(SYSTEM_SERIF)
+        .ok()
+        .and_then(|b| FontVec::try_from_vec(b).ok());
+    let Some(font) = font else {
+        eprintln!("-- the launcher needs the font at {SYSTEM_SERIF}");
+        std::process::exit(2);
+    };
+    let logo = Art::from_png(include_bytes!("../assets/logo.png"))
+        .expect("the logo built into the launcher");
+    let event_loop = EventLoop::<Event>::with_user_event()
+        .build()
+        .expect("an event loop");
+    let mut app = App {
+        launcher: Launcher::open(settings),
+        font,
+        logo,
+        proxy: event_loop.create_proxy(),
+        window: None,
+        surface: None,
+        cursor: PhysicalPosition::new(0.0, 0.0),
+    };
+    event_loop.run_app(&mut app).expect("the event loop");
+}

@@ -1,0 +1,106 @@
+//! Starting the player, and what to do with what it says.
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The player's executable: the one named, else the one beside the launcher.
+pub fn player_exe(named: Option<std::ffi::OsString>, launcher: &Path) -> Option<PathBuf> {
+    if let Some(named) = named {
+        return Some(PathBuf::from(named));
+    }
+    let beside = launcher.parent()?;
+    ["muramasa-player", "player"]
+        .iter()
+        .map(|name| beside.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The command that starts `player` with no arguments, its output going to `log`. The player finds the game in the
+/// file the launcher keeps beside the settings.
+pub fn command(player: &Path, log: &Path) -> std::io::Result<Command> {
+    if let Some(dir) = log.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)?;
+    let mut command = Command::new(player);
+    command
+        .stdin(Stdio::null())
+        .stdout(out.try_clone()?)
+        .stderr(out);
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("muramasa-play-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        let file = dir.join("player");
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+
+    #[test]
+    fn the_player_is_started_with_no_arguments_and_its_words_go_to_the_log() {
+        let dir = scratch("log");
+        let player = script(&dir, "echo \"arguments: $#\"; echo oops >&2; exit 3");
+        let log = dir.join("logs").join("launcher.log");
+        let status = command(&player, &log).unwrap().status().unwrap();
+        assert_eq!(status.code(), Some(3));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            text.contains("arguments: 0") && text.contains("oops"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_run_adds_to_the_log_instead_of_replacing_it() {
+        let dir = scratch("append");
+        let player = script(&dir, "echo run");
+        let log = dir.join("l.log");
+        for _ in 0..2 {
+            command(&player, &log).unwrap().status().unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .matches("run")
+                .count(),
+            2
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_player_is_found_beside_the_launcher_unless_one_is_named() {
+        let dir = scratch("beside");
+        let launcher = dir.join("launcher");
+        assert_eq!(player_exe(None, &launcher), None);
+        std::fs::write(dir.join("player"), b"x").unwrap();
+        assert_eq!(player_exe(None, &launcher), Some(dir.join("player")));
+        std::fs::write(dir.join("muramasa-player"), b"x").unwrap();
+        assert_eq!(
+            player_exe(None, &launcher),
+            Some(dir.join("muramasa-player")),
+            "the bundle's name first"
+        );
+        assert_eq!(
+            player_exe(Some("/n/p".into()), &launcher),
+            Some(PathBuf::from("/n/p"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

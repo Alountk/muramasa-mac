@@ -197,10 +197,15 @@ fn kept(settings_file: &Path) -> PathBuf {
     settings_file.with_file_name("game.txt")
 }
 
+/// The folder kept by an earlier run, as written, whether or not it is still a game.
+pub fn remembered_folder(settings_file: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(kept(settings_file)).ok()?;
+    Some(PathBuf::from(text.strip_suffix('\n').unwrap_or(&text)))
+}
+
 /// The game folder chosen in an earlier run, if it is still a game.
 pub fn remembered(settings_file: &Path) -> Option<Game> {
-    let text = std::fs::read_to_string(kept(settings_file)).ok()?;
-    match inspect(Path::new(text.strip_suffix('\n').unwrap_or(&text))) {
+    match inspect(&remembered_folder(settings_file)?) {
         Found::Ready(game) => Some(game),
         _ => None,
     }

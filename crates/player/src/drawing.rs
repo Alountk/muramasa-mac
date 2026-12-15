@@ -73,19 +73,7 @@ pub fn art(controller: Controller, view: View) -> Art {
 
 /// The pixels of a picture built into the player, which are RGBA.
 fn decode(file: &[u8]) -> Art {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(file))
-        .read_info()
-        .expect("a drawing built into the player");
-    let size = reader.output_buffer_size().expect("a small drawing");
-    let mut rgba = vec![0; size];
-    let frame = reader
-        .next_frame(&mut rgba)
-        .expect("a drawing built into the player");
-    Art {
-        width: frame.width as usize,
-        height: frame.height as usize,
-        rgba,
-    }
+    Art::from_png(file).expect("a drawing built into the player")
 }
 
 /// The "Muramasa Mac" logo: the first of the five the project owner made.

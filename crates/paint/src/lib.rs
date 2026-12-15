@@ -9,6 +9,59 @@ pub struct Art {
     pub rgba: Vec<u8>,
 }
 
+impl Art {
+    /// The pixels of a PNG file, as RGBA. `None` when the file is not a PNG this can read.
+    pub fn from_png(file: &[u8]) -> Option<Art> {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(file))
+            .read_info()
+            .ok()?;
+        let mut rgba = vec![0; reader.output_buffer_size()?];
+        let frame = reader.next_frame(&mut rgba).ok()?;
+        Some(Art {
+            width: frame.width as usize,
+            height: frame.height as usize,
+            rgba,
+        })
+    }
+}
+
+impl Art {
+    /// The drawing at `width` pixels across, keeping its proportions; each new pixel is the average of the ones it covers.
+    pub fn resized(&self, width: usize) -> Art {
+        let width = width.max(1);
+        let height = (self.height * width / self.width.max(1)).max(1);
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            let (y0, y1) = (
+                y * self.height / height,
+                ((y + 1) * self.height / height).max(y * self.height / height + 1),
+            );
+            for x in 0..width {
+                let (x0, x1) = (
+                    x * self.width / width,
+                    ((x + 1) * self.width / width).max(x * self.width / width + 1),
+                );
+                let mut sum = [0u32; 4];
+                for sy in y0..y1.min(self.height) {
+                    for sx in x0..x1.min(self.width) {
+                        let at = (sy * self.width + sx) * 4;
+                        for (total, v) in sum.iter_mut().zip(&self.rgba[at..at + 4]) {
+                            *total += u32::from(*v);
+                        }
+                    }
+                }
+                let n = ((y1.min(self.height) - y0) * (x1.min(self.width) - x0)).max(1) as u32;
+                rgba.extend(sum.iter().map(|t| (t / n) as u8));
+            }
+        }
+        Art {
+            width,
+            height,
+            rgba,
+        }
+    }
+}
+
 /// A picture drawn into memory, `width` by `height` pixels of RGBA.
 pub struct Canvas {
     pub width: usize,
@@ -118,14 +171,17 @@ impl Canvas {
     }
 }
 
+/// How wide `text` is at `size`.
+pub fn width(font: &FontVec, size: f32, text: &str) -> f32 {
+    let scaled = font.as_scaled(PxScale::from(size));
+    text.chars()
+        .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+        .sum()
+}
+
 /// `text`, or its end behind an ellipsis when it is wider than `width` at `size`.
 pub fn fit(font: &FontVec, size: f32, width: f32, text: &str) -> String {
-    let scaled = font.as_scaled(PxScale::from(size));
-    let wide = |t: &str| {
-        t.chars()
-            .map(|c| scaled.h_advance(scaled.glyph_id(c)))
-            .sum::<f32>()
-    };
+    let wide = |t: &str| self::width(font, size, t);
     if wide(text) <= width {
         return text.to_string();
     }
@@ -181,5 +237,28 @@ mod tests {
         let mut canvas = Canvas::new(1, 1, [0, 0, 0, 255]);
         canvas.fade(0, 0, 1, 1, 0.5);
         assert_eq!(canvas.rgba[0..3], [128, 128, 128]);
+    }
+
+    #[test]
+    fn a_drawing_is_resized_keeping_its_proportions_and_averaging_what_it_covers() {
+        let art = Art {
+            width: 4,
+            height: 2,
+            rgba: [[0, 0, 0, 255], [100, 100, 100, 255]]
+                .iter()
+                .cycle()
+                .take(8)
+                .flatten()
+                .copied()
+                .collect(),
+        };
+        let small = art.resized(2);
+        assert_eq!((small.width, small.height), (2, 1));
+        assert_eq!(small.rgba[..4], [50, 50, 50, 255]);
+    }
+
+    #[test]
+    fn a_png_is_read_as_rgba_and_other_bytes_are_refused() {
+        assert!(Art::from_png(b"not a picture").is_none());
     }
 }

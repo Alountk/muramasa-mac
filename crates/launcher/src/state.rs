@@ -1,0 +1,173 @@
+//! What the launcher knows and what its buttons do, apart from how it is drawn.
+use gamedir::{remember, remembered_folder, report};
+use std::path::{Path, PathBuf};
+
+/// The pages of the window. The others (controls, display, audio, save folder) come with their own work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Game,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 1] = [Tab::Game];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Game => "Game",
+        }
+    }
+}
+
+/// What the check of a folder said.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Check {
+    pub ready: bool,
+    pub says: String,
+}
+
+pub struct Launcher {
+    pub tab: Tab,
+    pub folder: Option<PathBuf>,
+    pub check: Option<Check>,
+    /// Something to tell the player of the launcher after an action, such as why the game could not start.
+    pub notice: Option<String>,
+    /// While the game runs the window is hidden and Play does nothing.
+    pub playing: bool,
+    settings_file: PathBuf,
+}
+
+impl Launcher {
+    /// The launcher as it opens: the folder of the last run, checked again.
+    pub fn open(settings_file: PathBuf) -> Launcher {
+        let mut launcher = Launcher {
+            tab: Tab::Game,
+            folder: None,
+            check: None,
+            notice: None,
+            playing: false,
+            settings_file,
+        };
+        if let Some(folder) = remembered_folder(&launcher.settings_file) {
+            launcher.choose(folder);
+        }
+        launcher
+    }
+
+    /// Takes `folder` as the game and checks it.
+    pub fn choose(&mut self, folder: PathBuf) {
+        let (ready, says) = report(&folder);
+        self.check = Some(Check { ready, says });
+        self.folder = Some(folder);
+        self.notice = None;
+    }
+
+    /// Whether Play can start the game: the folder is there, checked, and it is the game.
+    pub fn can_play(&self) -> bool {
+        !self.playing && self.check.as_ref().is_some_and(|c| c.ready)
+    }
+
+    /// Keeps the folder for the player, which finds the game there. The folder to run, or why not.
+    pub fn prepare_to_play(&mut self) -> Result<PathBuf, String> {
+        if !self.can_play() {
+            return Err("There is no game to play yet".to_string());
+        }
+        let folder = self.folder.clone().expect("a ready game has a folder");
+        remember(&self.settings_file, &folder)
+            .map_err(|e| format!("Could not keep the game folder: {e}"))?;
+        Ok(folder)
+    }
+
+    pub fn settings_file(&self) -> &Path {
+        &self.settings_file
+    }
+}
+
+/// The settings file: the one named, or `settings.txt` in the data folder of `home`.
+pub fn settings_file(
+    named: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    named
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| gamedir::data_dir(Path::new(&h)).join("settings.txt")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("muramasa-launcher-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn it_opens_on_the_game_folder_of_the_last_run() {
+        let (data, game) = (scratch("data"), scratch("game"));
+        gamedir::make_game(&game);
+        let settings = data.join("settings.txt");
+        remember(&settings, &game).unwrap();
+        let launcher = Launcher::open(settings);
+        assert_eq!(launcher.folder.as_deref(), Some(game.as_path()));
+        assert!(launcher.can_play());
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn with_no_folder_there_is_nothing_to_play() {
+        let data = scratch("empty");
+        let mut launcher = Launcher::open(data.join("settings.txt"));
+        assert!(launcher.folder.is_none() && !launcher.can_play());
+        assert!(launcher.prepare_to_play().is_err());
+        assert!(!data.join("game.txt").exists(), "nothing was kept");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_the_game_says_what_is_missing_and_cannot_be_played() {
+        let (data, folder) = (scratch("data2"), scratch("not-game"));
+        let mut launcher = Launcher::open(data.join("settings.txt"));
+        launcher.choose(folder.clone());
+        let check = launcher.check.as_ref().unwrap();
+        assert!(
+            !check.ready && check.says.starts_with("missing:"),
+            "{}",
+            check.says
+        );
+        assert!(!launcher.can_play());
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn playing_keeps_the_folder_for_the_player_and_blocks_a_second_play() {
+        let (data, game) = (scratch("data3"), scratch("game3"));
+        gamedir::make_game(&game);
+        let settings = data.join("settings.txt");
+        let mut launcher = Launcher::open(settings.clone());
+        launcher.choose(game.clone());
+        assert_eq!(launcher.prepare_to_play(), Ok(game.clone()));
+        assert_eq!(remembered_folder(&settings), Some(game.clone()));
+        launcher.playing = true;
+        assert!(!launcher.can_play(), "the game is already running");
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn the_settings_file_is_the_one_named_or_the_one_in_the_data_folder() {
+        assert_eq!(
+            settings_file(Some("/x/s.txt".into()), Some("/Users/me".into())),
+            Some(PathBuf::from("/x/s.txt"))
+        );
+        assert_eq!(
+            settings_file(None, Some("/Users/me".into())),
+            Some(PathBuf::from("/Users/me/.muramasa-rust/settings.txt"))
+        );
+        assert_eq!(settings_file(None, None), None);
+    }
+}

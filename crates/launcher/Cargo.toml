@@ -1,0 +1,21 @@
+[package]
+name = "launcher"
+version = "0.0.1"
+description = "The program that opens first: it checks and installs the game, and starts the player"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "launcher"
+path = "src/main.rs"
+
+[dependencies]
+gamedir = { path = "../gamedir" }
+paint = { path = "../paint" }
+ab_glyph = "0.2.32"
+winit = "0.30"
+softbuffer = "0.4.8"
+
+[dev-dependencies]
+png = "0.18"
