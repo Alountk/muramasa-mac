@@ -1,0 +1,365 @@
+//! What the window shows, in the game's own menu style: the logo on white, tabs joined to a dark panel with a gold edge,
+//! and Play at the bottom right. Everything is measured in logical points; `unit` is how many pixels one of them is.
+use crate::state::{Launcher, Tab};
+use ab_glyph::FontVec;
+use paint::{fit, width, Art, Canvas};
+
+pub const WIDTH: f32 = 1180.0;
+pub const HEIGHT: f32 = 760.0;
+
+const PAPER: [u8; 4] = [255, 255, 255, 255];
+const TAB: [u8; 4] = [0xEE, 0xE9, 0xDE, 255];
+const PANEL: [u8; 4] = [0x12, 0x14, 0x1A, 255];
+const FIELD: [u8; 4] = [0x1A, 0x1D, 0x25, 255];
+const EDGE: [u8; 4] = [0xB2, 0x96, 0x62, 255];
+const CRIMSON: [u8; 4] = [0x5C, 0x1E, 0x1E, 255];
+const IDLE: [u8; 4] = [0x2A, 0x2D, 0x36, 255];
+const IVORY: [u8; 4] = [0xEC, 0xE8, 0xDE, 255];
+const GREY: [u8; 4] = [0xA0, 0x9C, 0x94, 255];
+const DIM: [u8; 4] = [0x55, 0x55, 0x55, 255];
+const GOOD: [u8; 4] = [0x68, 0xBC, 0x80, 255];
+const BAD: [u8; 4] = [0xE2, 0x40, 0x38, 255];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    const fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    pub fn holds(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+const PANEL_AT: Rect = Rect::new(20.0, 190.0, 1140.0, 550.0);
+const FIELD_AT: Rect = Rect::new(68.0, 290.0, 560.0, 52.0);
+const BROWSE_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
+const PLAY_AT: Rect = Rect::new(800.0, 620.0, 312.0, 70.0);
+
+/// Where a tab is: they end at the panel's right edge, side by side, resting on it.
+pub fn tab_at(index: usize) -> Rect {
+    let (w, h) = (150.0, 50.0);
+    let from_right = (Tab::ALL.len() - index) as f32;
+    Rect::new(
+        PANEL_AT.x + PANEL_AT.w - w * from_right - 4.0 * (from_right - 1.0),
+        PANEL_AT.y - h,
+        w,
+        h,
+    )
+}
+
+/// What a click can land on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Tab(Tab),
+    Browse,
+    Play,
+}
+
+/// What is at the point (`x`, `y`) of the window, in logical points.
+pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
+    if let Some(tab) = Tab::ALL
+        .iter()
+        .enumerate()
+        .find(|(i, _)| tab_at(*i).holds(x, y))
+    {
+        return Some(Hit::Tab(*tab.1));
+    }
+    match launcher.tab {
+        Tab::Game if BROWSE_AT.holds(x, y) => Some(Hit::Browse),
+        Tab::Game if PLAY_AT.holds(x, y) => Some(Hit::Play),
+        Tab::Game => None,
+    }
+}
+
+struct Pen<'a> {
+    canvas: &'a mut Canvas,
+    font: &'a FontVec,
+    unit: f32,
+}
+
+impl Pen<'_> {
+    fn px(&self, v: f32) -> usize {
+        (v * self.unit).round().max(0.0) as usize
+    }
+
+    fn fill(&mut self, r: Rect, colour: [u8; 4]) {
+        let (x, y, w, h) = (self.px(r.x), self.px(r.y), self.px(r.w), self.px(r.h));
+        self.canvas.fill(x, y, w, h, colour);
+    }
+
+    /// A frame of `thickness` points inside `r`.
+    fn frame(&mut self, r: Rect, thickness: f32, colour: [u8; 4]) {
+        let t = thickness;
+        self.fill(Rect::new(r.x, r.y, r.w, t), colour);
+        self.fill(Rect::new(r.x, r.y + r.h - t, r.w, t), colour);
+        self.fill(Rect::new(r.x, r.y, t, r.h), colour);
+        self.fill(Rect::new(r.x + r.w - t, r.y, t, r.h), colour);
+    }
+
+    fn text(&mut self, x: f32, baseline: f32, size: f32, colour: [u8; 4], text: &str) {
+        let size = size * self.unit;
+        self.canvas.write(
+            self.font,
+            size,
+            x * self.unit,
+            baseline * self.unit,
+            colour,
+            text,
+        );
+    }
+
+    /// `text` clipped to `room` points.
+    fn line(&mut self, x: f32, baseline: f32, size: f32, room: f32, colour: [u8; 4], text: &str) {
+        let shown = fit(self.font, size * self.unit, room * self.unit, text);
+        self.text(x, baseline, size, colour, &shown);
+    }
+
+    fn centred(&mut self, r: Rect, size: f32, colour: [u8; 4], text: &str) {
+        let wide = width(self.font, size * self.unit, text) / self.unit;
+        self.text(
+            r.x + (r.w - wide) / 2.0,
+            r.y + r.h / 2.0 + size * 0.32,
+            size,
+            colour,
+            text,
+        );
+    }
+}
+
+/// The whole window at `unit` pixels to a point.
+pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canvas {
+    let size = |v: f32| (v * unit).round() as usize;
+    let mut canvas = Canvas::new(size(WIDTH), size(HEIGHT), PAPER);
+    let logo = logo.resized(size(380.0));
+    canvas.lay(&logo, size(20.0), size(10.0));
+    let mut pen = Pen {
+        canvas: &mut canvas,
+        font,
+        unit,
+    };
+
+    for (i, tab) in Tab::ALL.iter().enumerate() {
+        let at = tab_at(i);
+        let on = *tab == launcher.tab;
+        pen.fill(at, if on { EDGE } else { TAB });
+        let inner = Rect::new(at.x + 3.0, at.y + 3.0, at.w - 6.0, at.h - 3.0);
+        pen.fill(inner, if on { PANEL } else { TAB });
+        pen.centred(at, 21.0, if on { IVORY } else { DIM }, tab.label());
+    }
+    // The panel starts under the tabs; the selected tab is open into it.
+    pen.fill(PANEL_AT, EDGE);
+    pen.fill(
+        Rect::new(
+            PANEL_AT.x + 3.0,
+            PANEL_AT.y + 3.0,
+            PANEL_AT.w - 6.0,
+            PANEL_AT.h - 6.0,
+        ),
+        PANEL,
+    );
+    if let Some(i) = Tab::ALL.iter().position(|t| *t == launcher.tab) {
+        let at = tab_at(i);
+        pen.fill(Rect::new(at.x + 3.0, PANEL_AT.y, at.w - 6.0, 3.0), PANEL);
+    }
+
+    match launcher.tab {
+        Tab::Game => game_page(&mut pen, launcher),
+    }
+    canvas
+}
+
+fn game_page(pen: &mut Pen, launcher: &Launcher) {
+    pen.text(68.0, 262.0, 34.0, IVORY, "Choose your game");
+
+    pen.fill(FIELD_AT, FIELD);
+    pen.frame(FIELD_AT, 1.0, [0x3A, 0x3A, 0x3A, 255]);
+    let (path, colour) = match &launcher.folder {
+        Some(folder) => (folder.display().to_string(), IVORY),
+        None => ("No folder chosen".to_string(), GREY),
+    };
+    pen.line(
+        FIELD_AT.x + 16.0,
+        FIELD_AT.y + 33.0,
+        18.0,
+        FIELD_AT.w - 32.0,
+        colour,
+        &path,
+    );
+    pen.frame(BROWSE_AT, 1.0, EDGE);
+    pen.centred(BROWSE_AT, 18.0, IVORY, "Browse");
+
+    match &launcher.check {
+        Some(check) if check.ready => {
+            pen.text(68.0, 378.0, 19.0, GOOD, "This is the game, ready to play.");
+            let add_ons = if check.add_ons {
+                "With add-on content."
+            } else {
+                "No add-on content (optional)."
+            };
+            pen.text(68.0, 408.0, 16.0, GREY, add_ons);
+        }
+        Some(check) => pen.line(68.0, 378.0, 19.0, 692.0, BAD, first_line(&check.says)),
+        None => pen.text(
+            68.0,
+            378.0,
+            19.0,
+            GREY,
+            "Choose the folder of Muramasa Rebirth, already decrypted.",
+        ),
+    }
+    if let Some(notice) = &launcher.notice {
+        pen.line(68.0, 450.0, 19.0, 692.0, BAD, notice);
+    }
+
+    let ready = launcher.can_play();
+    pen.text(800.0, 560.0, 28.0, IVORY, "Muramasa Rebirth");
+    let sub = if launcher.playing {
+        "Running"
+    } else if ready {
+        "Ready to play"
+    } else {
+        "Choose the game first"
+    };
+    pen.text(800.0, 592.0, 18.0, GREY, sub);
+    pen.fill(PLAY_AT, if ready { CRIMSON } else { IDLE });
+    pen.frame(
+        PLAY_AT,
+        2.0,
+        if ready { EDGE } else { [0x3A, 0x3A, 0x3A, 255] },
+    );
+    let label = if launcher.playing {
+        "PLAYING…"
+    } else {
+        "PLAY"
+    };
+    pen.centred(PLAY_AT, 30.0, if ready { IVORY } else { GREY }, label);
+}
+
+/// The text up to its first line break.
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn font() -> Option<FontVec> {
+        let bytes =
+            std::fs::read("/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf").ok()?;
+        FontVec::try_from_vec(bytes).ok()
+    }
+
+    fn logo() -> Art {
+        Art::from_png(include_bytes!("../assets/logo.png")).unwrap()
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("muramasa-view-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn colour_at(canvas: &Canvas, unit: f32, x: f32, y: f32) -> [u8; 4] {
+        let at = ((y * unit) as usize * canvas.width + (x * unit) as usize) * 4;
+        canvas.rgba[at..at + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn play_is_crimson_when_the_game_is_ready_and_dull_when_it_is_not() {
+        let Some(font) = font() else { return };
+        let (data, game) = (scratch("d"), scratch("g"));
+        gamedir::make_game(&game);
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        let corner = |l: &Launcher| {
+            colour_at(
+                &draw(l, &font, &logo(), 1.0),
+                1.0,
+                PLAY_AT.x + 8.0,
+                PLAY_AT.y + 8.0,
+            )
+        };
+        assert_eq!(corner(&launcher), IDLE);
+        launcher.choose(game.clone());
+        assert_eq!(corner(&launcher), CRIMSON);
+        launcher.playing = true;
+        assert_eq!(corner(&launcher), IDLE, "while it runs Play is dull again");
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn the_window_is_as_large_as_its_unit_makes_it() {
+        let Some(font) = font() else { return };
+        let launcher = Launcher::open(scratch("u").join("settings.txt"), None);
+        let canvas = draw(&launcher, &font, &logo(), 2.0);
+        assert_eq!((canvas.width, canvas.height), (2360, 1520));
+        assert_eq!(colour_at(&canvas, 2.0, 2.0, 2.0), PAPER);
+        assert_eq!(colour_at(&canvas, 2.0, 40.0, 400.0), PANEL, "the panel");
+        assert_eq!(colour_at(&canvas, 2.0, 21.0, 400.0), EDGE, "its gold edge");
+    }
+
+    #[test]
+    fn the_selected_tab_is_open_into_the_panel() {
+        let Some(font) = font() else { return };
+        let launcher = Launcher::open(scratch("t").join("settings.txt"), None);
+        let canvas = draw(&launcher, &font, &logo(), 1.0);
+        let tab = tab_at(0);
+        assert_eq!(
+            colour_at(&canvas, 1.0, tab.x + 20.0, PANEL_AT.y + 1.0),
+            PANEL,
+            "no gold line under the tab"
+        );
+        assert_eq!(
+            colour_at(&canvas, 1.0, tab.x - 20.0, PANEL_AT.y + 1.0),
+            EDGE,
+            "but one beside it"
+        );
+    }
+
+    #[test]
+    fn clicks_land_on_what_is_drawn_there() {
+        let launcher = Launcher::open(scratch("h").join("settings.txt"), None);
+        let at = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let (x, y) = at(BROWSE_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Browse));
+        let (x, y) = at(PLAY_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Play));
+        let (x, y) = at(tab_at(0));
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Tab(Tab::Game)));
+        assert_eq!(hit(&launcher, 5.0, 5.0), None);
+    }
+
+    #[test]
+    fn a_picture_of_it_for_the_eyes_when_asked() {
+        let (Some(font), Ok(file)) = (font(), std::env::var("MURAMASA_LAUNCHER_PNG")) else {
+            return;
+        };
+        let (data, game) = (scratch("p"), scratch("pg"));
+        gamedir::make_game(&game);
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.choose(game);
+        let canvas = draw(&launcher, &font, &logo(), 1.0);
+        let mut out = png::Encoder::new(
+            std::fs::File::create(file).unwrap(),
+            canvas.width as u32,
+            canvas.height as u32,
+        );
+        out.set_color(png::ColorType::Rgba);
+        out.set_depth(png::BitDepth::Eight);
+        out.write_header()
+            .unwrap()
+            .write_image_data(&canvas.rgba)
+            .unwrap();
+    }
+}
