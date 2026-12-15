@@ -5,6 +5,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- The menu's restart under the launcher: the player ends with status 75 and the launcher starts a new one, instead of
+  the player replacing itself in place, which left the old window open and opened a second game (postmortem 037).
 - "Add Spanish" takes the 7z the Muramasa Team's page gives, as it comes: the launcher asks for that file and reads the
   patch out of it in memory (the folder it unpacks to still works in `provision`). Nothing is unpacked on disk.
 - The patch's page in the Game page is a link: clicking the line opens it in the browser.

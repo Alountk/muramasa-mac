@@ -162,6 +162,11 @@ impl App {
             }
             return;
         }
+        self.spawn_player();
+    }
+
+    /// Starts the player and waits for it on a thread of its own; the window hides while it runs.
+    fn spawn_player(&mut self) {
         let exe = std::env::current_exe().unwrap_or_default();
         let Some(player) = play::player_exe(std::env::var_os("MURAMASA_PLAYER"), &exe) else {
             self.launcher.notice = Some("The player is missing next to the launcher".to_string());
@@ -263,6 +268,24 @@ impl ApplicationHandler<Event> for App {
             }
             Event::PlayerEnded(ended) => ended,
         };
+        // The menu's restart: the player ended on purpose, and the next one starts with the window still hidden.
+        if matches!(&ended, Ok(status) if play::restart_asked(status)) {
+            play::note(
+                &self.launcher.settings_file().with_file_name("launcher.log"),
+                "-- the player asked to start again",
+            );
+            self.launcher.playing = false;
+            self.spawn_player();
+            if !self.launcher.playing {
+                // It could not start: the window comes back with the reason spawning left in the notice.
+                if let Some(window) = &self.window {
+                    window.set_visible(true);
+                    window.focus_window();
+                }
+                self.redraw();
+            }
+            return;
+        }
         self.launcher.playing = false;
         self.launcher.notice = match ended {
             Ok(status) if status.success() => None,

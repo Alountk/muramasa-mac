@@ -14,6 +14,11 @@ pub fn player_exe(named: Option<std::ffi::OsString>, launcher: &Path) -> Option<
         .find(|candidate| candidate.is_file())
 }
 
+/// Whether the player ended asking to be started again (the menu's restart).
+pub fn restart_asked(status: &std::process::ExitStatus) -> bool {
+    status.code() == Some(gamedir::RESTART_STATUS)
+}
+
 /// Adds a line to the log, so that a run starts with a line that says so. Failing to write it is no reason to stop.
 pub fn note(log: &Path, line: &str) {
     use std::io::Write;
@@ -41,6 +46,7 @@ pub fn command(player: &Path, log: &Path) -> std::io::Result<Command> {
         .open(log)?;
     let mut command = Command::new(player);
     command
+        .env(gamedir::LAUNCHER_ENV, "1")
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(out);
@@ -87,6 +93,20 @@ mod tests {
             text.contains("arguments: 0") && text.contains("oops"),
             "{text}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_player_knows_it_was_started_by_the_launcher_and_a_restart_is_told_by_its_status() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = scratch("restart");
+        let player = script(&dir, "echo \"launcher: $MURAMASA_LAUNCHER\"; exit 75");
+        let log = dir.join("l.log");
+        let status = command(&player, &log).unwrap().status().unwrap();
+        assert!(restart_asked(&status));
+        assert!(std::fs::read_to_string(&log).unwrap().contains("launcher: 1"));
+        assert!(!restart_asked(&std::process::ExitStatus::from_raw(0)));
+        assert!(!restart_asked(&std::process::ExitStatus::from_raw(3 << 8)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -152,10 +172,15 @@ mod tests {
         // variable for the player could switch them off without anyone noticing (postmortem 036).
         let dir = scratch("env");
         let command = command(Path::new("player"), &dir.join("l.log")).unwrap();
+        // The one exception tells the player who started it, which only changes how its restart ends.
+        let envs: Vec<_> = command.get_envs().collect();
         assert_eq!(
-            command.get_envs().count(),
-            0,
-            "no variable is set or removed"
+            envs,
+            [(
+                std::ffi::OsStr::new(gamedir::LAUNCHER_ENV),
+                Some(std::ffi::OsStr::new("1"))
+            )],
+            "nothing else is set or removed"
         );
         assert_eq!(command.get_args().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);

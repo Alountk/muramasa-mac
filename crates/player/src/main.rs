@@ -224,6 +224,10 @@ fn main() {
     quit.store(true, Ordering::Relaxed);
     drop(worker);
     if result == Ok(true) {
+        // Started by the launcher: ending is what closes this window, and the launcher starts the next player.
+        if let Some(code) = restart_by_exit(std::env::var_os(install::LAUNCHER_ENV).is_some()) {
+            std::process::exit(code);
+        }
         // Replaces this process, so it only comes back when it could not.
         eprintln!("-- cannot start again: {}", start_again());
         std::process::exit(1);
@@ -306,6 +310,12 @@ fn again(player: &std::path::Path, args: Vec<std::ffi::OsString>) -> std::proces
         command.env_remove(name);
     }
     command
+}
+
+/// The status to end with so that the launcher that started this player starts a new one; `None` when no launcher did,
+/// and the player starts itself again.
+fn restart_by_exit(under_launcher: bool) -> Option<i32> {
+    under_launcher.then_some(install::RESTART_STATUS)
 }
 
 /// Starts the player again in place of this process.
@@ -1562,6 +1572,12 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_player_started_by_the_launcher_ends_to_restart_and_one_on_its_own_starts_itself() {
+        assert_eq!(restart_by_exit(true), Some(75));
+        assert_eq!(restart_by_exit(false), None);
+    }
 
     #[test]
     fn starting_again_does_not_write_over_this_run_s_recordings() {

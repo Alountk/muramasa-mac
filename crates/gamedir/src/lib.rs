@@ -152,6 +152,13 @@ fn head(file: &Path) -> Option<[u8; 4]> {
         .map(|()| head)
 }
 
+/// Set in the environment of the player by the launcher that starts it.
+pub const LAUNCHER_ENV: &str = "MURAMASA_LAUNCHER";
+
+/// The exit status with which a player the launcher started asks to be started again (the menu's restart): the
+/// process ends, its window with it, and the launcher starts a new one. `sysexits.h`'s EX_TEMPFAIL.
+pub const RESTART_STATUS: i32 = 75;
+
 /// Where the game lives when the program is a Mac application: `<name>.app/Contents/Resources/game`, for an
 /// executable at `<name>.app/Contents/MacOS/<program>`. None for a program that is not inside a bundle.
 pub fn bundle_game_folder(exe: &Path) -> Option<PathBuf> {
