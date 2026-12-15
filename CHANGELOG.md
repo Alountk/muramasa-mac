@@ -7,7 +7,7 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 - The launcher has a "Report a problem" link: it opens, in the browser, a GitHub issue already filled in with the app's
   version, macOS, chip, memory and the end of `launcher.log`, with the home folder, the user name and the disk names
-  taken out. Nothing is sent until the person sends it. Each run opens its log with the player's version and whether it
+  taken out. Opening the link hands that report to GitHub, but no issue is published until the person submits it. Each run opens its log with the player's version and whether it
   runs translated blocks; the lag alarm (it falls behind real time) goes to the same log and not to the screen.
 - The game's code runs as translated blocks by default (`MURAMASA_JIT=0` runs the interpreter). Without them the game
   fell behind real time from the end of the logos and its sound cut (postmortem 036).

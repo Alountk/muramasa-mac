@@ -1,5 +1,6 @@
 //! "Report a problem": a GitHub issue already filled in with what helps to find the cause, which the person reads and
-//! sends from their own browser. Nothing leaves the machine by itself, and nothing about the game's files goes in.
+//! sends from their own browser. Opening the address hands the scrubbed report to GitHub, but no issue is published
+//! until the person submits it. Nothing about the game's files goes in.
 use std::process::Command;
 
 /// Where reports go.
@@ -60,7 +61,8 @@ pub fn scrub(text: &str, home: Option<&str>) -> String {
         let (before, after) = rest.split_at(at + "/Volumes/".len());
         out.push_str(before);
         out.push_str("<disk>");
-        rest = after.find('/').map_or("", |slash| &after[slash..]);
+        // The name ends at the next folder or at the end of the line, whichever comes first.
+        rest = after.find(['/', '\n']).map_or("", |end| &after[end..]);
     }
     out.push_str(rest);
     out
@@ -155,6 +157,15 @@ mod tests {
             "game in ~/Games and /Volumes/<disk>/dump/x, by <user>"
         );
         assert!(!clean.contains("alountk") && !clean.contains("Mac_Nvme"));
+    }
+
+    #[test]
+    fn a_disk_name_stops_at_the_end_of_its_line() {
+        let text = "save data in /Volumes/PrivateDisk\n-- newer line\nat /Volumes/A B/x";
+        assert_eq!(
+            scrub(text, None),
+            "save data in /Volumes/<disk>\n-- newer line\nat /Volumes/<disk>/x"
+        );
     }
 
     #[test]
