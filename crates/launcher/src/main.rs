@@ -6,6 +6,7 @@ mod play;
 mod report;
 mod state;
 mod view;
+mod work;
 
 use ab_glyph::FontVec;
 use paint::Art;
@@ -26,6 +27,7 @@ const SYSTEM_SERIF: &str = "/System/Library/Fonts/Supplemental/Times New Roman B
 /// What the thread that waits for the player says when it is done.
 enum Event {
     PlayerEnded(Result<std::process::ExitStatus, String>),
+    Worked(state::Done),
 }
 
 struct App {
@@ -79,11 +81,17 @@ impl App {
         let (x, y) = ((self.cursor.x / unit) as f32, (self.cursor.y / unit) as f32);
         match view::hit(&self.launcher, x, y) {
             Some(Hit::Browse) => {
+                if self.launcher.working.is_some() {
+                    return;
+                }
                 if let Some(folder) = choose_folder("Choose the folder of Muramasa Rebirth") {
                     self.launcher.choose(folder);
                 }
             }
             Some(Hit::Addons) => {
+                if self.launcher.working.is_some() {
+                    return;
+                }
                 if let Some(folder) = choose_folder(
                     "Choose the folder of the add-on content (the one holding OBOROMURAMASAPK1)",
                 ) {
@@ -92,18 +100,50 @@ impl App {
             }
             Some(Hit::Play) => self.play(),
             Some(Hit::Report) => self.report(),
+            Some(Hit::Decrypt) => {
+                let job = self.launcher.decrypt_job();
+                self.start(job);
+            }
+            Some(Hit::Move) => {
+                let job = self.launcher.move_job();
+                self.start(job);
+            }
+            Some(Hit::Translate) => {
+                if self.launcher.can_translate() {
+                    if let Some(patch) = choose_folder(
+                        "Choose the folder of the Spanish patch, the one downloaded from the Muramasa Team's page",
+                    ) {
+                        let job = self.launcher.translate_job(patch);
+                        self.start(job);
+                    }
+                }
+            }
             Some(Hit::Tab(tab)) => self.launcher.tab = tab,
             None => {}
         }
         self.redraw();
     }
 
+    /// Runs the job on a thread of its own and hears of it when it is done.
+    fn start(&mut self, job: Option<state::Job>) {
+        let Some(job) = job else {
+            return;
+        };
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(Event::Worked(work::run(job)));
+        });
+    }
+
     fn report(&mut self) {
         let log = self.launcher.settings_file().with_file_name("launcher.log");
         let home = std::env::var("HOME").ok();
-        self.launcher.notice = match report::send(&log, home.as_deref()) {
-            Ok(()) => Some("The report is open in your browser: read it and send it.".to_string()),
-            Err(e) => Some(format!("Could not open the browser: {e}")),
+        (self.launcher.notice, self.launcher.status) = match report::send(&log, home.as_deref()) {
+            Ok(()) => (
+                None,
+                Some("The report is open in your browser: read it and send it.".to_string()),
+            ),
+            Err(e) => (Some(format!("Could not open the browser: {e}")), None),
         };
     }
 
@@ -198,7 +238,14 @@ impl ApplicationHandler<Event> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
-        let Event::PlayerEnded(ended) = event;
+        let ended = match event {
+            Event::Worked(done) => {
+                self.launcher.finish(done);
+                self.redraw();
+                return;
+            }
+            Event::PlayerEnded(ended) => ended,
+        };
         self.launcher.playing = false;
         self.launcher.notice = match ended {
             Ok(status) if status.success() => None,
@@ -257,6 +304,12 @@ fn main() {
             .filter(|folder| matches!(gamedir::inspect(folder), gamedir::Found::Ready(_))),
     );
     launcher.name_addcont(std::env::var_os("MURAMASA_ADDCONT").map(PathBuf::from));
+    launcher.name_decrypt(std::env::var("MURAMASA_DECRYPT").ok());
+    launcher.use_bundle_folder(
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| gamedir::bundle_game_folder(&exe)),
+    );
     let mut app = App {
         launcher,
         font,

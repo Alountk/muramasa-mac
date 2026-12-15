@@ -25,6 +25,41 @@ pub struct Check {
     pub says: String,
 }
 
+/// What runs in the background while the page waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Decrypting,
+    Moving,
+    Translating,
+}
+
+/// A piece of work for a thread: everything it needs, so that it touches no state of the launcher.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Job {
+    Decrypt {
+        tool: PathBuf,
+        folder: PathBuf,
+        out: PathBuf,
+    },
+    Move {
+        folder: PathBuf,
+        inside: PathBuf,
+    },
+    Translate {
+        patch: PathBuf,
+        source: PathBuf,
+        destination: PathBuf,
+        game: PathBuf,
+    },
+}
+
+/// What a job came to: the folder the game is in now with a word for the player, or why it failed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Done {
+    pub work: Work,
+    pub result: Result<(PathBuf, Option<String>), String>,
+}
+
 pub struct Launcher {
     pub tab: Tab,
     pub folder: Option<PathBuf>,
@@ -35,6 +70,18 @@ pub struct Launcher {
     addcont_named: Option<PathBuf>,
     /// Something to tell the player of the launcher after an action, such as why the game could not start.
     pub notice: Option<String>,
+    /// Something to tell that is not a problem: what was done, or what is being done.
+    pub status: Option<String>,
+    /// What runs in the background, if anything: nothing else is started meanwhile.
+    pub working: Option<Work>,
+    /// Whether the folder is the game as it comes off the console, which a tool can decrypt.
+    console: bool,
+    /// The update file of the game, which the translation's patch is applied to, when the folder is the game.
+    update: Option<PathBuf>,
+    /// What `MURAMASA_DECRYPT` names: the tool that decrypts the console's folders.
+    decrypt_named: Option<String>,
+    /// Where the game goes when it is moved into the application, when the program is one.
+    inside: Option<PathBuf>,
     /// While the game runs the window is hidden and Play does nothing.
     pub playing: bool,
     /// Whether the game is the one inside the application: the player runs that one before any folder kept.
@@ -54,6 +101,12 @@ impl Launcher {
             addcont: None,
             addcont_named: None,
             notice: None,
+            status: None,
+            working: None,
+            console: false,
+            update: None,
+            decrypt_named: None,
+            inside: None,
             playing: false,
             bundle: bundled.clone(),
             settings_file,
@@ -66,6 +119,10 @@ impl Launcher {
 
     /// Takes `folder` as the game and checks it.
     pub fn choose(&mut self, folder: PathBuf) {
+        // A move is about to delete the folder, and a decryption is about to write another: nothing is chosen meanwhile.
+        if self.working.is_some() {
+            return;
+        }
         // The player runs the game inside the app whenever it can, so no other folder is taken while that holds.
         if let Some(bundle) = self.bundle.clone() {
             if folder != bundle && matches!(inspect(&bundle), Found::Ready(_)) {
@@ -75,9 +132,19 @@ impl Launcher {
             }
         }
         let (ready, says) = report(&folder);
+        (self.console, self.update) = match inspect(&folder) {
+            Found::Ready(game) => (
+                false,
+                game.app0
+                    .first()
+                    .map(|update| update.join("NinPriPatch.cpk")),
+            ),
+            found => (found == Found::Console, None),
+        };
         self.check = Some(Check { ready, says });
         self.folder = Some(folder);
         self.notice = None;
+        self.status = None;
         self.refresh_addcont();
     }
 
@@ -119,7 +186,7 @@ impl Launcher {
 
     /// Whether Play can start the game: the folder is there, checked, and it is the game.
     pub fn can_play(&self) -> bool {
-        !self.playing && self.check.as_ref().is_some_and(|c| c.ready)
+        !self.playing && self.working.is_none() && self.check.as_ref().is_some_and(|c| c.ready)
     }
 
     /// Keeps the folder for the player, which finds the game there. The folder to run, or why not.
@@ -149,6 +216,133 @@ impl Launcher {
 
     pub fn settings_file(&self) -> &Path {
         &self.settings_file
+    }
+
+    /// The tool the environment names for decrypting, which wins over the one in `decrypt.txt`.
+    pub fn name_decrypt(&mut self, tool: Option<String>) {
+        self.decrypt_named = tool;
+    }
+
+    /// Where the game goes when it is moved into the application, when the program is one.
+    pub fn use_bundle_folder(&mut self, inside: Option<PathBuf>) {
+        self.inside = inside;
+    }
+
+    /// The tool that decrypts the console's folders, when one is configured.
+    pub fn decrypt_tool(&self) -> Option<PathBuf> {
+        provision::decrypt::configured(self.decrypt_named.clone(), self.settings_file.parent())
+    }
+
+    /// Whether the Spanish translation is installed: it is shared by every game, so it is looked at each time.
+    pub fn spanish(&self) -> bool {
+        provision::translation::folder(&self.settings_file)
+            .join("NinPriPatch.cpk")
+            .is_file()
+    }
+
+    /// Whether nothing runs and the game is not playing: the buttons that start work are there only then.
+    fn idle(&self) -> bool {
+        self.working.is_none() && !self.playing
+    }
+
+    /// The folder is the game as it comes off the console. Whether it can be decrypted is `can_decrypt`.
+    pub fn is_console(&self) -> bool {
+        self.console
+    }
+
+    pub fn can_decrypt(&self) -> bool {
+        self.idle() && self.console && self.decrypt_tool().is_some()
+    }
+
+    pub fn can_move(&self) -> bool {
+        self.idle() && self.can_play_folder() && self.inside.is_some() && self.folder != self.inside
+    }
+
+    pub fn can_translate(&self) -> bool {
+        self.idle() && self.update.is_some() && !self.spanish()
+    }
+
+    /// The folder is there, checked, and it is the game, whatever is running.
+    fn can_play_folder(&self) -> bool {
+        self.check.as_ref().is_some_and(|c| c.ready)
+    }
+
+    /// Begins decrypting the console's folder with the configured tool.
+    pub fn decrypt_job(&mut self) -> Option<Job> {
+        if !self.can_decrypt() {
+            return None;
+        }
+        let (tool, folder) = (self.decrypt_tool()?, self.folder.clone()?);
+        let out = self.settings_file.with_file_name("game");
+        self.begin(Work::Decrypting, "Decrypting: this can take a few minutes.");
+        Some(Job::Decrypt { tool, folder, out })
+    }
+
+    /// Begins moving the game into the application.
+    pub fn move_job(&mut self) -> Option<Job> {
+        if !self.can_move() {
+            return None;
+        }
+        let (folder, inside) = (self.folder.clone()?, self.inside.clone()?);
+        self.begin(
+            Work::Moving,
+            "Moving the game into the app: this can take a minute.",
+        );
+        Some(Job::Move { folder, inside })
+    }
+
+    /// Begins installing the translation from the folder of the patch the player downloaded.
+    pub fn translate_job(&mut self, patch: PathBuf) -> Option<Job> {
+        if !self.can_translate() {
+            return None;
+        }
+        let (source, game) = (self.update.clone()?, self.folder.clone()?);
+        let destination = provision::translation::folder(&self.settings_file);
+        self.begin(Work::Translating, "Installing the Spanish translation…");
+        Some(Job::Translate {
+            patch,
+            source,
+            destination,
+            game,
+        })
+    }
+
+    fn begin(&mut self, work: Work, says: &str) {
+        self.working = Some(work);
+        self.notice = None;
+        self.status = Some(says.to_string());
+    }
+
+    /// Takes what a job came to: the game it left, or why it failed.
+    pub fn finish(&mut self, done: Done) {
+        self.working = None;
+        self.status = None;
+        match (done.work, done.result) {
+            (work, Err(why)) => {
+                self.notice = Some(match work {
+                    Work::Decrypting => format!("Decrypting failed: {why}"),
+                    Work::Moving => format!("Moving failed: {why}"),
+                    Work::Translating => format!("The translation was not installed: {why}"),
+                });
+            }
+            (Work::Translating, Ok(_)) => {
+                self.status = Some("Spanish installed. Choose it in the menu (F1).".to_string());
+            }
+            (work, Ok((game, note))) => {
+                if work == Work::Moving {
+                    // From now on the player runs this one before any folder kept.
+                    self.bundle = Some(game.clone());
+                }
+                self.choose(game);
+                match note {
+                    Some(note) => self.status = Some(note),
+                    None if work == Work::Decrypting => {
+                        self.status = Some("Decrypted. The game is ready to play.".to_string());
+                    }
+                    None => self.status = Some("The game is inside the app now.".to_string()),
+                }
+            }
+        }
     }
 }
 
@@ -386,5 +580,158 @@ mod tests {
         launcher.name_addcont(None);
         assert_eq!(launcher.addcont, Some(chosen));
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    fn console_folder(name: &str) -> PathBuf {
+        let dir = scratch(name);
+        std::fs::create_dir_all(dir.join("app/PCSE00240/sce_pfs")).unwrap();
+        dir
+    }
+
+    fn with_tool(launcher: &mut Launcher) {
+        launcher.name_decrypt(Some("/bin/echo".to_string()));
+    }
+
+    #[test]
+    fn the_consoles_folder_is_decrypted_with_the_tool_into_a_folder_beside_the_settings() {
+        let (data, console) = (scratch("dec-data"), console_folder("dec-console"));
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.choose(console.clone());
+        assert!(
+            launcher.is_console() && !launcher.can_decrypt(),
+            "no tool yet"
+        );
+        assert!(launcher.decrypt_job().is_none());
+        with_tool(&mut launcher);
+        assert!(launcher.can_decrypt());
+        let job = launcher.decrypt_job().expect("a job");
+        assert_eq!(
+            job,
+            Job::Decrypt {
+                tool: PathBuf::from("/bin/echo"),
+                folder: console,
+                out: data.join("game"),
+            }
+        );
+        assert_eq!(launcher.working, Some(Work::Decrypting));
+        assert!(launcher.decrypt_job().is_none(), "one at a time");
+    }
+
+    #[test]
+    fn while_work_runs_nothing_is_chosen_nor_played() {
+        let (data, console, game) = (
+            scratch("busy-data"),
+            console_folder("busy-console"),
+            scratch("busy-game"),
+        );
+        gamedir::make_game(&game);
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        with_tool(&mut launcher);
+        launcher.choose(console.clone());
+        launcher.decrypt_job().unwrap();
+        launcher.choose(game);
+        assert_eq!(launcher.folder.as_deref(), Some(console.as_path()));
+        assert!(!launcher.can_play());
+        assert!(launcher.status.is_some());
+    }
+
+    #[test]
+    fn a_decrypted_game_is_chosen_and_ready_when_the_tool_is_done() {
+        let (data, out) = (scratch("done-data"), scratch("done-out"));
+        gamedir::make_game(&out);
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.working = Some(Work::Decrypting);
+        launcher.finish(Done {
+            work: Work::Decrypting,
+            result: Ok((out.clone(), None)),
+        });
+        assert_eq!(launcher.folder.as_deref(), Some(out.as_path()));
+        assert!(launcher.can_play() && launcher.working.is_none());
+        assert_eq!(
+            launcher.status.as_deref(),
+            Some("Decrypted. The game is ready to play.")
+        );
+        assert!(launcher.notice.is_none());
+    }
+
+    #[test]
+    fn a_failed_job_is_told_by_what_it_was() {
+        let data = scratch("fail-data");
+        for (work, says) in [
+            (Work::Decrypting, "Decrypting failed: no"),
+            (Work::Moving, "Moving failed: no"),
+            (Work::Translating, "The translation was not installed: no"),
+        ] {
+            let mut launcher = Launcher::open(data.join("settings.txt"), None);
+            launcher.working = Some(work);
+            launcher.finish(Done {
+                work,
+                result: Err("no".to_string()),
+            });
+            assert_eq!(launcher.notice.as_deref(), Some(says));
+            assert!(launcher.working.is_none() && launcher.status.is_none());
+        }
+    }
+
+    #[test]
+    fn the_game_is_moved_into_the_app_unless_it_is_there() {
+        let (data, game, inside) = (
+            scratch("mv-data"),
+            scratch("mv-game"),
+            scratch("mv-app").join("game"),
+        );
+        gamedir::make_game(&game);
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.choose(game.clone());
+        assert!(!launcher.can_move(), "the program is not an app");
+        launcher.use_bundle_folder(Some(inside.clone()));
+        assert!(launcher.can_move());
+        assert_eq!(
+            launcher.move_job(),
+            Some(Job::Move {
+                folder: game,
+                inside: inside.clone()
+            })
+        );
+        // The move is done: the game inside is the one that runs from now on, and it cannot be moved again.
+        launcher.finish(Done {
+            work: Work::Moving,
+            result: Ok((inside.clone(), None)),
+        });
+        assert!(!launcher.can_move());
+        assert_eq!(
+            launcher.status.as_deref(),
+            Some("The game is inside the app now.")
+        );
+    }
+
+    #[test]
+    fn the_translation_is_offered_once_for_a_game_that_is_ready() {
+        let (data, game) = (scratch("tr-data"), scratch("tr-game"));
+        gamedir::make_game(&game);
+        let settings = data.join("settings.txt");
+        let mut launcher = Launcher::open(settings.clone(), None);
+        assert!(!launcher.can_translate(), "no game yet");
+        launcher.choose(game.clone());
+        assert!(launcher.can_translate());
+        let patch = scratch("tr-patch");
+        let Some(Job::Translate {
+            source,
+            destination,
+            ..
+        }) = launcher.translate_job(patch)
+        else {
+            panic!("a translate job");
+        };
+        assert!(source.ends_with("NinPriPatch.cpk"));
+        assert_eq!(destination, data.join("lang").join("es"));
+        launcher.finish(Done {
+            work: Work::Translating,
+            result: Ok((game, None)),
+        });
+        // Installed: the file is where the player reads it, and it is not offered again.
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("NinPriPatch.cpk"), b"x").unwrap();
+        assert!(launcher.spanish() && !launcher.can_translate());
     }
 }
