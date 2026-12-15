@@ -27,10 +27,20 @@ Translated blocks are the default. `MURAMASA_JIT=0` runs the interpreter; the pr
 and says so only when blocks were asked for. When the system gives no executable memory the player says it runs the
 interpreter, slower.
 
+## So that it does not happen again
+
+- The player compares game time with wall time in windows of five seconds, always, not only with `MURAMASA_PLAYER_STATS`. After
+  two windows below 0.85 it writes one line to its output (the launcher's `launcher.log` too) saying how fast it runs and
+  whether translated blocks or the interpreter alone are running. `Lag` in `main.rs`.
+- The launcher starts the player with no arguments and no variables, and a test says so.
+- The default is pinned by a test of `jit_choice`.
+
 ## Pinned by
 
-`translated_blocks_run_unless_the_interpreter_is_asked_for` and
-`the_histogram_needs_the_interpreter_and_says_so_only_when_the_blocks_were_asked_for`.
+`translated_blocks_run_unless_the_interpreter_is_asked_for`,
+`the_histogram_needs_the_interpreter_and_says_so_only_when_the_blocks_were_asked_for`, the four `Lag` tests
+(`two_windows_behind_in_a_row_are_reported_once_until_it_catches_up` and the others) and
+`the_player_is_started_with_the_environment_it_would_have_from_a_terminal`.
 
 ## Lesson
 
