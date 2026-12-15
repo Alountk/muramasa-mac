@@ -78,8 +78,15 @@ impl App {
         let (x, y) = ((self.cursor.x / unit) as f32, (self.cursor.y / unit) as f32);
         match view::hit(&self.launcher, x, y) {
             Some(Hit::Browse) => {
-                if let Some(folder) = choose_folder() {
+                if let Some(folder) = choose_folder("Choose the folder of Muramasa Rebirth") {
                     self.launcher.choose(folder);
+                }
+            }
+            Some(Hit::Addons) => {
+                if let Some(folder) = choose_folder(
+                    "Choose the folder of the add-on content (the one holding OBOROMURAMASAPK1)",
+                ) {
+                    self.launcher.choose_addcont(folder);
                 }
             }
             Some(Hit::Play) => self.play(),
@@ -191,11 +198,10 @@ impl ApplicationHandler<Event> for App {
 }
 
 /// Asks for a folder with the system's own dialog. `None` when it was cancelled or cannot be shown.
-fn choose_folder() -> Option<PathBuf> {
-    let script =
-        "POSIX path of (choose folder with prompt \"Choose the folder of Muramasa Rebirth\")";
+fn choose_folder(prompt: &str) -> Option<PathBuf> {
+    let script = format!("POSIX path of (choose folder with prompt \"{prompt}\")");
     let out = std::process::Command::new("osascript")
-        .args(["-e", script])
+        .args(["-e", &script])
         .output()
         .ok()?;
     let text = String::from_utf8(out.stdout).ok()?;

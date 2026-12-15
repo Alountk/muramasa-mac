@@ -116,13 +116,26 @@ fn runnable(folder: &Path) -> Found {
     if !not_elf.is_empty() {
         return Found::Missing(not_elf);
     }
-    let addcont = folder.join("addcont0");
     Found::Ready(Game {
         eboot,
         modules,
         app0: vec![patch0, app0],
-        addcont: addcont.is_dir().then_some(addcont),
+        addcont: addcont_in(folder),
     })
+}
+
+/// Where the add-on content is inside a game folder: `addcont0`, or `recomp/fs/addcont0`, which is where decrypting
+/// the game for the recompiler leaves it. The second counts only when it holds the first add-on.
+fn addcont_in(folder: &Path) -> Option<PathBuf> {
+    let plain = folder.join("addcont0");
+    if plain.is_dir() {
+        return Some(plain);
+    }
+    let decrypted = folder.join("recomp/fs/addcont0");
+    decrypted
+        .join("OBOROMURAMASAPK1")
+        .is_dir()
+        .then_some(decrypted)
 }
 
 /// The first four bytes of a regular file, if it has them.
@@ -214,8 +227,33 @@ pub fn remembered(settings_file: &Path) -> Option<Game> {
 /// Keeps `folder` as the game, through a staging file of its own so that a failure leaves what was there and another
 /// process keeping its folder at the same time cannot publish a half-written file.
 pub fn remember(settings_file: &Path, folder: &Path) -> std::io::Result<()> {
+    keep(&kept(settings_file), folder)
+}
+
+/// The file that keeps the add-on folder the player chose, beside the settings.
+fn kept_addcont(settings_file: &Path) -> PathBuf {
+    settings_file.with_file_name("addcont.txt")
+}
+
+/// The add-on folder chosen by hand, if it is still there. It wins over the one found inside the game folder.
+pub fn remembered_addcont(settings_file: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(kept_addcont(settings_file)).ok()?;
+    let folder = PathBuf::from(text.strip_suffix('\n').unwrap_or(&text));
+    folder.is_dir().then_some(folder)
+}
+
+/// Keeps `folder` as the add-on content, in the way `remember` keeps the game.
+pub fn remember_addcont(settings_file: &Path, folder: &Path) -> std::io::Result<()> {
+    keep(&kept_addcont(settings_file), folder)
+}
+
+/// What the game opens as `addcont0:`: the folder chosen by hand, else the one inside the game folder.
+pub fn addcont(settings_file: &Path, game: Option<&Game>) -> Option<PathBuf> {
+    remembered_addcont(settings_file).or_else(|| game.and_then(|g| g.addcont.clone()))
+}
+
+fn keep(file: &Path, folder: &Path) -> std::io::Result<()> {
     use std::io::Write;
-    let file = kept(settings_file);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -228,7 +266,7 @@ pub fn remember(settings_file: &Path, folder: &Path) -> std::io::Result<()> {
             f.write_all(format!("{}\n", folder.display()).as_bytes())?;
             f.sync_all()
         })
-        .and_then(|()| std::fs::rename(&staging, &file));
+        .and_then(|()| std::fs::rename(&staging, file));
     if written.is_err() {
         let _ = std::fs::remove_file(&staging);
     }
@@ -512,5 +550,65 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(remembered(&settings).is_none());
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_add_ons_are_found_where_decrypting_for_the_recompiler_leaves_them() {
+        let dir = complete("recomp-addons");
+        put(
+            &dir,
+            "recomp/fs/addcont0/OBOROMURAMASAPK1/NinPriPack1.cpk",
+            b"x",
+        );
+        let Found::Ready(game) = inspect(&dir) else {
+            panic!("ready")
+        };
+        assert_eq!(game.addcont, Some(dir.join("recomp/fs/addcont0")));
+        // A folder of that name without the first add-on is not taken for them.
+        let other = complete("recomp-empty");
+        std::fs::create_dir_all(other.join("recomp/fs/addcont0")).unwrap();
+        let Found::Ready(game) = inspect(&other) else {
+            panic!("ready")
+        };
+        assert_eq!(game.addcont, None);
+        // addcont0 in the game folder itself comes first.
+        std::fs::create_dir_all(dir.join("addcont0")).unwrap();
+        let Found::Ready(game) = inspect(&dir) else {
+            panic!("ready")
+        };
+        assert_eq!(game.addcont, Some(dir.join("addcont0")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn an_add_on_folder_chosen_by_hand_wins_while_it_exists() {
+        let (data, chosen) = (folder("addcont-data"), folder("addcont-chosen"));
+        let game_dir = complete("addcont-game");
+        put(&game_dir, "addcont0/OBOROMURAMASAPK1/x", b"x");
+        let Found::Ready(game) = inspect(&game_dir) else {
+            panic!("ready")
+        };
+        let settings = data.join("settings.txt");
+        assert_eq!(
+            addcont(&settings, Some(&game)),
+            Some(game_dir.join("addcont0"))
+        );
+        remember_addcont(&settings, &chosen).unwrap();
+        assert_eq!(addcont(&settings, Some(&game)), Some(chosen.clone()));
+        assert_eq!(
+            addcont(&settings, None),
+            Some(chosen.clone()),
+            "with no game too"
+        );
+        std::fs::remove_dir_all(&chosen).unwrap();
+        assert_eq!(
+            addcont(&settings, Some(&game)),
+            Some(game_dir.join("addcont0")),
+            "a folder that is gone is not offered"
+        );
+        assert!(!data.join("addcont.txt.new").exists());
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&game_dir);
     }
 }
