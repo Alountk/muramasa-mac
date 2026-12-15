@@ -44,6 +44,8 @@ const BROWSE_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
 const ADDONS_FIELD_AT: Rect = Rect::new(68.0, 442.0, 560.0, 52.0);
 const ADDONS_AT: Rect = Rect::new(640.0, 442.0, 120.0, 52.0);
 const PLAY_AT: Rect = Rect::new(800.0, 620.0, 312.0, 70.0);
+const DO_AT: Rect = Rect::new(68.0, 510.0, 240.0, 44.0);
+const TRANSLATE_AT: Rect = Rect::new(324.0, 510.0, 240.0, 44.0);
 const REPORT_AT: Rect = Rect::new(68.0, 690.0, 220.0, 36.0);
 
 /// Where a tab is: they end at the panel's right edge, side by side, resting on it.
@@ -66,6 +68,9 @@ pub enum Hit {
     Addons,
     Play,
     Report,
+    Decrypt,
+    Move,
+    Translate,
 }
 
 /// What is at the point (`x`, `y`) of the window, in logical points.
@@ -81,6 +86,9 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
         return Some(Hit::Report);
     }
     match launcher.tab {
+        Tab::Game if DO_AT.holds(x, y) && launcher.can_decrypt() => Some(Hit::Decrypt),
+        Tab::Game if DO_AT.holds(x, y) && launcher.can_move() => Some(Hit::Move),
+        Tab::Game if TRANSLATE_AT.holds(x, y) && launcher.can_translate() => Some(Hit::Translate),
         Tab::Game if BROWSE_AT.holds(x, y) => Some(Hit::Browse),
         Tab::Game if ADDONS_AT.holds(x, y) => Some(Hit::Addons),
         Tab::Game if PLAY_AT.holds(x, y) => Some(Hit::Play),
@@ -238,8 +246,40 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
     pen.frame(ADDONS_AT, 1.0, EDGE);
     pen.centred(ADDONS_AT, 18.0, IVORY, "Add-ons");
 
+    // What can be done to this game, one button each; the hints say what they do.
+    let mut hints = Vec::new();
+    if launcher.can_decrypt() {
+        button(pen, DO_AT, "Decrypt");
+        hints.push((
+            GREY,
+            "Decrypt runs your tool; it takes a few minutes.".to_string(),
+        ));
+    } else if launcher.missing_tool() {
+        hints.push((
+            BAD,
+            "Set MURAMASA_DECRYPT to a decrypting tool.".to_string(),
+        ));
+    } else if launcher.can_move() {
+        button(pen, DO_AT, "Move into the app");
+        hints.push((GREY, "Moving deletes the original folder.".to_string()));
+    }
+    if launcher.can_translate() {
+        button(pen, TRANSLATE_AT, "Add Spanish");
+        hints.push((
+            GREY,
+            format!("The Spanish patch is at {}", provision::translation::PAGE),
+        ));
+    } else if launcher.spanish() && launcher.can_play() {
+        hints.push((GOOD, provision::translation::CREDIT_SHORT.to_string()));
+    }
+    for (i, (colour, text)) in hints.iter().enumerate() {
+        pen.line(68.0, 584.0 + 22.0 * i as f32, 16.0, 692.0, *colour, text);
+    }
+
     if let Some(notice) = &launcher.notice {
-        pen.line(68.0, 560.0, 19.0, 692.0, BAD, notice);
+        pen.line(68.0, 650.0, 19.0, 692.0, BAD, notice);
+    } else if let Some(status) = &launcher.status {
+        pen.line(68.0, 650.0, 19.0, 692.0, GOOD, status);
     }
 
     let ready = launcher.can_play();
@@ -264,6 +304,11 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
         "PLAY"
     };
     pen.centred(PLAY_AT, 30.0, if ready { IVORY } else { GREY }, label);
+}
+
+fn button(pen: &mut Pen, at: Rect, label: &str) {
+    pen.frame(at, 1.0, EDGE);
+    pen.centred(at, 18.0, IVORY, label);
 }
 
 /// The way to tell what went wrong, on every page.
@@ -373,9 +418,32 @@ mod tests {
         assert_eq!(hit(&launcher, x, y), Some(Hit::Play));
         let (x, y) = at(REPORT_AT);
         assert_eq!(hit(&launcher, x, y), Some(Hit::Report));
+        // The buttons that start work are there only when the work can start.
+        let (x, y) = at(DO_AT);
+        assert_eq!(hit(&launcher, x, y), None);
+        let (x, y) = at(TRANSLATE_AT);
+        assert_eq!(hit(&launcher, x, y), None);
         let (x, y) = at(tab_at(0));
         assert_eq!(hit(&launcher, x, y), Some(Hit::Tab(Tab::Game)));
         assert_eq!(hit(&launcher, 5.0, 5.0), None);
+    }
+
+    #[test]
+    fn the_buttons_of_the_work_that_can_start_are_hit() {
+        let (data, game) = (scratch("bh"), scratch("bhg"));
+        gamedir::make_game(&game);
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.use_bundle_folder(Some(data.join("app").join("game")));
+        launcher.choose(game);
+        let at = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let (x, y) = at(DO_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Move));
+        let (x, y) = at(TRANSLATE_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Translate));
+        // While it runs, none of them is there to press.
+        launcher.working = Some(crate::state::Work::Moving);
+        let (x, y) = at(DO_AT);
+        assert_eq!(hit(&launcher, x, y), None);
     }
 
     #[test]
@@ -386,6 +454,7 @@ mod tests {
         let (data, game) = (scratch("p"), scratch("pg"));
         gamedir::make_game(&game);
         let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.use_bundle_folder(Some(data.join("app").join("game")));
         launcher.choose(game);
         let canvas = draw(&launcher, &font, &logo(), 1.0);
         let mut out = png::Encoder::new(
