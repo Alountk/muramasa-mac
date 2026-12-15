@@ -1730,6 +1730,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "paint"
+version = "0.0.1"
+dependencies = [
+ "ab_glyph",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1812,6 +1819,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-game-controller",
  "oxidelta",
+ "paint",
  "png",
  "pollster",
  "render",
