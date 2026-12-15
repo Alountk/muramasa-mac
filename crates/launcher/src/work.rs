@@ -51,6 +51,8 @@ fn carry_addcont(
     match gamedir::remember_addcont(settings, &inside.join(relative)) {
         Ok(()) => note,
         Err(e) => {
+            // The window may close before anyone reads the note: the log keeps it.
+            eprintln!("-- the add-on folder chosen could not be kept after the move: {e}");
             let lost = format!("The add-on folder you chose could not be kept ({e}): choose it again with Add-ons.");
             Some(note.map_or(lost.clone(), |note| format!("{note} {lost}")))
         }
