@@ -35,21 +35,26 @@ pub struct Launcher {
     pub notice: Option<String>,
     /// While the game runs the window is hidden and Play does nothing.
     pub playing: bool,
+    /// Whether the game is the one inside the application: the player runs that one before any folder kept.
+    pub bundled: bool,
     settings_file: PathBuf,
 }
 
 impl Launcher {
     /// The launcher as it opens: the folder of the last run, checked again.
-    pub fn open(settings_file: PathBuf) -> Launcher {
+    /// `bundled` is the game inside the application, when there is one that can run: the player prefers it to any
+    /// folder, so it is the game shown and no other can be chosen.
+    pub fn open(settings_file: PathBuf, bundled: Option<PathBuf>) -> Launcher {
         let mut launcher = Launcher {
             tab: Tab::Game,
             folder: None,
             check: None,
             notice: None,
             playing: false,
+            bundled: bundled.is_some(),
             settings_file,
         };
-        if let Some(folder) = remembered_folder(&launcher.settings_file) {
+        if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
             launcher.choose(folder);
         }
         launcher
@@ -57,6 +62,11 @@ impl Launcher {
 
     /// Takes `folder` as the game and checks it.
     pub fn choose(&mut self, folder: PathBuf) {
+        if self.bundled && self.folder.as_ref().is_some_and(|f| *f != folder) {
+            self.notice =
+                Some("The game is inside the app, and that is the one that runs".to_string());
+            return;
+        }
         let (ready, says) = report(&folder);
         let add_ons = matches!(inspect(&folder), Found::Ready(game) if game.addcont.is_some());
         self.check = Some(Check {
@@ -125,7 +135,7 @@ mod tests {
         gamedir::make_game(&game);
         let settings = data.join("settings.txt");
         remember(&settings, &game).unwrap();
-        let launcher = Launcher::open(settings);
+        let launcher = Launcher::open(settings, None);
         assert_eq!(launcher.folder.as_deref(), Some(game.as_path()));
         assert!(launcher.can_play());
         let _ = std::fs::remove_dir_all(&data);
@@ -135,7 +145,7 @@ mod tests {
     #[test]
     fn with_no_folder_there_is_nothing_to_play() {
         let data = scratch("empty");
-        let mut launcher = Launcher::open(data.join("settings.txt"));
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
         assert!(launcher.folder.is_none() && !launcher.can_play());
         assert!(launcher.prepare_to_play().is_err());
         assert!(!data.join("game.txt").exists(), "nothing was kept");
@@ -145,7 +155,7 @@ mod tests {
     #[test]
     fn a_folder_that_is_not_the_game_says_what_is_missing_and_cannot_be_played() {
         let (data, folder) = (scratch("data2"), scratch("not-game"));
-        let mut launcher = Launcher::open(data.join("settings.txt"));
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
         launcher.choose(folder.clone());
         let check = launcher.check.as_ref().unwrap();
         assert!(
@@ -163,7 +173,7 @@ mod tests {
         let (data, game) = (scratch("data3"), scratch("game3"));
         gamedir::make_game(&game);
         let settings = data.join("settings.txt");
-        let mut launcher = Launcher::open(settings.clone());
+        let mut launcher = Launcher::open(settings.clone(), None);
         launcher.choose(game.clone());
         assert_eq!(launcher.prepare_to_play(), Ok(game.clone()));
         assert_eq!(remembered_folder(&settings), Some(game.clone()));
@@ -191,7 +201,7 @@ mod tests {
         let (data, game) = (scratch("data4"), scratch("game4"));
         gamedir::make_game(&game);
         let settings = data.join("settings.txt");
-        let mut launcher = Launcher::open(settings.clone());
+        let mut launcher = Launcher::open(settings.clone(), None);
         launcher.choose(game.clone());
         assert!(launcher.can_play());
         std::fs::remove_file(game.join("patch0/NinPriPatch.cpk")).unwrap();
@@ -209,9 +219,33 @@ mod tests {
         let game = parent.join("no add-on backup");
         gamedir::make_game(&game);
         std::fs::create_dir_all(game.join("addcont0")).unwrap();
-        let mut launcher = Launcher::open(parent.join("settings.txt"));
+        let mut launcher = Launcher::open(parent.join("settings.txt"), None);
         launcher.choose(game);
         assert!(launcher.check.as_ref().unwrap().add_ons);
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_game_inside_the_app_is_the_one_shown_and_no_other_can_be_chosen() {
+        let (data, inside, other) = (scratch("data5"), scratch("inside"), scratch("other"));
+        gamedir::make_game(&inside);
+        gamedir::make_game(&other);
+        let mut launcher = Launcher::open(data.join("settings.txt"), Some(inside.clone()));
+        assert_eq!(launcher.folder.as_deref(), Some(inside.as_path()));
+        launcher.choose(other.clone());
+        assert_eq!(
+            launcher.folder.as_deref(),
+            Some(inside.as_path()),
+            "the player would run the one inside"
+        );
+        assert!(launcher
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("inside the app"));
+        assert_eq!(launcher.prepare_to_play(), Ok(inside.clone()));
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&inside);
+        let _ = std::fs::remove_dir_all(&other);
     }
 }

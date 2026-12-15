@@ -226,7 +226,13 @@ fn main() {
         .build()
         .expect("an event loop");
     let mut app = App {
-        launcher: Launcher::open(settings),
+        launcher: Launcher::open(
+            settings,
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| gamedir::bundle_game_folder(&exe))
+                .filter(|folder| matches!(gamedir::inspect(folder), gamedir::Found::Ready(_))),
+        ),
         font,
         logo,
         proxy: event_loop.create_proxy(),

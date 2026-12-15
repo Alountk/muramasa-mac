@@ -280,7 +280,7 @@ mod tests {
         let Some(font) = font() else { return };
         let (data, game) = (scratch("d"), scratch("g"));
         gamedir::make_game(&game);
-        let mut launcher = Launcher::open(data.join("settings.txt"));
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
         let corner = |l: &Launcher| {
             colour_at(
                 &draw(l, &font, &logo(), 1.0),
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn the_window_is_as_large_as_its_unit_makes_it() {
         let Some(font) = font() else { return };
-        let launcher = Launcher::open(scratch("u").join("settings.txt"));
+        let launcher = Launcher::open(scratch("u").join("settings.txt"), None);
         let canvas = draw(&launcher, &font, &logo(), 2.0);
         assert_eq!((canvas.width, canvas.height), (2360, 1520));
         assert_eq!(colour_at(&canvas, 2.0, 2.0, 2.0), PAPER);
@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn the_selected_tab_is_open_into_the_panel() {
         let Some(font) = font() else { return };
-        let launcher = Launcher::open(scratch("t").join("settings.txt"));
+        let launcher = Launcher::open(scratch("t").join("settings.txt"), None);
         let canvas = draw(&launcher, &font, &logo(), 1.0);
         let tab = tab_at(0);
         assert_eq!(
@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn clicks_land_on_what_is_drawn_there() {
-        let launcher = Launcher::open(scratch("h").join("settings.txt"));
+        let launcher = Launcher::open(scratch("h").join("settings.txt"), None);
         let at = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
         let (x, y) = at(BROWSE_AT);
         assert_eq!(hit(&launcher, x, y), Some(Hit::Browse));
@@ -347,7 +347,7 @@ mod tests {
         };
         let (data, game) = (scratch("p"), scratch("pg"));
         gamedir::make_game(&game);
-        let mut launcher = Launcher::open(data.join("settings.txt"));
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
         launcher.choose(game);
         let canvas = draw(&launcher, &font, &logo(), 1.0);
         let mut out = png::Encoder::new(
