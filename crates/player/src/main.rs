@@ -358,6 +358,9 @@ struct Lag {
     game_us: u64,
     behind: u32,
     said: bool,
+    /// The menu paused the game since the last window closed. Kept here, since a check that comes too early to close a
+    /// window must not lose it.
+    paused: bool,
 }
 
 /// Below this fraction of real time a window counts as behind.
@@ -370,19 +373,21 @@ impl Lag {
             game_us: 0,
             behind: 0,
             said: false,
+            paused: false,
         }
     }
 
     /// Looks at the clocks. A window in which the menu paused the game is skipped, since it holds no game time. The
     /// fraction of real time the game ran at, when this is the moment to say so.
     fn look(&mut self, wall_us: u64, game_us: u64, paused: bool) -> Option<f64> {
+        self.paused |= paused;
         let window = wall_us.saturating_sub(self.wall_us);
         if window < 5_000_000 {
             return None;
         }
         let ran = game_us.saturating_sub(self.game_us);
         (self.wall_us, self.game_us) = (wall_us, game_us);
-        if paused {
+        if std::mem::take(&mut self.paused) {
             self.behind = 0;
             return None;
         }
@@ -1448,6 +1453,15 @@ mod tests {
         assert_eq!(lag.look(15_000_000, 0, true), None);
         // Nothing was counted: it takes two real windows after the menu to say anything.
         assert_eq!(lag.look(20_000_000, 3_000_000, false), None);
+    }
+
+    #[test]
+    fn a_pause_seen_by_a_check_too_early_to_close_the_window_still_counts() {
+        let mut lag = Lag::new();
+        assert_eq!(lag.look(3_000_000, 0, true), None);
+        assert_eq!(lag.look(5_000_000, 1_000_000, false), None);
+        assert_eq!(lag.look(10_000_000, 4_000_000, false), None);
+        assert!(lag.look(15_000_000, 6_000_000, false).is_some());
     }
 
     #[test]
