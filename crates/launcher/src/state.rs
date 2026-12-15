@@ -74,6 +74,8 @@ pub struct Launcher {
     pub status: Option<String>,
     /// What runs in the background, if anything: nothing else is started meanwhile.
     pub working: Option<Work>,
+    /// The window was asked to close while work ran: it closes when the work is done.
+    closing: bool,
     /// Whether the folder is the game as it comes off the console, which a tool can decrypt.
     console: bool,
     /// The update file of the game, which the translation's patch is applied to, when the folder is the game.
@@ -103,6 +105,7 @@ impl Launcher {
             notice: None,
             status: None,
             working: None,
+            closing: false,
             console: false,
             update: None,
             decrypt_named: None,
@@ -245,9 +248,26 @@ impl Launcher {
         self.working.is_none() && !self.playing
     }
 
-    /// The folder is the game as it comes off the console. Whether it can be decrypted is `can_decrypt`.
-    pub fn is_console(&self) -> bool {
-        self.console
+    /// The folder is the console's, nothing runs, and there is no tool to decrypt it with.
+    pub fn missing_tool(&self) -> bool {
+        self.idle() && self.console && self.decrypt_tool().is_none()
+    }
+
+    /// The window was asked to close. True when it may; while work runs it may not, since closing would leave a partial
+    /// copy behind, and it closes when the work is done (`closing`).
+    pub fn may_close(&mut self) -> bool {
+        if self.working.is_none() {
+            return true;
+        }
+        self.closing = true;
+        self.notice = None;
+        self.status = Some("The window closes when this is done.".to_string());
+        false
+    }
+
+    /// The window was asked to close while work ran, and the work is done now.
+    pub fn closing(&self) -> bool {
+        self.closing && self.working.is_none()
     }
 
     pub fn can_decrypt(&self) -> bool {
@@ -317,6 +337,10 @@ impl Launcher {
     pub fn finish(&mut self, done: Done) {
         self.working = None;
         self.status = None;
+        // The window was asked to close meanwhile: there is nothing left to tell.
+        if self.closing {
+            return;
+        }
         match (done.work, done.result) {
             (work, Err(why)) => {
                 self.notice = Some(match work {
@@ -326,6 +350,7 @@ impl Launcher {
                 });
             }
             (Work::Translating, Ok(_)) => {
+                self.notice = None;
                 self.status = Some("Spanish installed. Choose it in the menu (F1).".to_string());
             }
             (work, Ok((game, note))) => {
@@ -597,10 +622,7 @@ mod tests {
         let (data, console) = (scratch("dec-data"), console_folder("dec-console"));
         let mut launcher = Launcher::open(data.join("settings.txt"), None);
         launcher.choose(console.clone());
-        assert!(
-            launcher.is_console() && !launcher.can_decrypt(),
-            "no tool yet"
-        );
+        assert!(launcher.console && !launcher.can_decrypt(), "no tool yet");
         assert!(launcher.decrypt_job().is_none());
         with_tool(&mut launcher);
         assert!(launcher.can_decrypt());
@@ -733,5 +755,53 @@ mod tests {
         std::fs::create_dir_all(&destination).unwrap();
         std::fs::write(destination.join("NinPriPatch.cpk"), b"x").unwrap();
         assert!(launcher.spanish() && !launcher.can_translate());
+    }
+
+    #[test]
+    fn closing_the_window_waits_for_the_work_that_runs() {
+        let (data, game) = (scratch("close-data"), scratch("close-game"));
+        gamedir::make_game(&game);
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        assert!(launcher.may_close(), "nothing runs: it closes");
+        launcher.use_bundle_folder(Some(data.join("app").join("game")));
+        launcher.choose(game);
+        launcher.move_job().unwrap();
+        assert!(!launcher.may_close(), "a move is running");
+        assert!(!launcher.closing(), "not before the work is done");
+        launcher.finish(Done {
+            work: Work::Moving,
+            result: Err("no".to_string()),
+        });
+        assert!(launcher.closing(), "now it is");
+    }
+
+    #[test]
+    fn the_missing_tool_is_told_only_when_nothing_runs() {
+        let (data, console) = (scratch("mt-data"), console_folder("mt-console"));
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.choose(console);
+        assert!(launcher.missing_tool());
+        with_tool(&mut launcher);
+        assert!(!launcher.missing_tool());
+        launcher.decrypt_job().unwrap();
+        // The tool is running: it is there, and the screen must not say it is not.
+        assert!(!launcher.missing_tool() && !launcher.can_decrypt());
+    }
+
+    #[test]
+    fn a_finished_translation_clears_the_notice_that_was_waiting() {
+        let (data, game) = (scratch("tn-data"), scratch("tn-game"));
+        gamedir::make_game(&game);
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.choose(game.clone());
+        launcher.translate_job(scratch("tn-patch")).unwrap();
+        // Enter during the work told the player there was nothing to play.
+        launcher.notice = Some("There is no game to play yet".to_string());
+        launcher.finish(Done {
+            work: Work::Translating,
+            result: Ok((game, None)),
+        });
+        assert!(launcher.notice.is_none());
+        assert!(launcher.status.is_some());
     }
 }

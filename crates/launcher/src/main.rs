@@ -210,7 +210,13 @@ impl ApplicationHandler<Event> for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if self.launcher.may_close() {
+                    event_loop.exit();
+                } else {
+                    self.redraw();
+                }
+            }
             WindowEvent::RedrawRequested
             | WindowEvent::Resized(_)
             | WindowEvent::ScaleFactorChanged { .. } => {
@@ -237,10 +243,14 @@ impl ApplicationHandler<Event> for App {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
         let ended = match event {
             Event::Worked(done) => {
                 self.launcher.finish(done);
+                if self.launcher.closing() {
+                    event_loop.exit();
+                    return;
+                }
                 self.redraw();
                 return;
             }

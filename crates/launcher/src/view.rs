@@ -254,7 +254,7 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
             GREY,
             "Decrypt runs your tool; it takes a few minutes.".to_string(),
         ));
-    } else if launcher.is_console() {
+    } else if launcher.missing_tool() {
         hints.push((
             BAD,
             "Set MURAMASA_DECRYPT to a decrypting tool.".to_string(),

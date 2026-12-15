@@ -44,8 +44,9 @@ pub(crate) fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(&b) || b.starts_with(&a)
 }
 
-/// Runs `tool` on `console`, leaving the decrypted game in `out`. On failure `out` is removed and the reason is
-/// short enough for the screen.
+/// Runs `tool` on `console`, leaving the decrypted game in `out`. The tool writes beside `out`, and only a game that
+/// passes the check replaces what was in `out`: on failure the old content is as it was, and the reason is short enough
+/// for the screen.
 pub fn run(tool: &Path, console: &Path, out: &Path) -> Result<(), String> {
     // Before anything is deleted: the output is emptied first, so it must not be (or hold) the source.
     if overlap(console, out) {
@@ -55,17 +56,24 @@ pub fn run(tool: &Path, console: &Path, out: &Path) -> Result<(), String> {
             console.display()
         ));
     }
-    let _ = std::fs::remove_dir_all(out);
-    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let staging = out.with_file_name(format!(
+        ".{}.decrypting.{}",
+        out.file_name()
+            .map_or_else(|| "game".into(), |n| n.to_string_lossy()),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)
+        .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
     let done = Command::new(tool)
         .arg(console)
-        .arg(out)
+        .arg(&staging)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("cannot run {}: {e}", tool.display()));
-    let result = done.and_then(|done| {
+    let checked = done.and_then(|done| {
         if !done.status.success() {
             let said = String::from_utf8_lossy(&done.stderr);
             let last = said.lines().rev().find(|l| !l.trim().is_empty());
@@ -75,17 +83,27 @@ pub fn run(tool: &Path, console: &Path, out: &Path) -> Result<(), String> {
                 last.map(|l| format!(": {l}")).unwrap_or_default()
             ));
         }
-        match inspect(out) {
+        match inspect(&staging) {
             Found::Ready(_) => Ok(()),
             other => Err(format!(
                 "the tool finished but its output is not a game that can run ({other:?})"
             )),
         }
     });
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(out);
+    if let Err(why) = checked {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(why);
     }
-    result
+    // The new game is good: only now does it take the place of the old one. If it cannot be put there, it stays
+    // where it is, since it is the only copy that passed.
+    let _ = std::fs::remove_dir_all(out);
+    std::fs::rename(&staging, out).map_err(|e| {
+        format!(
+            "cannot put the decrypted game in {} (it is left in {}): {e}",
+            out.display(),
+            staging.display()
+        )
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -134,7 +152,11 @@ mod tests {
         let out = d.join("out");
         let _ = run(&t, &src, &out);
         let said = std::fs::read_to_string(d.join("args")).unwrap();
-        assert_eq!(said.trim(), format!("{}|{}", src.display(), out.display()));
+        // The tool writes beside the output, which is only replaced by a game that passes.
+        let (given_src, given_out) = said.trim().split_once('|').unwrap();
+        assert_eq!(given_src, src.display().to_string());
+        assert_eq!(Path::new(given_out).parent(), Some(d.as_path()));
+        assert_ne!(Path::new(given_out), out);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -149,6 +171,45 @@ mod tests {
         let why = run(&t, &d.join("console"), &out).unwrap_err();
         assert!(why.contains("no key found"), "{why}");
         assert!(!out.exists(), "a failed output is not kept");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_game_already_in_the_output_survives_a_tool_that_fails() {
+        let d = dir("keep");
+        let out = d.join("out");
+        gamedir::make_game(&out);
+        for t in [
+            tool(&d, "mkdir -p \"$2/x\"; exit 3"),
+            tool(&d, "exit 0"),
+            d.join("no-such-tool"),
+        ] {
+            assert!(run(&t, &d.join("console"), &out).is_err());
+            assert!(
+                matches!(inspect(&out), Found::Ready(_)),
+                "the game was kept"
+            );
+        }
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().collect();
+        assert!(
+            left.iter()
+                .all(|e| !e.file_name().to_string_lossy().contains("decrypting")),
+            "no staging folder is left behind"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_game_that_passes_takes_the_place_of_the_old_one() {
+        let d = dir("replace");
+        let (out, model) = (d.join("out"), d.join("model"));
+        gamedir::make_game(&model);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("old"), b"old").unwrap();
+        let t = tool(&d, &format!("cp -R '{}'/. \"$2\"", model.display()));
+        assert_eq!(run(&t, &d.join("console"), &out), Ok(()));
+        assert!(matches!(inspect(&out), Found::Ready(_)));
+        assert!(!out.join("old").exists(), "the old content is replaced");
         let _ = std::fs::remove_dir_all(&d);
     }
 
