@@ -13,6 +13,7 @@ render = { path = "../render" }
 sce = { path = "../sce" }
 gamedir = { path = "../gamedir" }
 paint = { path = "../paint" }
+provision = { path = "../provision" }
 gpu = { path = "../gpu" }
 wgpu = "30"
 winit = "0.30"
@@ -21,9 +22,6 @@ cpal = "0.18"
 ab_glyph = "0.2.32"
 gilrs = "0.11"
 png = "0.18"
-# The translators' patch: a zip (LZMA) holding an xdelta, applied to the user's own file. Pure Rust, nothing to install.
-zip = { version = "9", default-features = false, features = ["lzma"] }
-oxidelta = { version = "0.1.4", default-features = false, features = ["adler32", "lzma-secondary", "zlib-secondary"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

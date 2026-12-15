@@ -1,0 +1,13 @@
+[package]
+name = "provision"
+version = "0.0.1"
+description = "Getting the user's own game ready: decrypting it with the user's tool, moving it into the application, installing the Spanish translation"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+gamedir = { path = "../gamedir" }
+# The translators' patch: a zip (LZMA) holding an xdelta, applied to the user's own file. Pure Rust, nothing to install.
+zip = { version = "9", default-features = false, features = ["lzma"] }
+oxidelta = { version = "0.1.4", default-features = false, features = ["adler32", "lzma-secondary", "zlib-secondary"] }

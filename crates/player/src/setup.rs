@@ -159,7 +159,7 @@ impl Setup {
                     lines.push((Tone::Plain, "No add-on content (optional).".to_string()));
                 }
                 if self.spanish && self.working.is_none() {
-                    lines.push((Tone::Good, crate::translation::CREDIT_SHORT.to_string()));
+                    lines.push((Tone::Good, provision::translation::CREDIT_SHORT.to_string()));
                 }
                 if self.working == Some(Work::Translating) {
                     lines.push((
@@ -172,7 +172,7 @@ impl Setup {
                         "T adds the Spanish translation (Muramasa Team); the patch is at"
                             .to_string(),
                     ));
-                    lines.push((Tone::Plain, crate::translation::PAGE.to_string()));
+                    lines.push((Tone::Plain, provision::translation::PAGE.to_string()));
                 }
                 if self.working == Some(Work::Moving) {
                     lines.push((

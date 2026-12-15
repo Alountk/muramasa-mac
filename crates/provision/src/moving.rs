@@ -4,7 +4,7 @@
 //! at any step leaves the original as it was.
 
 use crate::decrypt::overlap;
-use crate::install::{inspect, Found};
+use gamedir::{inspect, Found};
 use std::path::{Path, PathBuf};
 
 /// A file of the game as the move sees it.
@@ -166,7 +166,7 @@ mod tests {
     fn the_game_is_in_place_and_the_original_is_gone() {
         let d = dir("ok");
         let source = d.join("source");
-        crate::install::make_game(&source);
+        gamedir::make_game(&source);
         std::fs::write(source.join("app0/extra.txt"), b"all of it").unwrap();
         let dest = d.join("App.app/Contents/Resources/game");
         assert_eq!(move_into(&source, &dest), Ok(None));
@@ -188,7 +188,7 @@ mod tests {
     fn a_pipe_in_the_game_is_refused_instead_of_waited_for() {
         let d = dir("fifo");
         let source = d.join("source");
-        crate::install::make_game(&source);
+        gamedir::make_game(&source);
         let made = std::process::Command::new("mkfifo")
             .arg(source.join("app0/pipe"))
             .status()
@@ -205,7 +205,7 @@ mod tests {
     fn a_game_named_like_a_staging_folder_is_moved_and_never_deleted_early() {
         let d = dir("names");
         let source = d.join(".game.new");
-        crate::install::make_game(&source);
+        gamedir::make_game(&source);
         let old = d.join(".game.old");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("mine"), b"not ours to delete").unwrap();
@@ -223,7 +223,7 @@ mod tests {
     fn an_original_that_changed_while_it_was_copied_is_kept() {
         let d = dir("changed");
         let source = d.join("source");
-        crate::install::make_game(&source);
+        gamedir::make_game(&source);
         let copied = listing(&source).unwrap();
         std::fs::write(source.join("app0/notes.txt"), b"written during the copy").unwrap();
         let note = remove_original(&source, &copied).expect("it says why");
@@ -250,7 +250,7 @@ mod tests {
         let d = dir("stuck");
         let holder = d.join("holder");
         let source = holder.join("source");
-        crate::install::make_game(&source);
+        gamedir::make_game(&source);
         std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o555)).unwrap();
         let moved = move_into(&source, &d.join("dest"));
         std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -264,7 +264,7 @@ mod tests {
     fn a_game_already_there_is_replaced() {
         let d = dir("replace");
         let source = d.join("source");
-        crate::install::make_game(&source);
+        gamedir::make_game(&source);
         let dest = d.join("game");
         std::fs::create_dir_all(dest.join("stale")).unwrap();
         std::fs::write(dest.join("stale/old"), b"x").unwrap();
@@ -286,7 +286,7 @@ mod tests {
         assert!(empty.exists() && !d.join("dest").exists());
         // Overlap: inside itself, and the folder itself.
         let source = d.join("source");
-        crate::install::make_game(&source);
+        gamedir::make_game(&source);
         for dest in [source.clone(), source.join("inside"), d.clone()] {
             assert!(move_into(&source, &dest)
                 .unwrap_err()

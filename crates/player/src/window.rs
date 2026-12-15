@@ -741,7 +741,7 @@ impl App {
         let Some(setup) = &mut self.setup else {
             return;
         };
-        setup.use_tool(crate::decrypt::configured(
+        setup.use_tool(provision::decrypt::configured(
             self.decrypt_env.clone(),
             self.config
                 .settings_file
@@ -758,7 +758,7 @@ impl App {
     /// installed it while another folder was on the screen.
     fn refresh_spanish(&mut self) {
         let installed = self.config.settings_file.as_deref().is_some_and(|f| {
-            crate::translation::folder(f)
+            provision::translation::folder(f)
                 .join("NinPriPatch.cpk")
                 .is_file()
         });
@@ -789,7 +789,7 @@ impl App {
         );
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let done = crate::decrypt::run(&tool, &folder, &out).map(|()| (out, None));
+            let done = provision::decrypt::run(&tool, &folder, &out).map(|()| (out, None));
             let _ = send.send((folder, done));
         });
         self.decrypting = Some(receive);
@@ -811,7 +811,7 @@ impl App {
         let (folder, inside) = (folder.to_path_buf(), inside.to_path_buf());
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let done = crate::moving::move_into(&folder, &inside).map(|note| (inside, note));
+            let done = provision::moving::move_into(&folder, &inside).map(|note| (inside, note));
             let _ = send.send((folder, done));
         });
         self.decrypting = Some(receive);
@@ -834,12 +834,12 @@ impl App {
         ) else {
             return false;
         };
-        let (game, destination) = (game.to_path_buf(), crate::translation::folder(file));
+        let (game, destination) = (game.to_path_buf(), provision::translation::folder(file));
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let done = crate::translation::install(&patch_folder, &source, &destination)
+            let done = provision::translation::install(&patch_folder, &source, &destination)
                 .map(|()| {
-                    eprintln!("-- Spanish installed. {}", crate::translation::CREDIT);
+                    eprintln!("-- Spanish installed. {}", provision::translation::CREDIT);
                     let note = "Spanish installed. Choose it in the menu (F1).".to_string();
                     (game.clone(), Some(note))
                 })
@@ -1628,7 +1628,7 @@ mod tests {
         std::fs::write(&update, &original).unwrap();
         let mut spanish = original.clone();
         spanish[50..60].copy_from_slice(b"traducido!");
-        let patch = crate::translation::make_patch(&dir, &original, &spanish);
+        let patch = provision::translation::make_patch(&dir, &original, &spanish);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         app.config.settings_file = Some(dir.join("data").join("settings.txt"));
         app.setup = Some(crate::setup::Setup::default());
@@ -1697,7 +1697,7 @@ mod tests {
             .map(|i| (i.wrapping_mul(2654435761) >> 24) as u8)
             .collect();
         std::fs::write(a.join("patch0/NinPriPatch.cpk"), &original).unwrap();
-        let patch = crate::translation::make_patch(&dir, &original, &original);
+        let patch = provision::translation::make_patch(&dir, &original, &original);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         app.config.settings_file = Some(dir.join("data").join("settings.txt"));
         app.setup = Some(crate::setup::Setup::default());

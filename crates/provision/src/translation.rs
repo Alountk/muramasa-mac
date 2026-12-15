@@ -94,8 +94,9 @@ fn staging(destination: &Path) -> Result<(PathBuf, std::fs::File), String> {
     ))
 }
 
-#[cfg(test)]
-pub(crate) fn make_patch(dir: &Path, from: &[u8], to: &[u8]) -> PathBuf {
+/// A patch folder made from `from` to `to`, for the tests of this crate and of those that use it.
+#[doc(hidden)]
+pub fn make_patch(dir: &Path, from: &[u8], to: &[u8]) -> PathBuf {
     use std::io::Write;
     let folder = dir.join("patch");
     let archive = folder.join(ARCHIVE);
