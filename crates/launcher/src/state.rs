@@ -31,6 +31,8 @@ pub struct Launcher {
     pub check: Option<Check>,
     /// The add-on content the player will give the game: the folder chosen by hand, else the one found in the game's.
     pub addcont: Option<PathBuf>,
+    /// What `MURAMASA_ADDCONT` names, which the player gives the game before any other folder.
+    addcont_named: Option<PathBuf>,
     /// Something to tell the player of the launcher after an action, such as why the game could not start.
     pub notice: Option<String>,
     /// While the game runs the window is hidden and Play does nothing.
@@ -50,6 +52,7 @@ impl Launcher {
             folder: None,
             check: None,
             addcont: None,
+            addcont_named: None,
             notice: None,
             playing: false,
             bundle: bundled.clone(),
@@ -83,7 +86,16 @@ impl Launcher {
             Some(Found::Ready(game)) => Some(game),
             _ => None,
         };
-        self.addcont = addcont(&self.settings_file, game.as_ref());
+        self.addcont = self
+            .addcont_named
+            .clone()
+            .or_else(|| addcont(&self.settings_file, game.as_ref()));
+    }
+
+    /// The add-on folder the environment names, which the player prefers to any other.
+    pub fn name_addcont(&mut self, folder: Option<PathBuf>) {
+        self.addcont_named = folder;
+        self.refresh_addcont();
     }
 
     /// Takes `folder` as the add-on content, which the player finds again in the file kept beside the settings.
@@ -94,6 +106,11 @@ impl Launcher {
             return;
         }
         match remember_addcont(&self.settings_file, &folder) {
+            Ok(()) if self.addcont_named.is_some() => {
+                self.notice = Some(
+                    "MURAMASA_ADDCONT is set, so the game gets that folder instead".to_string(),
+                );
+            }
             Ok(()) => self.notice = None,
             Err(e) => self.notice = Some(format!("Could not keep the add-on folder: {e}")),
         }
@@ -344,5 +361,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&inside);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn the_add_on_folder_the_environment_names_is_the_one_shown() {
+        let parent = scratch("addons-env");
+        let (named, chosen) = (parent.join("named"), parent.join("chosen"));
+        std::fs::create_dir_all(chosen.join("OBOROMURAMASAPK1")).unwrap();
+        let mut launcher = Launcher::open(parent.join("settings.txt"), None);
+        launcher.name_addcont(Some(named.clone()));
+        assert_eq!(launcher.addcont, Some(named.clone()));
+        launcher.choose_addcont(chosen.clone());
+        assert_eq!(launcher.addcont, Some(named), "what the player will mount");
+        assert!(launcher
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("MURAMASA_ADDCONT"));
+        assert_eq!(
+            gamedir::remembered_addcont(launcher.settings_file()),
+            Some(chosen.clone()),
+            "the choice is kept for when the variable is gone"
+        );
+        launcher.name_addcont(None);
+        assert_eq!(launcher.addcont, Some(chosen));
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }

@@ -231,14 +231,16 @@ fn main() {
     let event_loop = EventLoop::<Event>::with_user_event()
         .build()
         .expect("an event loop");
+    let mut launcher = Launcher::open(
+        settings,
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| gamedir::bundle_game_folder(&exe))
+            .filter(|folder| matches!(gamedir::inspect(folder), gamedir::Found::Ready(_))),
+    );
+    launcher.name_addcont(std::env::var_os("MURAMASA_ADDCONT").map(PathBuf::from));
     let mut app = App {
-        launcher: Launcher::open(
-            settings,
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| gamedir::bundle_game_folder(&exe))
-                .filter(|folder| matches!(gamedir::inspect(folder), gamedir::Found::Ready(_))),
-        ),
+        launcher,
         font,
         logo,
         proxy: event_loop.create_proxy(),
