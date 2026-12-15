@@ -51,8 +51,11 @@ fn carry_addcont(
     match gamedir::remember_addcont(settings, &inside.join(relative)) {
         Ok(()) => note,
         Err(e) => {
-            // The window may close before anyone reads the note: the log keeps it.
-            eprintln!("-- the add-on folder chosen could not be kept after the move: {e}");
+            // The window may close before anyone reads the note: the log beside the settings keeps it.
+            crate::play::note(
+                &settings.with_file_name("launcher.log"),
+                &format!("-- the add-on folder chosen could not be kept after the move: {e}"),
+            );
             let lost = format!("The add-on folder you chose could not be kept ({e}): choose it again with Add-ons.");
             Some(note.map_or(lost.clone(), |note| format!("{note} {lost}")))
         }
@@ -127,6 +130,18 @@ mod tests {
             "{told}"
         );
         assert!(told.contains("choose it again with Add-ons"), "{told}");
+        // Where the settings can be written but the choice cannot be kept, the log says so too.
+        let data = scratch("dlc-log");
+        std::fs::create_dir_all(data.join("addcont.txt")).unwrap();
+        let told = carry_addcont(
+            &data.join("settings.txt"),
+            &dir,
+            Some(PathBuf::from("custom-dlc")),
+            None,
+        );
+        assert!(told.is_some());
+        let log = std::fs::read_to_string(data.join("launcher.log")).unwrap();
+        assert!(log.contains("could not be kept after the move"), "{log}");
         // Nothing chosen inside the game: nothing to keep, and the move's word is as it was.
         assert_eq!(
             carry_addcont(&settings, &dir, None, Some("x".to_string())),
