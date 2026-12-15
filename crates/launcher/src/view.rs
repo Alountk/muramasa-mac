@@ -46,6 +46,10 @@ const ADDONS_AT: Rect = Rect::new(640.0, 442.0, 120.0, 52.0);
 const PLAY_AT: Rect = Rect::new(800.0, 620.0, 312.0, 70.0);
 const DO_AT: Rect = Rect::new(68.0, 510.0, 240.0, 44.0);
 const TRANSLATE_AT: Rect = Rect::new(324.0, 510.0, 240.0, 44.0);
+/// The rows of hints under the buttons start here and are this far apart.
+const HINTS_TOP: f32 = 584.0;
+const HINT_STEP: f32 = 22.0;
+const LINK: [u8; 4] = [0x7A, 0xB0, 0xF0, 255];
 const REPORT_AT: Rect = Rect::new(68.0, 690.0, 220.0, 36.0);
 
 /// Where a tab is: they end at the panel's right edge, side by side, resting on it.
@@ -71,6 +75,18 @@ pub enum Hit {
     Decrypt,
     Move,
     Translate,
+    /// The line that says where the Spanish patch is: it opens that page in the browser.
+    Page,
+}
+
+/// Where the line with the patch's page is, when there is one: it follows the hint of the first button, if any.
+fn page_at(launcher: &Launcher) -> Option<Rect> {
+    if !launcher.can_translate() {
+        return None;
+    }
+    let after_hint = launcher.can_decrypt() || launcher.missing_tool() || launcher.can_move();
+    let row = usize::from(after_hint) as f32;
+    Some(Rect::new(68.0, HINTS_TOP + HINT_STEP * row - 4.0, 760.0, HINT_STEP))
 }
 
 /// What is at the point (`x`, `y`) of the window, in logical points.
@@ -89,6 +105,7 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
         Tab::Game if DO_AT.holds(x, y) && launcher.can_decrypt() => Some(Hit::Decrypt),
         Tab::Game if DO_AT.holds(x, y) && launcher.can_move() => Some(Hit::Move),
         Tab::Game if TRANSLATE_AT.holds(x, y) && launcher.can_translate() => Some(Hit::Translate),
+        Tab::Game if page_at(launcher).is_some_and(|r| r.holds(x, y)) => Some(Hit::Page),
         Tab::Game if BROWSE_AT.holds(x, y) => Some(Hit::Browse),
         Tab::Game if ADDONS_AT.holds(x, y) => Some(Hit::Addons),
         Tab::Game if PLAY_AT.holds(x, y) => Some(Hit::Play),
@@ -265,15 +282,19 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
     }
     if launcher.can_translate() {
         button(pen, TRANSLATE_AT, "Add Spanish");
+        // A link: clicking the line opens the page.
         hints.push((
-            GREY,
-            format!("The Spanish patch is at {}", provision::translation::PAGE),
+            LINK,
+            format!(
+                "Spanish patch (the 7z): {}  (click to open)",
+                provision::translation::PAGE
+            ),
         ));
     } else if launcher.spanish() && launcher.can_play() {
         hints.push((GOOD, provision::translation::CREDIT_SHORT.to_string()));
     }
     for (i, (colour, text)) in hints.iter().enumerate() {
-        pen.line(68.0, 584.0 + 22.0 * i as f32, 16.0, 692.0, *colour, text);
+        pen.line(68.0, HINTS_TOP + HINT_STEP * i as f32, 16.0, 692.0, *colour, text);
     }
 
     if let Some(notice) = &launcher.notice {
@@ -440,6 +461,10 @@ mod tests {
         assert_eq!(hit(&launcher, x, y), Some(Hit::Move));
         let (x, y) = at(TRANSLATE_AT);
         assert_eq!(hit(&launcher, x, y), Some(Hit::Translate));
+        // The patch's page is a link: on the second row, under the move's hint.
+        let page = page_at(&launcher).expect("the line is there to translate");
+        assert_eq!(hit(&launcher, page.x + 10.0, page.y + 10.0), Some(Hit::Page));
+        assert!(page.y > HINTS_TOP + HINT_STEP - 6.0, "the move's hint is above it");
         // While it runs, none of them is there to press.
         launcher.working = Some(crate::state::Work::Moving);
         let (x, y) = at(DO_AT);

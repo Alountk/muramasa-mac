@@ -23,13 +23,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/player "$app/Contents/MacOS/player"
 cp target/release/launcher "$app/Contents/MacOS/launcher"
 
-# The icon: the project's own picture, at the sizes macOS asks for.
+# The icon (made by scripts/make-app-icon.swift from the logo): the project's own picture, at the sizes macOS asks for.
 icons="$(mktemp -d)/MuramasaMac.iconset"
 mkdir -p "$icons"
 for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" crates/player/assets/icon.png --out "$icons/icon_${size}x${size}.png" >/dev/null
+    sips -z "$size" "$size" crates/player/assets/app-icon.png --out "$icons/icon_${size}x${size}.png" >/dev/null
     double=$((size * 2))
-    sips -z "$double" "$double" crates/player/assets/icon.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+    sips -z "$double" "$double" crates/player/assets/app-icon.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/MuramasaMac.icns"
 rm -rf "$(dirname "$icons")"

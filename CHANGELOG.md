@@ -3,6 +3,14 @@
 All notable changes, newest first, grouped by the day they were merged. The project has no versioned releases yet;
 each entry names the pull request. The commit history (`git log`) has the rest.
 
+## 2026-12-16
+
+- "Add Spanish" takes the 7z the Muramasa Team's page gives, as it comes: the launcher asks for that file and reads the
+  patch out of it in memory (the folder it unpacks to still works in `provision`). Nothing is unpacked on disk.
+- The patch's page in the Game page is a link: clicking the line opens it in the browser.
+- The app's icon is the logo alone, large, on a white rounded square (`scripts/make-app-icon.swift` makes
+  `crates/player/assets/app-icon.png`), so that macOS does not frame it in grey.
+
 ## 2026-12-15
 
 - `scripts/bundle.sh` builds both programs into the app: the launcher is what the app opens (`CFBundleExecutable`) and

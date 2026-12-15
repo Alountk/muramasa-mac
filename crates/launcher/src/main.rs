@@ -108,10 +108,17 @@ impl App {
                 let job = self.launcher.move_job();
                 self.start(job);
             }
+            Some(Hit::Page) => {
+                (self.launcher.notice, self.launcher.status) =
+                    match report::open(provision::translation::PAGE) {
+                        Ok(()) => (None, Some("The page is open in your browser.".to_string())),
+                        Err(e) => (Some(format!("Could not open the browser: {e}")), None),
+                    };
+            }
             Some(Hit::Translate) => {
                 if self.launcher.can_translate() {
-                    if let Some(patch) = choose_folder(
-                        "Choose the folder of the Spanish patch, the one downloaded from the Muramasa Team's page",
+                    if let Some(patch) = choose_file(
+                        "Choose the Spanish patch, the 7z downloaded from the Muramasa Team's page",
                     ) {
                         let job = self.launcher.translate_job(patch);
                         self.start(job);
@@ -282,6 +289,18 @@ fn choose_folder(prompt: &str) -> Option<PathBuf> {
     let text = String::from_utf8(out.stdout).ok()?;
     let text = text.trim_end_matches('\n');
     (out.status.success() && !text.is_empty()).then(|| PathBuf::from(text.trim_end_matches('/')))
+}
+
+/// Asks for a file with the system's own dialog (the 7z of the patch). `None` when it was cancelled.
+fn choose_file(prompt: &str) -> Option<PathBuf> {
+    let script = format!("POSIX path of (choose file with prompt \"{prompt}\")");
+    let out = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let text = text.trim_end_matches('\n');
+    (out.status.success() && !text.is_empty()).then(|| PathBuf::from(text))
 }
 
 fn main() {
