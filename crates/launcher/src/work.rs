@@ -18,9 +18,7 @@ pub fn run(job: Job) -> Done {
             result: provision::moving::move_into(&folder, &inside).map(|note| {
                 // The add-on folder chosen by hand was inside the game: it is where the game is now, and the choice
                 // follows it before anything else can end the program.
-                if let Some(relative) = addcont {
-                    let _ = gamedir::remember_addcont(&settings, &inside.join(relative));
-                }
+                let note = carry_addcont(&settings, &inside, addcont, note);
                 (inside, note)
             }),
         },
@@ -36,6 +34,26 @@ pub fn run(job: Job) -> Done {
                 (game, None)
             }),
         },
+    }
+}
+
+/// Keeps the add-on folder chosen by hand pointing at its files after the game moved to `inside`. The move is done
+/// whatever happens here, so a failure to keep the choice is told in the note, after any word the move had.
+fn carry_addcont(
+    settings: &std::path::Path,
+    inside: &std::path::Path,
+    relative: Option<std::path::PathBuf>,
+    note: Option<String>,
+) -> Option<String> {
+    let Some(relative) = relative else {
+        return note;
+    };
+    match gamedir::remember_addcont(settings, &inside.join(relative)) {
+        Ok(()) => note,
+        Err(e) => {
+            let lost = format!("The add-on folder you chose could not be kept ({e}): choose it again with Add-ons.");
+            Some(note.map_or(lost.clone(), |note| format!("{note} {lost}")))
+        }
     }
 }
 
@@ -85,6 +103,32 @@ mod tests {
             gamedir::remembered_addcont(&settings),
             Some(to.join("custom-dlc")),
             "the choice points where the add-ons are now"
+        );
+    }
+
+    #[test]
+    fn an_add_on_choice_that_cannot_be_kept_is_told_after_the_moves_own_word() {
+        let dir = scratch("dlc-lost");
+        // Settings under a file, not a folder: nothing can be written there.
+        let file = dir.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let settings = file.join("settings.txt");
+        let told = carry_addcont(
+            &settings,
+            &dir,
+            Some(PathBuf::from("custom-dlc")),
+            Some("The original stays.".to_string()),
+        )
+        .unwrap();
+        assert!(
+            told.starts_with("The original stays. The add-on folder"),
+            "{told}"
+        );
+        assert!(told.contains("choose it again with Add-ons"), "{told}");
+        // Nothing chosen inside the game: nothing to keep, and the move's word is as it was.
+        assert_eq!(
+            carry_addcont(&settings, &dir, None, Some("x".to_string())),
+            Some("x".to_string())
         );
     }
 

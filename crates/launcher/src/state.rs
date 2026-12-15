@@ -311,6 +311,19 @@ impl Launcher {
             return None;
         }
         let (folder, inside) = (self.folder.clone()?, self.inside.clone()?);
+        // The player gives the game the folder the environment names before any other, and that variable cannot be
+        // changed from here: a folder inside the game would be gone after the move.
+        if self
+            .addcont_named
+            .as_deref()
+            .is_some_and(|named| named.starts_with(&folder))
+        {
+            self.notice = Some(
+                "MURAMASA_ADDCONT names a folder inside the game, which the move would delete: change it first"
+                    .to_string(),
+            );
+            return None;
+        }
         self.begin(
             Work::Moving,
             "Moving the game into the app: this can take a minute.",
@@ -769,6 +782,26 @@ mod tests {
             panic!("a move job");
         };
         assert_eq!(addcont, None);
+    }
+
+    #[test]
+    fn a_move_is_refused_when_the_environment_names_an_add_on_folder_inside_the_game() {
+        let (data, game, outside) = (scratch("env-data"), scratch("env-game"), scratch("env-dlc"));
+        gamedir::make_game(&game);
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.use_bundle_folder(Some(data.join("app").join("game")));
+        launcher.choose(game.clone());
+        launcher.name_addcont(Some(game.join("custom-dlc")));
+        assert!(launcher.move_job().is_none() && launcher.working.is_none());
+        let said = launcher.notice.clone().unwrap();
+        assert!(
+            said.contains("MURAMASA_ADDCONT") && said.contains("change it first"),
+            "{said}"
+        );
+        assert!(game.exists(), "nothing was touched");
+        // A folder outside the game is no reason to refuse.
+        launcher.name_addcont(Some(outside));
+        assert!(launcher.move_job().is_some());
     }
 
     #[test]
