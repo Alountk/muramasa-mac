@@ -1,0 +1,29 @@
+# Launcher: the installer and the settings move out of the player into a launcher, as in OpenCrown
+
+Objective: a launcher program (new crate) holds everything about installing and configuring; the player stays the clean
+runner of the game, keeping the in-game menu. Branch: one `feat/launcher-*` branch per task. Delivery strategy:
+`ask-on-risk`. Test runner: `cargo fmt --check; cargo test -q -p <crate>; cargo clippy -q -p <crate> --all-targets`.
+Engram mirror (`odd/launcher/tasks`): pending (Engram write is ambiguous_project in this workspace).
+
+## Specs
+
+- S1: "me gustaria que el launcher lo tuviera todo como en opencrown, pero no quiero perder el menu que hicimos dentro del juego."
+- S2: "he pensado en que es mejor que hagamos un launche como con opencrown y hagamos esta parte de instalador ahi para dejar el ejecutador del juego limpio"
+- S3: (carried from the installer) "todo encapsulado de una carpeta. si se borra la carpeta se borrar todo" — the launcher and the player live in the same `Muramasa Mac.app`.
+- S4: (carried) no keys and no decryption in the repository: the launcher runs the tool the user configures. The translation patch is never in the repository.
+- Assumptions (confirmed by the user on 2026-12-15, L4): "everything as in OpenCrown" is read as its pages that apply here: Game (choose, check, decrypt, move, translation, Play), Controls, Display (fullscreen, window size, sharp text, language), Audio (volume), Save folder. Not applied, because the project has no such thing: Online (no multiplayer), Report a Bug (no server), Update (no releases yet). The launcher is a Rust window drawn like the first-run screen (winit + wgpu, the game's menu style), not a native AppKit UI. Launcher and player share the settings file in `~/.muramasa-rust`; the launcher starts the player as a second executable in the same bundle, with no arguments: the launcher keeps the chosen folder in `game.txt` beside the settings (as the first-run screen does now) and the player finds the game there, or inside the bundle, as it already does when it is given no arguments. Its first argument stays the `eboot` path, for development. When T2 removes the first-run screen from the player, a player with no game says so and asks to open the launcher. The launcher closes when Play is pressed and opens again when the game ends, so one window shows at a time; it writes the player's output to a log.
+
+## Tasks
+
+- T1 (S1, S2, S3): `launcher` crate: window, sidebar and a Game page that chooses and checks the folder (`install::inspect`) and starts the player on Play. Inline. Pending.
+- T2 (S2, S4): move the decrypt tool, M (move into the app) and T (translation) out of the player into the Game page. The player loses `setup`, `decrypt`, `moving`, `translation` and the `zip`/`oxidelta` dependencies. Inline. Pending.
+- T3 (S1): Display, Audio and Controls pages that read and write the settings file the in-game menu uses; the in-game menu is untouched. Inline. Pending.
+- T4 (S1): Save folder page. Inline. Pending.
+- T5 (S3): `scripts/bundle.sh` builds both executables, the launcher is `CFBundleExecutable`, the game still travels in `Contents/Resources/game`. Inline. Pending.
+
+## Log
+
+- L1 (2026-12-15) "no me gusta, he pensado en que es mejor que hagamos un launche como con opencrown y hagamos esta parte de instalador ahi para dejar el ejecutador del juego limpio, no?"
+- L2 (2026-12-15) "me gustaria que el launcher lo tuviera todo como en opencrown, pero no quiero perder el menu que hicimos dentro del juego."
+- L3 (2026-12-15) Explored: OpenCrown's launcher pages are Game, Controls, Display, Online, Save Folder, Report a Bug and Update; it starts the game as another process and writes its output to a log. Our settings (`menu::Settings`): volume, fullscreen, resolution, sharp text, language, bindings.
+- L4 (2026-12-15) The user asked whether it would look like OpenCrown's launcher, "como un programa externo"; answered yes: a separate process and window that starts the game as another process. Asked whether the launcher closes on Play or stays open; the user answered "si me parece perfecto" to the proposal (close on Play, reopen when the game ends) and to the three assumptions.
