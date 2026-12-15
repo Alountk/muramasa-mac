@@ -1,5 +1,5 @@
 //! What the launcher knows and what its buttons do, apart from how it is drawn.
-use gamedir::{inspect, remember, remembered_folder, report, Found};
+use gamedir::{addcont, inspect, remember, remember_addcont, remembered_folder, report, Found};
 use std::path::{Path, PathBuf};
 
 /// The pages of the window. The others (controls, display, audio, save folder) come with their own work.
@@ -22,8 +22,6 @@ impl Tab {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Check {
     pub ready: bool,
-    /// Whether the add-on content is there, which only a game that is ready can say.
-    pub add_ons: bool,
     pub says: String,
 }
 
@@ -31,6 +29,10 @@ pub struct Launcher {
     pub tab: Tab,
     pub folder: Option<PathBuf>,
     pub check: Option<Check>,
+    /// The add-on content the player will give the game: the folder chosen by hand, else the one found in the game's.
+    pub addcont: Option<PathBuf>,
+    /// What `MURAMASA_ADDCONT` names, which the player gives the game before any other folder.
+    addcont_named: Option<PathBuf>,
     /// Something to tell the player of the launcher after an action, such as why the game could not start.
     pub notice: Option<String>,
     /// While the game runs the window is hidden and Play does nothing.
@@ -49,6 +51,8 @@ impl Launcher {
             tab: Tab::Game,
             folder: None,
             check: None,
+            addcont: None,
+            addcont_named: None,
             notice: None,
             playing: false,
             bundle: bundled.clone(),
@@ -71,14 +75,46 @@ impl Launcher {
             }
         }
         let (ready, says) = report(&folder);
-        let add_ons = matches!(inspect(&folder), Found::Ready(game) if game.addcont.is_some());
-        self.check = Some(Check {
-            ready,
-            add_ons,
-            says,
-        });
+        self.check = Some(Check { ready, says });
         self.folder = Some(folder);
         self.notice = None;
+        self.refresh_addcont();
+    }
+
+    fn refresh_addcont(&mut self) {
+        let game = match self.folder.as_deref().map(inspect) {
+            Some(Found::Ready(game)) => Some(game),
+            _ => None,
+        };
+        self.addcont = self
+            .addcont_named
+            .clone()
+            .or_else(|| addcont(&self.settings_file, game.as_ref()));
+    }
+
+    /// The add-on folder the environment names, which the player prefers to any other.
+    pub fn name_addcont(&mut self, folder: Option<PathBuf>) {
+        self.addcont_named = folder;
+        self.refresh_addcont();
+    }
+
+    /// Takes `folder` as the add-on content, which the player finds again in the file kept beside the settings.
+    pub fn choose_addcont(&mut self, folder: PathBuf) {
+        if !folder.join("OBOROMURAMASAPK1").is_dir() {
+            self.notice =
+                Some("That is not the add-on folder: OBOROMURAMASAPK1 is not in it".to_string());
+            return;
+        }
+        match remember_addcont(&self.settings_file, &folder) {
+            Ok(()) if self.addcont_named.is_some() => {
+                self.notice = Some(
+                    "MURAMASA_ADDCONT is set, so the game gets that folder instead".to_string(),
+                );
+            }
+            Ok(()) => self.notice = None,
+            Err(e) => self.notice = Some(format!("Could not keep the add-on folder: {e}")),
+        }
+        self.refresh_addcont();
     }
 
     /// Whether Play can start the game: the folder is there, checked, and it is the game.
@@ -223,14 +259,45 @@ mod tests {
     }
 
     #[test]
-    fn add_ons_are_known_from_the_folder_not_from_its_name() {
+    fn add_ons_are_found_in_the_game_folder_and_a_folder_chosen_by_hand_wins() {
         let parent = scratch("addons");
         let game = parent.join("no add-on backup");
         gamedir::make_game(&game);
-        std::fs::create_dir_all(game.join("addcont0")).unwrap();
+        let found = game.join("recomp/fs/addcont0");
+        std::fs::create_dir_all(found.join("OBOROMURAMASAPK1")).unwrap();
         let mut launcher = Launcher::open(parent.join("settings.txt"), None);
+        assert_eq!(launcher.addcont, None);
         launcher.choose(game);
-        assert!(launcher.check.as_ref().unwrap().add_ons);
+        assert_eq!(
+            launcher.addcont,
+            Some(found),
+            "the name of the folder does not matter"
+        );
+        let chosen = parent.join("mine");
+        std::fs::create_dir_all(chosen.join("OBOROMURAMASAPK1")).unwrap();
+        launcher.choose_addcont(chosen.clone());
+        assert_eq!(launcher.addcont, Some(chosen.clone()));
+        assert_eq!(launcher.notice, None);
+        // The player reads it from the file kept beside the settings.
+        assert_eq!(
+            gamedir::remembered_addcont(launcher.settings_file()),
+            Some(chosen)
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_folder_without_the_add_ons_is_refused_and_nothing_is_kept() {
+        let parent = scratch("addons-no");
+        let mut launcher = Launcher::open(parent.join("settings.txt"), None);
+        launcher.choose_addcont(parent.clone());
+        assert!(launcher
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("OBOROMURAMASAPK1"));
+        assert_eq!(launcher.addcont, None);
+        assert!(!parent.join("addcont.txt").exists());
         let _ = std::fs::remove_dir_all(&parent);
     }
 
@@ -294,5 +361,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&inside);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn the_add_on_folder_the_environment_names_is_the_one_shown() {
+        let parent = scratch("addons-env");
+        let (named, chosen) = (parent.join("named"), parent.join("chosen"));
+        std::fs::create_dir_all(chosen.join("OBOROMURAMASAPK1")).unwrap();
+        let mut launcher = Launcher::open(parent.join("settings.txt"), None);
+        launcher.name_addcont(Some(named.clone()));
+        assert_eq!(launcher.addcont, Some(named.clone()));
+        launcher.choose_addcont(chosen.clone());
+        assert_eq!(launcher.addcont, Some(named), "what the player will mount");
+        assert!(launcher
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("MURAMASA_ADDCONT"));
+        assert_eq!(
+            gamedir::remembered_addcont(launcher.settings_file()),
+            Some(chosen.clone()),
+            "the choice is kept for when the variable is gone"
+        );
+        launcher.name_addcont(None);
+        assert_eq!(launcher.addcont, Some(chosen));
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }

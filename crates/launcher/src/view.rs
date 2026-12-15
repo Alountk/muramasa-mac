@@ -41,6 +41,8 @@ impl Rect {
 const PANEL_AT: Rect = Rect::new(20.0, 190.0, 1140.0, 550.0);
 const FIELD_AT: Rect = Rect::new(68.0, 290.0, 560.0, 52.0);
 const BROWSE_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
+const ADDONS_FIELD_AT: Rect = Rect::new(68.0, 442.0, 560.0, 52.0);
+const ADDONS_AT: Rect = Rect::new(640.0, 442.0, 120.0, 52.0);
 const PLAY_AT: Rect = Rect::new(800.0, 620.0, 312.0, 70.0);
 
 /// Where a tab is: they end at the panel's right edge, side by side, resting on it.
@@ -60,6 +62,7 @@ pub fn tab_at(index: usize) -> Rect {
 pub enum Hit {
     Tab(Tab),
     Browse,
+    Addons,
     Play,
 }
 
@@ -74,6 +77,7 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
     }
     match launcher.tab {
         Tab::Game if BROWSE_AT.holds(x, y) => Some(Hit::Browse),
+        Tab::Game if ADDONS_AT.holds(x, y) => Some(Hit::Addons),
         Tab::Game if PLAY_AT.holds(x, y) => Some(Hit::Play),
         Tab::Game => None,
     }
@@ -199,12 +203,6 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
     match &launcher.check {
         Some(check) if check.ready => {
             pen.text(68.0, 378.0, 19.0, GOOD, "This is the game, ready to play.");
-            let add_ons = if check.add_ons {
-                "With add-on content."
-            } else {
-                "No add-on content (optional)."
-            };
-            pen.text(68.0, 408.0, 16.0, GREY, add_ons);
         }
         Some(check) => pen.line(68.0, 378.0, 19.0, 692.0, BAD, first_line(&check.says)),
         None => pen.text(
@@ -215,8 +213,27 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
             "Choose the folder of Muramasa Rebirth, already decrypted.",
         ),
     }
+
+    pen.text(68.0, 430.0, 16.0, GREY, "Add-on content (optional)");
+    pen.fill(ADDONS_FIELD_AT, FIELD);
+    pen.frame(ADDONS_FIELD_AT, 1.0, [0x3A, 0x3A, 0x3A, 255]);
+    let (path, colour) = match &launcher.addcont {
+        Some(folder) => (folder.display().to_string(), IVORY),
+        None => ("None found".to_string(), GREY),
+    };
+    pen.line(
+        ADDONS_FIELD_AT.x + 16.0,
+        ADDONS_FIELD_AT.y + 33.0,
+        18.0,
+        ADDONS_FIELD_AT.w - 32.0,
+        colour,
+        &path,
+    );
+    pen.frame(ADDONS_AT, 1.0, EDGE);
+    pen.centred(ADDONS_AT, 18.0, IVORY, "Add-ons");
+
     if let Some(notice) = &launcher.notice {
-        pen.line(68.0, 450.0, 19.0, 692.0, BAD, notice);
+        pen.line(68.0, 560.0, 19.0, 692.0, BAD, notice);
     }
 
     let ready = launcher.can_play();
@@ -333,6 +350,8 @@ mod tests {
         let at = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
         let (x, y) = at(BROWSE_AT);
         assert_eq!(hit(&launcher, x, y), Some(Hit::Browse));
+        let (x, y) = at(ADDONS_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Addons));
         let (x, y) = at(PLAY_AT);
         assert_eq!(hit(&launcher, x, y), Some(Hit::Play));
         let (x, y) = at(tab_at(0));

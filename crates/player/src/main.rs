@@ -103,7 +103,7 @@ fn main() {
             let modules_dir = args
                 .next()
                 .map_or_else(|| eboot.with_file_name("modules"), PathBuf::from);
-            (Some(Launch::of(eboot, modules_dir, None)), false)
+            (Some(Launch::of(eboot, modules_dir, None, None)), false)
         }
         // The game inside the application wins over the one chosen on a first run.
         None => match std::env::current_exe()
@@ -116,6 +116,9 @@ fn main() {
                     game.eboot.clone(),
                     game.modules.clone(),
                     Some(&game),
+                    settings_file
+                        .as_deref()
+                        .and_then(install::remembered_addcont),
                 )),
                 false,
             ),
@@ -239,12 +242,14 @@ struct Mounts {
 }
 
 impl Mounts {
-    /// What `MURAMASA_APP0` (a list of folders) and `MURAMASA_ADDCONT` (one) name wins; else the folders of the game
-    /// chosen on the first run, taken as they are (a colon in a folder name is not a separator).
+    /// What `MURAMASA_APP0` (a list of folders) and `MURAMASA_ADDCONT` (one) name wins; else the add-on folder chosen
+    /// by hand (`kept_addcont`) and the folders of the game chosen on the first run, taken as they are (a colon in a
+    /// folder name is not a separator).
     fn of(
         game: Option<&install::Game>,
         app0: Option<std::ffi::OsString>,
         addcont: Option<std::ffi::OsString>,
+        kept_addcont: Option<PathBuf>,
     ) -> Mounts {
         Mounts {
             app0: app0
@@ -252,6 +257,7 @@ impl Mounts {
                 .or_else(|| game.map(|g| g.app0.clone())),
             addcont: addcont
                 .map(PathBuf::from)
+                .or(kept_addcont)
                 .or_else(|| game.and_then(|g| g.addcont.clone())),
         }
     }
@@ -265,11 +271,17 @@ struct Launch {
 }
 
 impl Launch {
-    fn of(eboot: PathBuf, modules_dir: PathBuf, game: Option<&install::Game>) -> Launch {
+    fn of(
+        eboot: PathBuf,
+        modules_dir: PathBuf,
+        game: Option<&install::Game>,
+        kept_addcont: Option<PathBuf>,
+    ) -> Launch {
         let mounts = Mounts::of(
             game,
             std::env::var_os("MURAMASA_APP0"),
             std::env::var_os("MURAMASA_ADDCONT"),
+            kept_addcont,
         );
         Launch {
             eboot,
@@ -1373,21 +1385,29 @@ mod tests {
             addcont: Some(PathBuf::from("/g:copy/addcont0")),
         };
         let none = || None::<std::ffi::OsString>;
-        let chosen = Mounts::of(Some(&game), none(), none());
+        let chosen = Mounts::of(Some(&game), none(), none(), None);
         assert_eq!(
             chosen.app0,
             Some(game.app0.clone()),
             "a colon is not a separator here"
         );
         assert_eq!(chosen.addcont, game.addcont);
-        let named = Mounts::of(Some(&game), Some("/a:/b".into()), Some("/c".into()));
+        let named = Mounts::of(
+            Some(&game),
+            Some("/a:/b".into()),
+            Some("/c".into()),
+            Some(PathBuf::from("/kept")),
+        );
         assert_eq!(
             named.app0,
             Some(vec![PathBuf::from("/a"), PathBuf::from("/b")])
         );
         assert_eq!(named.addcont, Some(PathBuf::from("/c")));
-        let bare = Mounts::of(None, none(), none());
+        let bare = Mounts::of(None, none(), none(), None);
         assert_eq!((bare.app0, bare.addcont), (None, None));
+        // The folder chosen by hand beats the one in the game folder, and the variable beats both.
+        let kept = Mounts::of(Some(&game), none(), none(), Some(PathBuf::from("/kept")));
+        assert_eq!(kept.addcont, Some(PathBuf::from("/kept")));
     }
 
     use super::*;
