@@ -59,12 +59,7 @@ pub struct Spot {
     pub half_height: usize,
 }
 
-/// A drawing: lines on a transparent ground.
-pub struct Art {
-    pub width: usize,
-    pub height: usize,
-    pub rgba: Vec<u8>,
-}
+pub use paint::Art;
 
 pub fn art(controller: Controller, view: View) -> Art {
     let file: &[u8] = match (controller, view) {

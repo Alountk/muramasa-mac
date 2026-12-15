@@ -1,12 +1,13 @@
 //! How the settings menu looks: a panel drawn into a picture that is laid over the paused game. What the menu does
 //! is in `menu.rs`, so this look can be replaced without touching it.
 use crate::bindings::ACTIONS;
-use crate::drawing::{art, lit, logo, spot, Art, Controller, View};
+use crate::drawing::{art, lit, logo, spot, Controller, View};
 use crate::menu::{
     Language, Menu, Row, Settings, BACK_ROW, FULL_VOLUME, MATCH_WINDOW, RESTORE_ROW, ROWS,
 };
 use crate::setup::{Setup, Tone};
-use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont};
+use ab_glyph::FontVec;
+use paint::{fit, Canvas};
 
 /// Twice the game's picture, so the text stays sharp in a large window.
 const WIDTH: usize = 1920;
@@ -37,104 +38,6 @@ const TABLE_WIDTH: usize = 1000;
 const DRAWING_LEFT: usize = 1100;
 const FACE_TOP: usize = TOP + 124;
 const TOP_VIEW_TOP: usize = TOP + 614;
-
-struct Canvas {
-    rgba: Vec<u8>,
-}
-
-impl Canvas {
-    fn picture(self) -> render::Texture {
-        render::Texture {
-            width: WIDTH,
-            height: HEIGHT,
-            rgba: self.rgba.into(),
-            linear: true,
-        }
-    }
-
-    fn fill(&mut self, x: usize, y: usize, width: usize, height: usize, colour: [u8; 4]) {
-        for row in y..(y + height).min(HEIGHT) {
-            for column in x..(x + width).min(WIDTH) {
-                let at = (row * WIDTH + column) * 4;
-                self.rgba[at..at + 4].copy_from_slice(&colour);
-            }
-        }
-    }
-
-    /// Mixes the rectangle towards white, so that only `amount` (0 to 1) of what is there shows.
-    fn fade(&mut self, x: usize, y: usize, width: usize, height: usize, amount: f32) {
-        for row in y..(y + height).min(HEIGHT) {
-            for column in x..(x + width).min(WIDTH) {
-                let at = (row * WIDTH + column) * 4;
-                for byte in &mut self.rgba[at..at + 3] {
-                    *byte = (255.0 - (255.0 - f32::from(*byte)) * amount).round() as u8;
-                }
-            }
-        }
-    }
-
-    /// Lays a drawing over what is there, with its top left corner at `(x, y)`.
-    fn lay(&mut self, art: &Art, x: usize, y: usize) {
-        for row in 0..art.height.min(HEIGHT.saturating_sub(y)) {
-            for column in 0..art.width.min(WIDTH.saturating_sub(x)) {
-                let from = &art.rgba[(row * art.width + column) * 4..][..4];
-                let at = ((y + row) * WIDTH + x + column) * 4;
-                let cover = f32::from(from[3]) / 255.0;
-                for (under, over) in self.rgba[at..at + 3].iter_mut().zip(from) {
-                    let mixed = f32::from(*under) * (1.0 - cover) + f32::from(*over) * cover;
-                    *under = mixed as u8;
-                }
-            }
-        }
-    }
-
-    /// Fills the ellipse with centre `(x, y)`.
-    fn ellipse(
-        &mut self,
-        x: usize,
-        y: usize,
-        half_width: usize,
-        half_height: usize,
-        colour: [u8; 4],
-    ) {
-        let (w, h) = (half_width as f32, half_height as f32);
-        for row in y.saturating_sub(half_height)..=y + half_height {
-            let dy = (row as f32 - y as f32) / h;
-            let reach = (w * (1.0 - dy * dy).max(0.0).sqrt()) as usize;
-            self.fill(x.saturating_sub(reach), row, 2 * reach + 1, 1, colour);
-        }
-    }
-
-    /// Writes `text` with its baseline at `y`, starting at `x`, over what is there (which must be near opaque).
-    fn write(&mut self, font: &FontVec, size: f32, x: f32, y: f32, colour: [u8; 4], text: &str) {
-        let scaled = font.as_scaled(PxScale::from(size));
-        let mut pen = x;
-        for c in text.chars() {
-            let id = scaled.glyph_id(c);
-            let glyph: Glyph = id.with_scale_and_position(size, ab_glyph::point(pen, y));
-            pen += scaled.h_advance(id);
-            let Some(outline) = font.outline_glyph(glyph) else {
-                continue;
-            };
-            let bounds = outline.px_bounds();
-            outline.draw(|dx, dy, cover| {
-                let (px, py) = (
-                    bounds.min.x as i32 + dx as i32,
-                    bounds.min.y as i32 + dy as i32,
-                );
-                if px < 0 || py < 0 || px >= WIDTH as i32 || py >= HEIGHT as i32 {
-                    return;
-                }
-                let at = (py as usize * WIDTH + px as usize) * 4;
-                let cover = cover.clamp(0.0, 1.0);
-                for (under, over) in self.rgba[at..at + 3].iter_mut().zip(colour) {
-                    let mixed = f32::from(*under) * (1.0 - cover) + f32::from(over) * cover;
-                    *under = mixed.round() as u8;
-                }
-            });
-        }
-    }
-}
 
 fn label(row: Row) -> &'static str {
     match row {
@@ -291,37 +194,27 @@ fn controller(canvas: &mut Canvas, drawn: Controller, lit: &[gilrs::Button]) {
 
 /// What the window shows while the game loads: the logo, in the middle of white.
 pub fn splash() -> render::Texture {
-    let mut canvas = Canvas {
-        rgba: vec![255; WIDTH * HEIGHT * 4],
-    };
+    let mut canvas = Canvas::new(WIDTH, HEIGHT, [255; 4]);
     let logo = logo();
     let (x, y) = ((WIDTH - logo.width) / 2, (HEIGHT - logo.height) / 2);
     canvas.lay(&logo, x, y);
-    canvas.picture()
+    picture(canvas)
 }
 
 const GOOD: [u8; 4] = [104, 188, 128, 255];
 const BAD: [u8; 4] = [226, 64, 56, 255];
+/// The canvas as the texture the window draws.
+fn picture(canvas: Canvas) -> render::Texture {
+    render::Texture {
+        width: canvas.width,
+        height: canvas.height,
+        rgba: canvas.rgba.into(),
+        linear: true,
+    }
+}
+
 const FIRST_RUN_TOP: usize = 430;
 const FIRST_RUN_HEIGHT: usize = 618;
-
-/// `text`, or its end behind an ellipsis when it is wider than `width` at `size`.
-fn fit(font: &FontVec, size: f32, width: f32, text: &str) -> String {
-    let scaled = font.as_scaled(PxScale::from(size));
-    let wide = |t: &str| {
-        t.chars()
-            .map(|c| scaled.h_advance(scaled.glyph_id(c)))
-            .sum::<f32>()
-    };
-    if wide(text) <= width {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    (1..chars.len())
-        .map(|cut| format!("…{}", chars[cut..].iter().collect::<String>()))
-        .find(|t| wide(t) <= width)
-        .unwrap_or_default()
-}
 
 /// How long the logo stays in the middle before it moves up, and how long it takes to get there.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(700);
@@ -338,9 +231,7 @@ pub fn rise(elapsed: std::time::Duration) -> f32 {
 /// The first-run screen, in the style of the menu: the logo on its paper as at start-up, which moves up (`rise`
 /// from 0 to 1) to make room for a gold-edged panel with what to do and what was found in the folder offered.
 pub fn first_run(font: &FontVec, setup: &Setup, rise: f32) -> render::Texture {
-    let mut canvas = Canvas {
-        rgba: vec![255; WIDTH * HEIGHT * 4],
-    };
+    let mut canvas = Canvas::new(WIDTH, HEIGHT, [255; 4]);
     let logo = logo();
     let middle = (HEIGHT - logo.height) / 2;
     let top = middle as f32 + (LOGO_TOP as f32 - middle as f32) * rise;
@@ -357,7 +248,7 @@ pub fn first_run(font: &FontVec, setup: &Setup, rise: f32) -> render::Texture {
         );
     }
     canvas.lay(&logo, (WIDTH - logo.width) / 2, top.round() as usize);
-    canvas.picture()
+    picture(canvas)
 }
 
 /// The words on the button while the tool runs, a move or an install is under way, or the tool is waiting to start.
@@ -468,18 +359,16 @@ fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
 
 /// The menu as it stands, as a picture the size of the screen: see-through outside the panel.
 pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture {
-    let mut canvas = Canvas {
-        rgba: SHADE.repeat(WIDTH * HEIGHT),
-    };
+    let mut canvas = Canvas::new(WIDTH, HEIGHT, SHADE);
     canvas.fill(LEFT - 4, TOP - 4, PANEL_WIDTH + 8, PANEL_HEIGHT + 8, EDGE);
     canvas.fill(LEFT, TOP, PANEL_WIDTH, PANEL_HEIGHT, PANEL);
     if let Some(restart) = menu.asking_to_restart() {
         ask_to_restart(&mut canvas, font, restart, menu.is_unsaved());
-        return canvas.picture();
+        return picture(canvas);
     }
     if let Some(selected) = menu.mapping() {
         mapping(&mut canvas, font, menu, settings, selected);
-        return canvas.picture();
+        return picture(canvas);
     }
     let x = (LEFT + 60) as f32;
     canvas.write(font, 72.0, x, (TOP + 100) as f32, TEXT, "Settings");
@@ -532,7 +421,7 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
         FAINT,
         "Arrows: choose and change     X: confirm     Z, Esc or F1: back",
     );
-    canvas.picture()
+    picture(canvas)
 }
 
 #[cfg(test)]

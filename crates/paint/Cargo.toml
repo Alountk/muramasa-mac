@@ -1,0 +1,10 @@
+[package]
+name = "paint"
+version = "0.0.1"
+description = "The flat, CPU-drawn pictures of the launcher and of the player's menus: a canvas, drawings laid over it, and text"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+ab_glyph = "0.2.32"
