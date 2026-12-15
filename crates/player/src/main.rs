@@ -64,7 +64,6 @@ mod menu;
 mod native_pad;
 mod overlay;
 mod pad;
-mod setup;
 mod window;
 
 use cpu::Cpu;
@@ -93,8 +92,9 @@ fn main() {
         std::env::var_os("MURAMASA_SETTINGS"),
         std::env::var_os("HOME"),
     );
-    // With no arguments the game is the folder chosen on the first run; without one the window asks for it.
-    let (launch, first_run) = match args.next() {
+    // With no arguments the game is the one inside the application or the folder the launcher kept; without one the
+    // window says where the game is chosen.
+    let (launch, no_game) = match args.next() {
         Some(eboot) => {
             let eboot = PathBuf::from(eboot);
             let modules_dir = args
@@ -102,11 +102,11 @@ fn main() {
                 .map_or_else(|| eboot.with_file_name("modules"), PathBuf::from);
             (Some(Launch::of(eboot, modules_dir, None, None)), false)
         }
-        // The game inside the application wins over the one chosen on a first run.
+        // The game inside the application wins over the one the launcher kept.
         None => match std::env::current_exe()
             .ok()
             .and_then(|exe| install::bundled(&exe))
-            .or_else(|| settings_file.as_deref().and_then(setup::remembered))
+            .or_else(|| settings_file.as_deref().and_then(install::remembered))
         {
             Some(game) => (
                 Some(Launch::of(
@@ -215,7 +215,7 @@ fn main() {
         quit: quit.clone(),
         mailbox,
         gpu: gpu_tx,
-        first_run,
+        no_game,
     });
     if let Err(e) = &result {
         eprintln!("-- {e}");
@@ -240,7 +240,7 @@ struct Mounts {
 
 impl Mounts {
     /// What `MURAMASA_APP0` (a list of folders) and `MURAMASA_ADDCONT` (one) name wins; else the add-on folder chosen
-    /// by hand (`kept_addcont`) and the folders of the game chosen on the first run, taken as they are (a colon in a
+    /// by hand (`kept_addcont`) and the folders of the game the launcher kept, taken as they are (a colon in a
     /// folder name is not a separator).
     fn of(
         game: Option<&install::Game>,

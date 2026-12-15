@@ -19,24 +19,25 @@ You need your own copy of the game, and a Rust toolchain.
 cargo run --release -p player
 ```
 
-With no game chosen yet, the window asks for it: drop the game's folder on the window, or press Enter to choose it.
-The choice is remembered (`~/.muramasa-rust/game.txt`) and the player starts again with it. `cargo run --release -p player -- --check <folder>` says whether a folder has the files the player needs and
+The game is chosen in Muramasa Mac, the launcher (the Game page): the choice is remembered (`~/.muramasa-rust/game.txt`)
+and the player, started with no arguments, runs it. With no game chosen, the player's window says so and asks to open
+the launcher. `cargo run --release -p player -- --check <folder>` says whether a folder has the files the player needs and
 executables that start with the ELF signature, without opening a window (it does not parse them).
 
 - **A decrypted game** (the folder with `app0/`, `patch0/` and, optionally, `addcont0/`) runs as it is.
 - **The game as it comes off the console** (`app/ patch/ addcont/`) is recognised but is encrypted. This project
   carries no keys and no decryption. If you have a tool that decrypts it, point `MURAMASA_DECRYPT` at it (or put its
-  path on the first line of `decrypt.txt` beside the settings): the player runs it as
+  path on the first line of `decrypt.txt` beside the settings): the launcher runs it as
   `<tool> <console folder> <output folder>` and keeps the output only if it passes that same folder check.
 - **As a Mac application:** `scripts/bundle.sh` builds `dist/Muramasa Mac.app`. Put it where you want it installed.
-  When the game is offered on the first-run screen, M moves it into the app (`Contents/Resources/game`; the original
+  On the launcher's Game page, "Move into the app" moves the game into the app (`Contents/Resources/game`; the original
   folder is deleted once the copy is checked), so that deleting the app deletes the program and the game. The app is
   not notarised: the first launch asks for confirmation.
 - **Saves, trophies and settings** live in `~/.muramasa-rust/`, outside any game folder.
 - **Controls:** keyboard or a PlayStation or Xbox controller; F1 (or the controller's Start and Select together) opens
   the settings menu, where the controls can be changed. The first lines of `crates/player/src/main.rs` list every
   option and `MURAMASA_*` variable.
-- **Spanish** is not shipped: on the first-run screen T installs (and `scripts/install-spanish.sh` does the same from a terminal, with `xdelta3`) the Muramasa Team's translation (their page: https://tradusquare.es/proyectos/muramasa-rebirth/; romhacking and graphics by Darkshadow3582 and FluffyRacoon, translation by FluffyRacoon and Darkshadow3582, proofreading by Darkshadow3582) from the patch you download yourself.
+- **Spanish** is not shipped: on the launcher's Game page "Add Spanish" installs (and `scripts/install-spanish.sh` does the same from a terminal, with `xdelta3`) the Muramasa Team's translation (their page: https://tradusquare.es/proyectos/muramasa-rebirth/; romhacking and graphics by Darkshadow3582 and FluffyRacoon, translation by FluffyRacoon and Darkshadow3582, proofreading by Darkshadow3582) from the patch you download yourself.
   The result is checked against the patch's own checksum and written beside the settings.
 
 Development can name the files explicitly: `player <patch0/eboot.bin.elf> <app0/sce_module>`, with `MURAMASA_APP0`
@@ -70,7 +71,7 @@ across 33 libraries, 67 of them `sceGxm`) rather than recompiling Sony's own lib
 - `crates/render`: software renderer for the draws the kernel records; the reference the GPU output is compared with.
 - `crates/gpu`: the GPU backend (wgpu, Metal on macOS) that draws a prepared scene at any whole multiple of 960 x 544.
 - `crates/player`: runs the game in a window (wgpu), with the keyboard or a game controller, the settings menu, the
-  first-run screen and the game's audio played on the Mac's default device.
+  screen shown when there is no game, and the game's audio played on the Mac's default device.
 - `crates/atrac9`: decoder for ATRAC9, the codec of the game's sounds; a port of LibAtrac9 (MIT), bit-exact against it
   on the 2375 ATRAC9 files of `NinPri.cpk` (checked offline, `crates/atrac9/tools/README.md`).
 

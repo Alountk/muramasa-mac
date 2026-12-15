@@ -18,7 +18,7 @@ firmware or anyone's GPL code enters the repository.
 | System layer | `crates/kernel`: memory, threads, synchronisation, files, save data, trophies, the `sceGxm` object model and the NGS audio mixer. The 299 imported symbols are named in `docs/imports.md`; a per-stub hit-count log is still missing. |
 | Graphics | Draws are recorded by the kernel and drawn by `crates/gpu` (wgpu, Metal) at any whole multiple of 960 x 544, with the CPU renderer (`crates/render`) as the reference. Shaders are a table keyed by program: V0, V1, V2 and V5 are fitted and pinned by tests in `crates/bench`; V3 and V4 have never appeared in a capture. |
 | Audio | ATRAC9 decoder bit-exact against LibAtrac9 (`crates/atrac9`), NGS voices, mixing, callbacks and reverb, played on the default device. |
-| The player | Window, settings menu (pre-beta), keyboard and controller with remapping, Spanish when the user installs the translation, first-run screen, Dock icon. No `.app` bundle yet. |
+| The player | Window, settings menu (pre-beta), keyboard and controller with remapping, Spanish when the user installs the translation, a screen for when there is no game, Dock icon. No `.app` bundle yet. |
 | Installer | Done: first-run screen, folder check, remembered choice, external decrypting tool. Pending: choosing an install location and moving the game into it, and the translation step (`odd/tasks/installer.md`). |
 | Reference | Project Nativ is used only as a black-box oracle (GPL-2.0, never read or copied). |
 
@@ -266,7 +266,7 @@ triaged.
 
 ### Phase 8: performance and the player's experience
 
-**Status (2026-12-14): started.** Resolution scale, frame pacing, full screen, a settings menu, the first-run screen and the logo exist. Packaging (an `.app`), a shader cache and the memory figures remain.
+**Status (2026-12-14): started.** Resolution scale, frame pacing, full screen, a settings menu, the launcher and the logo exist. Packaging (an `.app`), a shader cache and the memory figures remain.
 
 Frame pacing, resolution scale, shader cache, memory use on the Mac Mini, a launcher, packaging, and a compatibility
 note for the next person. Only after Phase 7 works.
