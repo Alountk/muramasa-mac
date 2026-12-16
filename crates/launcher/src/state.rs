@@ -92,6 +92,10 @@ pub struct Done {
 }
 
 pub struct Launcher {
+    /// Milliseconds since the window opened: the clock the marquees of long names run by.
+    pub clock: u64,
+    /// Set by drawing when some text was too long for its place and is moving, so the window keeps redrawing.
+    pub scrolling: std::cell::Cell<bool>,
     pub tab: Tab,
     pub folder: Option<PathBuf>,
     pub check: Option<Check>,
@@ -142,6 +146,8 @@ impl Launcher {
     /// folder, so it is the game shown and no other can be chosen.
     pub fn open(settings_file: PathBuf, bundled: Option<PathBuf>) -> Launcher {
         let mut launcher = Launcher {
+            clock: 0,
+            scrolling: std::cell::Cell::new(false),
             tab: Tab::Game,
             folder: None,
             check: None,

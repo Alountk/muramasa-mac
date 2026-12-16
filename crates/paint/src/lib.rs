@@ -145,6 +145,21 @@ impl Canvas {
         colour: [u8; 4],
         text: &str,
     ) {
+        self.write_within(font, size, x, y, colour, text, (0.0, self.width as f32));
+    }
+
+    /// Like [`Canvas::write`], but only the pixels between the columns `within` (left, right) are drawn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_within(
+        &mut self,
+        font: &FontVec,
+        size: f32,
+        x: f32,
+        y: f32,
+        colour: [u8; 4],
+        text: &str,
+        within: (f32, f32),
+    ) {
         let scaled = font.as_scaled(PxScale::from(size));
         let mut pen = x;
         for c in text.chars() {
@@ -160,7 +175,13 @@ impl Canvas {
                     bounds.min.x as i32 + dx as i32,
                     bounds.min.y as i32 + dy as i32,
                 );
-                if px < 0 || py < 0 || px >= self.width as i32 || py >= self.height as i32 {
+                if px < 0
+                    || py < 0
+                    || px >= self.width as i32
+                    || py >= self.height as i32
+                    || (px as f32) < within.0
+                    || px as f32 >= within.1
+                {
                     return;
                 }
                 let at = (py as usize * self.width + px as usize) * 4;
@@ -171,6 +192,27 @@ impl Canvas {
                 }
             });
         }
+    }
+}
+
+/// How far a line of text that is `overflow` pixels wider than its room is moved left, `ms` milliseconds into its
+/// marquee: it waits showing its start, runs to its end at a steady pace, waits there, and runs back. Zero when it fits.
+pub fn marquee_offset(overflow: f32, ms: u64) -> f32 {
+    const WAIT: f32 = 1200.0;
+    const SPEED: f32 = 0.045; // pixels per millisecond
+    if overflow <= 0.0 {
+        return 0.0;
+    }
+    let run = overflow / SPEED;
+    let t = ms as f32 % (2.0 * (WAIT + run));
+    if t < WAIT {
+        0.0
+    } else if t < WAIT + run {
+        (t - WAIT) * SPEED
+    } else if t < 2.0 * WAIT + run {
+        overflow
+    } else {
+        overflow - (t - 2.0 * WAIT - run) * SPEED
     }
 }
 
@@ -286,5 +328,53 @@ mod tests {
             .write_image_data(&[1, 2, 3, 4])
             .unwrap();
         assert_eq!(Art::from_png(&file).map(|a| a.rgba), Some(vec![1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn a_marquee_waits_runs_to_the_end_waits_and_comes_back() {
+        assert_eq!(marquee_offset(0.0, 5000), 0.0, "fits: still");
+        let overflow = 90.0; // two seconds of running
+        assert_eq!(marquee_offset(overflow, 0), 0.0);
+        assert_eq!(marquee_offset(overflow, 1100), 0.0, "waits at the start");
+        let half = marquee_offset(overflow, 1200 + 1000);
+        assert!((half - 45.0).abs() < 0.5, "{half}");
+        assert_eq!(
+            marquee_offset(overflow, 1200 + 2000 + 600),
+            overflow,
+            "waits at the end"
+        );
+        let back = marquee_offset(overflow, 1200 + 2000 + 1200 + 1000);
+        assert!((back - 45.0).abs() < 0.5, "{back}");
+        assert_eq!(
+            marquee_offset(overflow, 2 * (1200 + 2000)),
+            0.0,
+            "and again"
+        );
+    }
+
+    #[test]
+    fn text_written_within_columns_leaves_the_rest_untouched() {
+        let Some(font) =
+            std::fs::read("/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf")
+                .ok()
+                .and_then(|b| FontVec::try_from_vec(b).ok())
+        else {
+            return;
+        };
+        let mut canvas = Canvas::new(200, 40, [255, 255, 255, 255]);
+        canvas.write_within(
+            &font,
+            24.0,
+            0.0,
+            30.0,
+            [0, 0, 0, 255],
+            "MMMMMMMMMM",
+            (50.0, 100.0),
+        );
+        let inked = |x0: usize, x1: usize| {
+            (0..40).any(|y| (x0..x1).any(|x| canvas.rgba[(y * 200 + x) * 4] < 200))
+        };
+        assert!(inked(50, 100));
+        assert!(!inked(0, 50) && !inked(100, 200));
     }
 }

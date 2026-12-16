@@ -39,6 +39,8 @@ struct App {
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     cursor: PhysicalPosition<f64>,
+    /// When the window opened: what the marquees of long names are timed from.
+    started: std::time::Instant,
     /// The controllers, looked at while the Controls page is shown.
     pads: pads::Pads,
 }
@@ -53,11 +55,11 @@ impl App {
     /// The screens connected, named as the player names them.
     fn refresh_monitors(&mut self) {
         if let Some(window) = &self.window {
-            let described = window
+            let screens = window
                 .available_monitors()
-                .map(|m| Some(displays::describe(&m)))
+                .map(|m| displays::info(&m))
                 .collect();
-            self.launcher.monitors = settings::label_monitors(described);
+            self.launcher.monitors = settings::label_screens(screens);
             // The log says what the player will be told to choose from, for whoever cannot find a screen.
             let log = self.launcher.settings_file().with_file_name("launcher.log");
             play::note(&log, &format!("-- screens: {:?}", self.launcher.monitors));
@@ -251,11 +253,26 @@ impl ApplicationHandler<Event> for App {
     /// On the Controls page the controllers are looked at a few times a second: for which one is connected, and for
     /// the button an action waits for. Anywhere else the window sleeps until something happens.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.launcher.tab != state::Tab::Controls || self.launcher.playing {
+        if self.launcher.playing {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
-        let mut changed = false;
+        let moving = self.launcher.scrolling.get();
+        if moving {
+            self.launcher.clock = self.started.elapsed().as_millis() as u64;
+        }
+        if self.launcher.tab != state::Tab::Controls {
+            if moving {
+                self.redraw();
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    std::time::Instant::now() + std::time::Duration::from_millis(40),
+                ));
+            } else {
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+            return;
+        }
+        let mut changed = moving;
         for button in self.pads.pressed() {
             let waiting = self.launcher.rebinding.is_some();
             self.launcher.capture_pad(button);
@@ -479,6 +496,7 @@ fn main() {
         window: None,
         surface: None,
         cursor: PhysicalPosition::new(0.0, 0.0),
+        started: std::time::Instant::now(),
         pads: pads::Pads::open(),
     };
     event_loop.run_app(&mut app).expect("the event loop");
