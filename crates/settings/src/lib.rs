@@ -174,6 +174,36 @@ impl Settings {
         }
     }
 
+    /// One step louder (`up`) or quieter. False when it was already at its end.
+    pub fn step_volume(&mut self, up: bool) -> bool {
+        let next = if up {
+            (self.volume + 1).min(FULL_VOLUME)
+        } else {
+            self.volume.saturating_sub(1)
+        };
+        std::mem::replace(&mut self.volume, next) != next
+    }
+
+    /// One step larger (`up`) or smaller, from the window's own size. False when it was already at its end.
+    pub fn step_resolution(&mut self, up: bool) -> bool {
+        let next = if up {
+            (self.resolution + 1).min(MOST_RESOLUTION)
+        } else {
+            self.resolution.saturating_sub(1)
+        };
+        std::mem::replace(&mut self.resolution, next) != next
+    }
+
+    /// The other language. False when it is Spanish that is asked for and the translation is not installed.
+    pub fn switch_language(&mut self, spanish_installed: bool) -> bool {
+        self.language = match self.language {
+            Language::English if spanish_installed => Language::Spanish,
+            Language::English => return false,
+            Language::Spanish => Language::English,
+        };
+        true
+    }
+
     pub fn to_text(self) -> String {
         let language = match self.language {
             Language::English => "en",
@@ -193,6 +223,38 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_and_resolution_step_within_their_ranges_and_say_whether_they_moved() {
+        let mut s = Settings::default();
+        assert!(!s.step_volume(true), "already at full volume");
+        assert!(s.step_volume(false));
+        assert_eq!(s.volume, FULL_VOLUME - 1);
+        s.volume = 0;
+        assert!(!s.step_volume(false), "silence is the floor");
+        assert_eq!(s.volume, 0);
+        assert!(!s.step_resolution(false), "the window's own is the floor");
+        assert!(s.step_resolution(true));
+        assert_eq!(s.resolution, 1);
+        s.resolution = MOST_RESOLUTION;
+        assert!(!s.step_resolution(true), "the most is the ceiling");
+        assert_eq!(s.resolution, MOST_RESOLUTION);
+    }
+
+    #[test]
+    fn the_language_switches_to_spanish_only_with_the_translation_there() {
+        let mut s = Settings::default();
+        assert!(
+            !s.switch_language(false),
+            "no translation: nothing to switch to"
+        );
+        assert_eq!(s.language, Language::English);
+        assert!(s.switch_language(true));
+        assert_eq!(s.language, Language::Spanish);
+        // Back to English is always possible, even if the translation was removed meanwhile.
+        assert!(s.switch_language(false));
+        assert_eq!(s.language, Language::English);
+    }
 
     #[test]
     fn spanish_is_used_only_while_the_translation_is_there() {

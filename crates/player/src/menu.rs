@@ -4,9 +4,7 @@ use gilrs::Button;
 use settings::bindings::{Bindings, ACTIONS};
 use winit::keyboard::KeyCode;
 
-pub use settings::{
-    language_in_use, Language, Settings, FULL_VOLUME, MATCH_WINDOW, MOST_RESOLUTION,
-};
+pub use settings::{language_in_use, Language, Settings, FULL_VOLUME, MATCH_WINDOW};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -211,21 +209,11 @@ impl Menu {
             (Press::Confirm, Row::Quit) => Outcome::Quit,
             (Press::Up, _) => self.step(ROWS.len() - 1),
             (Press::Down, _) => self.step(1),
-            (Press::Left, Row::Volume) => {
-                let lower = settings.volume.saturating_sub(1);
-                set(&mut settings.volume, lower)
+            (Press::Left | Press::Right, Row::Volume) => {
+                changed(settings.step_volume(press == Press::Right))
             }
-            (Press::Right, Row::Volume) => {
-                let higher = (settings.volume + 1).min(FULL_VOLUME);
-                set(&mut settings.volume, higher)
-            }
-            (Press::Left, Row::Resolution) => {
-                let lower = settings.resolution.saturating_sub(1);
-                set(&mut settings.resolution, lower)
-            }
-            (Press::Right, Row::Resolution) => {
-                let higher = (settings.resolution + 1).min(MOST_RESOLUTION);
-                set(&mut settings.resolution, higher)
+            (Press::Left | Press::Right, Row::Resolution) => {
+                changed(settings.step_resolution(press == Press::Right))
             }
             (Press::Left | Press::Right | Press::Confirm, Row::SharpText) => {
                 settings.sharp_text = !settings.sharp_text;
@@ -253,12 +241,7 @@ impl Menu {
     }
 
     fn switch_language(&self, settings: &mut Settings) -> Outcome {
-        settings.language = match settings.language {
-            Language::English if self.spanish_installed => Language::Spanish,
-            Language::English => return Outcome::None,
-            Language::Spanish => Language::English,
-        };
-        Outcome::Changed
+        changed(settings.switch_language(self.spanish_installed))
     }
 
     fn step(&mut self, by: usize) -> Outcome {
@@ -267,18 +250,19 @@ impl Menu {
     }
 }
 
-fn set(setting: &mut u32, value: u32) -> Outcome {
-    if *setting == value {
-        return Outcome::None;
+fn changed(did: bool) -> Outcome {
+    if did {
+        Outcome::Changed
+    } else {
+        Outcome::None
     }
-    *setting = value;
-    Outcome::Changed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kernel::button;
+    use settings::MOST_RESOLUTION;
 
     #[test]
     fn the_console_buttons_the_settings_know_are_the_kernels() {
