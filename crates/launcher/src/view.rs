@@ -82,6 +82,26 @@ pub enum Hit {
     Page,
     /// An arrow (or the value) of a row of the Display or Audio page: a step down or up.
     Adjust(Setting, bool),
+    /// The key box of an action of the Controls page (an index of `ACTIONS`): it waits for the key to give it.
+    Bind(usize),
+    /// Puts the keys and buttons back to the defaults.
+    Restore,
+}
+
+const CONTROLS_TOP: f32 = 318.0;
+const CONTROLS_STEP: f32 = 34.0;
+const CONTROLS_COLUMN: f32 = 532.0;
+const RESTORE_AT: Rect = Rect::new(900.0, 222.0, 212.0, 40.0);
+
+/// Where the key box of action `action` is: the actions go down two columns of eight.
+fn key_at(action: usize) -> Rect {
+    let (column, row) = ((action / 8) as f32, (action % 8) as f32);
+    Rect::new(
+        68.0 + CONTROLS_COLUMN * column + 112.0,
+        CONTROLS_TOP + CONTROLS_STEP * row - 26.0,
+        150.0,
+        30.0,
+    )
 }
 
 /// The rows of a page that sets something, top to bottom.
@@ -94,7 +114,7 @@ pub fn rows(tab: Tab) -> &'static [(Setting, &'static str)] {
             (Setting::Language, "Language"),
         ],
         Tab::Audio => &[(Setting::Volume, "Volume")],
-        Tab::Game => &[],
+        Tab::Game | Tab::Controls => &[],
     }
 }
 
@@ -154,6 +174,10 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
         }
     }
     match launcher.tab {
+        Tab::Controls if RESTORE_AT.holds(x, y) => Some(Hit::Restore),
+        Tab::Controls => (0..settings::bindings::ACTIONS.len())
+            .find(|a| key_at(*a).holds(x, y))
+            .map(Hit::Bind),
         Tab::Display | Tab::Audio => None,
         Tab::Game if DO_AT.holds(x, y) && launcher.can_decrypt() => Some(Hit::Decrypt),
         Tab::Game if DO_AT.holds(x, y) && launcher.can_move() => Some(Hit::Move),
@@ -258,6 +282,7 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
 
     match launcher.tab {
         Tab::Game => game_page(&mut pen, launcher),
+        Tab::Controls => controls_page(&mut pen, launcher),
         Tab::Display => rows_page(&mut pen, launcher, "Display"),
         Tab::Audio => rows_page(&mut pen, launcher, "Audio"),
     }
@@ -373,15 +398,18 @@ fn messages(pen: &mut Pen, launcher: &Launcher) {
 /// The game's name, whether it can be played, and Play: on every page.
 fn play_button(pen: &mut Pen, launcher: &Launcher) {
     let ready = launcher.can_play();
-    pen.text(800.0, 560.0, 28.0, IVORY, "Muramasa Rebirth");
-    let sub = if launcher.playing {
-        "Running"
-    } else if ready {
-        "Ready to play"
-    } else {
-        "Choose the game first"
-    };
-    pen.text(800.0, 592.0, 18.0, GREY, sub);
+    // The Controls page needs the room the captions are in.
+    if launcher.tab != Tab::Controls {
+        pen.text(800.0, 560.0, 28.0, IVORY, "Muramasa Rebirth");
+        let sub = if launcher.playing {
+            "Running"
+        } else if ready {
+            "Ready to play"
+        } else {
+            "Choose the game first"
+        };
+        pen.text(800.0, 592.0, 18.0, GREY, sub);
+    }
     pen.fill(PLAY_AT, if ready { CRIMSON } else { IDLE });
     pen.frame(
         PLAY_AT,
@@ -394,6 +422,44 @@ fn play_button(pen: &mut Pen, launcher: &Launcher) {
         "PLAY"
     };
     pen.centred(PLAY_AT, 30.0, if ready { IVORY } else { GREY }, label);
+}
+
+/// The keys of each button of the console, and the controller's buttons beside them.
+fn controls_page(pen: &mut Pen, launcher: &Launcher) {
+    pen.text(68.0, 262.0, 34.0, IVORY, "Controls");
+    pen.frame(RESTORE_AT, 1.0, EDGE);
+    pen.centred(RESTORE_AT, 18.0, IVORY, "Restore defaults");
+    let bindings = launcher.prefs.settings.bindings;
+    for (action, (_, _, name)) in settings::bindings::ACTIONS.iter().enumerate() {
+        let key = key_at(action);
+        let waiting = launcher.rebinding == Some(action);
+        pen.text(key.x - 112.0, key.y + 22.0, 19.0, IVORY, name);
+        pen.fill(key, if waiting { CRIMSON } else { FIELD });
+        pen.frame(
+            key,
+            1.0,
+            if waiting {
+                EDGE
+            } else {
+                [0x3A, 0x3A, 0x3A, 255]
+            },
+        );
+        let shown = if waiting {
+            "Press a key".to_string()
+        } else {
+            bindings.key_name(action).to_string()
+        };
+        pen.centred(key, 17.0, IVORY, &shown);
+        let pad = bindings.pad_names(action, settings::Controller::PlayStation);
+        pen.line(key.x + key.w + 14.0, key.y + 22.0, 16.0, 230.0, GREY, &pad);
+    }
+    pen.text(
+        68.0,
+        CONTROLS_TOP + CONTROLS_STEP * 8.0 + 14.0,
+        16.0,
+        GREY,
+        "Click a key, then press the one it should have (Esc cancels). Controller buttons are set in the game's menu (F1).",
+    );
 }
 
 /// A page of rows: each a name, then the value between two arrows.
@@ -722,5 +788,31 @@ mod tests {
             "On"
         );
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn each_key_box_of_the_controls_page_is_its_action_and_restore_is_a_button() {
+        let mut launcher = Launcher::open(scratch("controls").join("settings.txt"), None);
+        launcher.tab = Tab::Controls;
+        let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        for action in 0..settings::bindings::ACTIONS.len() {
+            let (x, y) = centre(key_at(action));
+            assert_eq!(hit(&launcher, x, y), Some(Hit::Bind(action)), "{action}");
+        }
+        let (x, y) = centre(RESTORE_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Restore));
+        // Neither the boxes nor the button reach Play, and the boxes are on the page.
+        for action in 0..settings::bindings::ACTIONS.len() {
+            let b = key_at(action);
+            assert!(
+                b.y + b.h < PLAY_AT.y || b.x + b.w < PLAY_AT.x,
+                "{action} is over Play"
+            );
+            assert!(b.x + b.w < PANEL_AT.x + PANEL_AT.w && b.y > PANEL_AT.y);
+        }
+        // On another page they are not there.
+        launcher.tab = Tab::Audio;
+        let (x, y) = centre(key_at(0));
+        assert_ne!(hit(&launcher, x, y), Some(Hit::Bind(0)));
     }
 }

@@ -59,6 +59,21 @@ impl Prefs {
         changed
     }
 
+    /// Gives the action `action` (an index of `ACTIONS`) the key `key` and saves. False for a key that cannot be mapped.
+    pub fn bind_key(&mut self, action: usize, key: winit::keyboard::KeyCode) -> bool {
+        let bound = self.settings.bindings.bind_key(action, key);
+        if bound {
+            self.save();
+        }
+        bound
+    }
+
+    /// Puts the keys and buttons back to what they were at the start, and saves.
+    pub fn restore_controls(&mut self) {
+        self.settings.bindings = settings::bindings::Bindings::default();
+        self.save();
+    }
+
     /// Writes the settings, through a file beside it that replaces it whole, so the player never reads half of them.
     fn save(&mut self) {
         let written = (|| {
@@ -189,6 +204,44 @@ mod tests {
             .failed
             .as_deref()
             .is_some_and(|why| why.contains("settings.txt")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_given_to_an_action_is_saved_and_the_one_that_had_it_takes_the_old_key() {
+        use settings::bindings::ACTIONS;
+        use settings::button;
+        use winit::keyboard::KeyCode;
+        let dir = scratch("bind");
+        let file = dir.join("settings.txt");
+        let mut prefs = Prefs::load(file.clone());
+        let action = |name: &str| ACTIONS.iter().position(|(_, n, _)| *n == name).unwrap();
+        assert!(prefs.bind_key(action("cross"), KeyCode::Space));
+        let on_disk = saved(&file).bindings;
+        assert_eq!(on_disk.key(KeyCode::Space), button::CROSS);
+        assert_eq!(on_disk.key(KeyCode::KeyX), 0);
+        // Z was circle's: giving it to cross hands circle the space bar.
+        assert!(prefs.bind_key(action("cross"), KeyCode::KeyZ));
+        assert_eq!(saved(&file).bindings.key(KeyCode::Space), button::CIRCLE);
+        // A key that is the player's own (Escape) cannot be mapped, and nothing is written for it.
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(!prefs.bind_key(action("cross"), KeyCode::Escape));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restoring_the_controls_leaves_the_other_settings() {
+        use winit::keyboard::KeyCode;
+        let dir = scratch("restore");
+        let file = dir.join("settings.txt");
+        let mut prefs = Prefs::load(file.clone());
+        assert!(prefs.adjust(Setting::Volume, false, false));
+        assert!(prefs.bind_key(0, KeyCode::Space));
+        prefs.restore_controls();
+        let on_disk = saved(&file);
+        assert_eq!(on_disk.bindings, Settings::default().bindings);
+        assert_eq!(on_disk.volume, FULL_VOLUME - 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

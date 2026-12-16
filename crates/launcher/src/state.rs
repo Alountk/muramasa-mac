@@ -10,16 +10,18 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Game,
+    Controls,
     Display,
     Audio,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Game, Tab::Display, Tab::Audio];
+    pub const ALL: [Tab; 4] = [Tab::Game, Tab::Controls, Tab::Display, Tab::Audio];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Game => "Game",
+            Tab::Controls => "Controls",
             Tab::Display => "Display",
             Tab::Audio => "Audio",
         }
@@ -103,6 +105,8 @@ pub struct Launcher {
     settings_file: PathBuf,
     /// The settings the Display and Audio pages edit.
     pub prefs: Prefs,
+    /// The action of the Controls page that waits for the key it is to have.
+    pub rebinding: Option<usize>,
 }
 
 impl Launcher {
@@ -127,6 +131,7 @@ impl Launcher {
             playing: false,
             bundle: bundled.clone(),
             prefs: Prefs::load(settings_file.clone()),
+            rebinding: None,
             settings_file,
         };
         if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
@@ -238,6 +243,39 @@ impl Launcher {
         if self.prefs.adjust(what, up, spanish) {
             self.notice = self.prefs.failed.clone();
         }
+    }
+
+    /// The action `action` of the Controls page waits for the next key; choosing the one that waits again cancels.
+    pub fn rebind(&mut self, action: usize) {
+        self.rebinding = if self.rebinding == Some(action) {
+            None
+        } else {
+            Some(action)
+        };
+    }
+
+    /// A key was pressed while an action waits for one: Escape cancels, a key that cannot be mapped is asked again
+    /// for, and any other is the action's.
+    pub fn capture_key(&mut self, key: winit::keyboard::KeyCode) {
+        let Some(action) = self.rebinding else {
+            return;
+        };
+        if key == winit::keyboard::KeyCode::Escape {
+            self.rebinding = None;
+        } else if self.prefs.bind_key(action, key) {
+            self.rebinding = None;
+            self.notice = self.prefs.failed.clone();
+        } else {
+            self.notice =
+                Some("That key cannot be used. Press another, or Esc to cancel.".to_string());
+        }
+    }
+
+    /// The keys and buttons back to the defaults.
+    pub fn restore_controls(&mut self) {
+        self.rebinding = None;
+        self.prefs.restore_controls();
+        self.notice = self.prefs.failed.clone();
     }
 
     pub fn settings_file(&self) -> &Path {
@@ -896,5 +934,69 @@ mod tests {
         });
         assert!(launcher.notice.is_none());
         assert!(launcher.status.is_some());
+    }
+
+    #[test]
+    fn choosing_an_action_waits_for_a_key_and_the_next_one_is_its() {
+        use winit::keyboard::KeyCode;
+        let data = scratch("rebind");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.rebind(0);
+        assert_eq!(launcher.rebinding, Some(0));
+        launcher.capture_key(KeyCode::Space);
+        assert_eq!(launcher.rebinding, None);
+        assert_eq!(
+            launcher.prefs.settings.bindings.key(KeyCode::Space),
+            settings::button::CROSS
+        );
+        // With none waiting, a key does nothing.
+        let before = launcher.prefs.settings;
+        launcher.capture_key(KeyCode::KeyP);
+        assert_eq!(launcher.prefs.settings, before);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn escape_cancels_and_a_key_that_cannot_be_used_is_asked_again() {
+        use winit::keyboard::KeyCode;
+        let data = scratch("cancel");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        let before = launcher.prefs.settings;
+        launcher.rebind(3);
+        launcher.capture_key(KeyCode::F1);
+        assert_eq!(
+            launcher.rebinding,
+            Some(3),
+            "F1 is the player's: still waiting"
+        );
+        assert!(launcher
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("cannot be used")));
+        launcher.capture_key(KeyCode::Escape);
+        assert_eq!(launcher.rebinding, None);
+        assert_eq!(launcher.prefs.settings, before);
+        // Choosing the action that waits cancels it too.
+        launcher.rebind(3);
+        launcher.rebind(3);
+        assert_eq!(launcher.rebinding, None);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn restoring_the_controls_stops_the_wait_and_puts_the_defaults_back() {
+        use winit::keyboard::KeyCode;
+        let data = scratch("restore-controls");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.rebind(0);
+        launcher.capture_key(KeyCode::Space);
+        launcher.rebind(1);
+        launcher.restore_controls();
+        assert_eq!(launcher.rebinding, None);
+        assert_eq!(
+            launcher.prefs.settings.bindings,
+            settings::bindings::Bindings::default()
+        );
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
