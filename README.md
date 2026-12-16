@@ -40,12 +40,12 @@
 ## Features
 
 - **Runs natively on Apple Silicon.** The game's ARM code is translated to AArch64 by a JIT (on by default) and paced to the console's speed; the system layer is our own implementation of the 295 functions the game imports.
-- **A launcher** in the game's own menu style: choose the game, controls, display, audio and save folder, then Play.
+- **A launcher** in the game's own menu style: choose the game, set the controls, display and audio, see and open the save folder, then Play.
 - **Keyboard and PlayStation / Xbox controllers**, all rebindable, with the controller drawn as the game's menu draws it.
 - **Display choices:** full screen, the screen the game opens on, window size (any whole multiple of 960 x 544), sharp text, language.
 - **Audio choices:** volume and the sound output.
 - **Saves, trophies and settings** kept in `~/.muramasa-rust/`, outside any game folder.
-- **As a Mac application:** `Muramasa Mac.app`, with the game movable inside it so that deleting the app deletes everything.
+- **As a Mac application:** `Muramasa Mac.app`, with the game movable inside it so that deleting the app deletes the program and the game (saves, trophies and settings stay in `~/.muramasa-rust/`).
 - **Spanish translation** from the Muramasa Team's patch, which you download yourself (see [Spanish](#spanish)).
 
 ## Screenshots
