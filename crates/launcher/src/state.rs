@@ -282,6 +282,14 @@ impl Launcher {
         }
     }
 
+    /// The window lost focus: a controller button pressed meanwhile (in another application) must not be taken as the
+    /// one an action waits for, so a wait for a button ends. A wait for a key needs the focus anyway.
+    pub fn lose_focus(&mut self) {
+        if self.rebinding.is_some_and(|w| w.pad) {
+            self.rebinding = None;
+        }
+    }
+
     /// A key was pressed while an action waits: Escape cancels; for an action that waits for a key, a key that
     /// cannot be mapped is asked again for and any other is the action's.
     pub fn capture_key(&mut self, key: winit::keyboard::KeyCode) {
@@ -1206,6 +1214,29 @@ mod tests {
         let before = launcher.prefs.settings;
         launcher.capture_pad(gilrs::Button::South);
         assert_eq!(launcher.prefs.settings, before);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn losing_focus_ends_the_wait_for_a_button_but_not_for_a_key() {
+        let data = scratch("focus");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.controller = Some(settings::Controller::PlayStation);
+        launcher.rebind(3, true);
+        launcher.lose_focus();
+        assert_eq!(launcher.rebinding, None);
+        let before = launcher.prefs.settings;
+        launcher.capture_pad(gilrs::Button::East);
+        assert_eq!(
+            launcher.prefs.settings, before,
+            "a press elsewhere binds nothing"
+        );
+        launcher.rebind(3, false);
+        launcher.lose_focus();
+        assert!(
+            launcher.rebinding.is_some(),
+            "a key wait stays: keys only arrive with the focus"
+        );
         let _ = std::fs::remove_dir_all(&data);
     }
 }

@@ -135,7 +135,11 @@ impl App {
             }
             Some(Hit::Adjust(setting, up)) => self.launcher.adjust(setting, up),
             Some(Hit::Bind(action)) => self.launcher.rebind(action, false),
-            Some(Hit::BindPad(action)) => self.launcher.rebind(action, true),
+            Some(Hit::BindPad(action)) => {
+                // What was pressed before the click is not the answer: only a press after it is.
+                let _ = self.pads.pressed();
+                self.launcher.rebind(action, true);
+            }
             Some(Hit::Restore) => self.launcher.restore_controls(),
             Some(Hit::OpenSaves) => {
                 if let Some(folder) = self.launcher.savedata_to_open() {
@@ -298,6 +302,10 @@ impl ApplicationHandler<Event> for App {
                     && matches!(event.logical_key, Key::Named(NamedKey::Enter)) =>
             {
                 self.play();
+                self.redraw();
+            }
+            WindowEvent::Focused(false) => {
+                self.launcher.lose_focus();
                 self.redraw();
             }
             WindowEvent::CursorMoved { position, .. } => self.cursor = position,
