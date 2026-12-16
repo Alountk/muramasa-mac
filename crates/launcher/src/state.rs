@@ -126,6 +126,8 @@ pub struct Launcher {
     pub rebinding: Option<Waiting>,
     /// The controller connected, whose button names the Controls page shows; none when there is not one.
     pub controller: Option<settings::Controller>,
+    /// The action of the Controls page the pointer last was on: its buttons are the ones lit on the controller.
+    pub focus: Option<usize>,
     /// Where the player keeps the game's saves.
     savedata: Option<PathBuf>,
     /// The names of the screens connected, as the window last saw them.
@@ -158,6 +160,7 @@ impl Launcher {
             prefs: Prefs::load(settings_file.clone()),
             rebinding: None,
             controller: None,
+            focus: None,
             savedata: None,
             monitors: Vec::new(),
             outputs: Vec::new(),
@@ -332,6 +335,21 @@ impl Launcher {
                 "That button cannot be used here. Press another, or Esc to cancel.".to_string(),
             );
         }
+    }
+
+    /// The action the Controls page shows lit: the one waiting for a key or a button, else the one the pointer last
+    /// was on.
+    pub fn in_view(&self) -> Option<usize> {
+        self.rebinding.map(|w| w.action).or(self.focus)
+    }
+
+    /// The pointer is on the boxes of `action` (none: it is not on any, and the last one stays in view). True when
+    /// that changes what is shown.
+    pub fn look_at(&mut self, action: Option<usize>) -> bool {
+        let Some(action) = action else {
+            return false;
+        };
+        std::mem::replace(&mut self.focus, Some(action)) != Some(action)
     }
 
     /// The keys and buttons back to the defaults.
@@ -1268,6 +1286,25 @@ mod tests {
             launcher.prefs.settings.audio_device.as_deref(),
             Some("Headphones")
         );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_action_in_view_is_the_one_waiting_else_the_one_the_pointer_was_last_on() {
+        let data = scratch("in-view");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        assert_eq!(launcher.in_view(), None);
+        assert!(launcher.look_at(Some(4)));
+        assert!(!launcher.look_at(Some(4)), "nothing changed");
+        assert!(
+            !launcher.look_at(None),
+            "leaving the boxes keeps the last one in view"
+        );
+        assert_eq!(launcher.in_view(), Some(4));
+        launcher.rebind(7, false);
+        assert_eq!(launcher.in_view(), Some(7));
+        launcher.rebinding = None;
+        assert_eq!(launcher.in_view(), Some(4));
         let _ = std::fs::remove_dir_all(&data);
     }
 }
