@@ -134,6 +134,13 @@ impl App {
             Some(Hit::Adjust(setting, up)) => self.launcher.adjust(setting, up),
             Some(Hit::Bind(action)) => self.launcher.rebind(action),
             Some(Hit::Restore) => self.launcher.restore_controls(),
+            Some(Hit::OpenSaves) => {
+                if let Some(folder) = self.launcher.savedata_to_open() {
+                    self.launcher.notice = report::open(&folder.display().to_string())
+                        .err()
+                        .map(|e| format!("Could not open the folder: {e}"));
+                }
+            }
             Some(Hit::Tab(tab)) => self.launcher.tab = tab,
             None => {}
         }
@@ -380,6 +387,10 @@ fn main() {
     );
     launcher.name_addcont(std::env::var_os("MURAMASA_ADDCONT").map(PathBuf::from));
     launcher.name_decrypt(std::env::var("MURAMASA_DECRYPT").ok());
+    launcher.use_savedata(gamedir::savedata_dir(
+        std::env::var_os("MURAMASA_SAVEDATA"),
+        std::env::var_os("HOME"),
+    ));
     launcher.use_bundle_folder(
         std::env::current_exe()
             .ok()

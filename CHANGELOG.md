@@ -5,6 +5,10 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Launcher: the Controls page rebinds the keyboard keys (click a key, press the new one; Esc cancels; Restore
+  defaults), and the Save Folder page shows where the saves are, what they hold and opens the folder in Finder. The save
+  folder rule (`MURAMASA_SAVEDATA`, else `~/.muramasa-rust/savedata`) is now one function shared by the player and the
+  launcher.
 - Launcher: the Display page (full screen, window size, sharp text, language) and the Audio page (volume) edit the
   settings file the player reads, saving at once; Play is on every page. Rules for stepping a setting moved to the
   `settings` crate, shared with the in-game menu.
