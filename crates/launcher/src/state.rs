@@ -36,6 +36,15 @@ impl Tab {
     }
 }
 
+/// What an action of the Controls page waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// An index of `ACTIONS`.
+    pub action: usize,
+    /// A controller's button; else a key.
+    pub pad: bool,
+}
+
 /// What the check of a folder said.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Check {
@@ -113,8 +122,10 @@ pub struct Launcher {
     settings_file: PathBuf,
     /// The settings the Display and Audio pages edit.
     pub prefs: Prefs,
-    /// The action of the Controls page that waits for the key it is to have.
-    pub rebinding: Option<usize>,
+    /// The action of the Controls page that waits for the key or the controller button it is to have.
+    pub rebinding: Option<Waiting>,
+    /// The controller connected, whose button names the Controls page shows; none when there is not one.
+    pub controller: Option<settings::Controller>,
     /// Where the player keeps the game's saves.
     savedata: Option<PathBuf>,
 }
@@ -142,6 +153,7 @@ impl Launcher {
             bundle: bundled.clone(),
             prefs: Prefs::load(settings_file.clone()),
             rebinding: None,
+            controller: None,
             savedata: None,
             settings_file,
         };
@@ -256,29 +268,51 @@ impl Launcher {
         }
     }
 
-    /// The action `action` of the Controls page waits for the next key; choosing the one that waits again cancels.
-    pub fn rebind(&mut self, action: usize) {
-        self.rebinding = if self.rebinding == Some(action) {
-            None
+    /// The action `action` of the Controls page waits for the next key (`pad` false) or controller button; choosing the
+    /// one that waits again cancels. With no controller connected there is no button to wait for.
+    pub fn rebind(&mut self, action: usize, pad: bool) {
+        let wanted = Waiting { action, pad };
+        if self.rebinding == Some(wanted) {
+            self.rebinding = None;
+        } else if pad && self.controller.is_none() {
+            self.rebinding = None;
+            self.notice = Some("No controller is connected.".to_string());
         } else {
-            Some(action)
-        };
+            self.rebinding = Some(wanted);
+        }
     }
 
-    /// A key was pressed while an action waits for one: Escape cancels, a key that cannot be mapped is asked again
-    /// for, and any other is the action's.
+    /// A key was pressed while an action waits: Escape cancels; for an action that waits for a key, a key that
+    /// cannot be mapped is asked again for and any other is the action's.
     pub fn capture_key(&mut self, key: winit::keyboard::KeyCode) {
-        let Some(action) = self.rebinding else {
+        let Some(waiting) = self.rebinding else {
             return;
         };
         if key == winit::keyboard::KeyCode::Escape {
             self.rebinding = None;
-        } else if self.prefs.bind_key(action, key) {
+        } else if waiting.pad {
+            // It waits for a controller's button: a key is not one.
+        } else if self.prefs.bind_key(waiting.action, key) {
             self.rebinding = None;
             self.notice = self.prefs.failed.clone();
         } else {
             self.notice =
                 Some("That key cannot be used. Press another, or Esc to cancel.".to_string());
+        }
+    }
+
+    /// A controller's button was pressed while an action waits for one: it is the action's, unless it cannot be.
+    pub fn capture_pad(&mut self, button: gilrs::Button) {
+        let Some(waiting) = self.rebinding.filter(|w| w.pad) else {
+            return;
+        };
+        if self.prefs.bind_pad(waiting.action, button) {
+            self.rebinding = None;
+            self.notice = self.prefs.failed.clone();
+        } else {
+            self.notice = Some(
+                "That button cannot be used here. Press another, or Esc to cancel.".to_string(),
+            );
         }
     }
 
@@ -1000,8 +1034,14 @@ mod tests {
         use winit::keyboard::KeyCode;
         let data = scratch("rebind");
         let mut launcher = Launcher::open(data.join("settings.txt"), None);
-        launcher.rebind(0);
-        assert_eq!(launcher.rebinding, Some(0));
+        launcher.rebind(0, false);
+        assert_eq!(
+            launcher.rebinding,
+            Some(Waiting {
+                action: 0,
+                pad: false
+            })
+        );
         launcher.capture_key(KeyCode::Space);
         assert_eq!(launcher.rebinding, None);
         assert_eq!(
@@ -1021,11 +1061,14 @@ mod tests {
         let data = scratch("cancel");
         let mut launcher = Launcher::open(data.join("settings.txt"), None);
         let before = launcher.prefs.settings;
-        launcher.rebind(3);
+        launcher.rebind(3, false);
         launcher.capture_key(KeyCode::F1);
         assert_eq!(
             launcher.rebinding,
-            Some(3),
+            Some(Waiting {
+                action: 3,
+                pad: false
+            }),
             "F1 is the player's: still waiting"
         );
         assert!(launcher
@@ -1036,8 +1079,8 @@ mod tests {
         assert_eq!(launcher.rebinding, None);
         assert_eq!(launcher.prefs.settings, before);
         // Choosing the action that waits cancels it too.
-        launcher.rebind(3);
-        launcher.rebind(3);
+        launcher.rebind(3, false);
+        launcher.rebind(3, false);
         assert_eq!(launcher.rebinding, None);
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -1047,9 +1090,9 @@ mod tests {
         use winit::keyboard::KeyCode;
         let data = scratch("restore-controls");
         let mut launcher = Launcher::open(data.join("settings.txt"), None);
-        launcher.rebind(0);
+        launcher.rebind(0, false);
         launcher.capture_key(KeyCode::Space);
-        launcher.rebind(1);
+        launcher.rebind(1, false);
         launcher.restore_controls();
         assert_eq!(launcher.rebinding, None);
         assert_eq!(
@@ -1109,6 +1152,60 @@ mod tests {
             "{}",
             launcher.saves_say()
         );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_controller_button_is_waited_for_only_with_a_controller_and_the_next_one_is_the_actions() {
+        use winit::keyboard::KeyCode;
+        let data = scratch("rebind-pad");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.rebind(2, true);
+        assert_eq!(
+            launcher.rebinding, None,
+            "no controller to press a button on"
+        );
+        assert_eq!(
+            launcher.notice.as_deref(),
+            Some("No controller is connected.")
+        );
+        launcher.controller = Some(settings::Controller::PlayStation);
+        launcher.rebind(2, true);
+        assert_eq!(
+            launcher.rebinding,
+            Some(Waiting {
+                action: 2,
+                pad: true
+            })
+        );
+        // A key is not a button: it changes nothing, but Escape gives up.
+        let before = launcher.prefs.settings;
+        launcher.capture_key(KeyCode::Space);
+        assert_eq!(launcher.prefs.settings, before);
+        assert!(launcher.rebinding.is_some());
+        launcher.capture_pad(gilrs::Button::Mode);
+        assert!(
+            launcher.rebinding.is_some(),
+            "the Home button cannot be mapped: asked again"
+        );
+        launcher.capture_pad(gilrs::Button::LeftThumb);
+        assert_eq!(launcher.rebinding, None);
+        assert_eq!(
+            launcher
+                .prefs
+                .settings
+                .bindings
+                .pad(gilrs::Button::LeftThumb),
+            settings::button::SQUARE
+        );
+        launcher.rebind(2, true);
+        launcher.capture_key(KeyCode::Escape);
+        assert_eq!(launcher.rebinding, None);
+        // With an action waiting for a key, a controller button does nothing.
+        launcher.rebind(0, false);
+        let before = launcher.prefs.settings;
+        launcher.capture_pad(gilrs::Button::South);
+        assert_eq!(launcher.prefs.settings, before);
         let _ = std::fs::remove_dir_all(&data);
     }
 }

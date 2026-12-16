@@ -1049,6 +1049,8 @@ version = "0.0.1"
 dependencies = [
  "ab_glyph",
  "gamedir",
+ "gilrs",
+ "pads",
  "paint",
  "png",
  "provision",
@@ -1832,6 +1834,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pads"
+version = "0.0.1"
+dependencies = [
+ "gilrs",
+ "objc2-game-controller",
+ "settings",
+]
+
+[[package]]
 name = "paint"
 version = "0.0.1"
 dependencies = [
@@ -1921,6 +1932,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-game-controller",
+ "pads",
  "paint",
  "png",
  "pollster",

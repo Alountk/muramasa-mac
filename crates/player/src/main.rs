@@ -60,7 +60,6 @@ mod drawing;
 mod home_button;
 use gamedir as install;
 mod menu;
-mod native_pad;
 mod overlay;
 mod pad;
 mod window;

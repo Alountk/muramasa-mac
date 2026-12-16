@@ -84,13 +84,15 @@ pub enum Hit {
     Adjust(Setting, bool),
     /// The key box of an action of the Controls page (an index of `ACTIONS`): it waits for the key to give it.
     Bind(usize),
+    /// The controller box of an action: it waits for the controller button to give it.
+    BindPad(usize),
     /// Puts the keys and buttons back to the defaults.
     Restore,
     /// Opens the folder of the saves in Finder.
     OpenSaves,
 }
 
-const CONTROLS_TOP: f32 = 318.0;
+const CONTROLS_TOP: f32 = 330.0;
 const CONTROLS_STEP: f32 = 34.0;
 const CONTROLS_COLUMN: f32 = 532.0;
 const SAVES_FIELD_AT: Rect = Rect::new(68.0, 290.0, 560.0, 52.0);
@@ -101,11 +103,17 @@ const RESTORE_AT: Rect = Rect::new(900.0, 222.0, 212.0, 40.0);
 fn key_at(action: usize) -> Rect {
     let (column, row) = ((action / 8) as f32, (action % 8) as f32);
     Rect::new(
-        68.0 + CONTROLS_COLUMN * column + 112.0,
+        68.0 + CONTROLS_COLUMN * column + 100.0,
         CONTROLS_TOP + CONTROLS_STEP * row - 26.0,
-        150.0,
+        130.0,
         30.0,
     )
+}
+
+/// Where the controller's buttons of action `action` are, beside its key.
+fn pad_at(action: usize) -> Rect {
+    let key = key_at(action);
+    Rect::new(key.x + key.w + 10.0, key.y, 160.0, key.h)
 }
 
 /// The rows of a page that sets something, top to bottom.
@@ -179,9 +187,15 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
     }
     match launcher.tab {
         Tab::Controls if RESTORE_AT.holds(x, y) => Some(Hit::Restore),
-        Tab::Controls => (0..settings::bindings::ACTIONS.len())
-            .find(|a| key_at(*a).holds(x, y))
-            .map(Hit::Bind),
+        Tab::Controls => (0..settings::bindings::ACTIONS.len()).find_map(|a| {
+            if key_at(a).holds(x, y) {
+                Some(Hit::Bind(a))
+            } else if pad_at(a).holds(x, y) {
+                Some(Hit::BindPad(a))
+            } else {
+                None
+            }
+        }),
         Tab::SaveFolder if SAVES_OPEN_AT.holds(x, y) && launcher.savedata().is_some() => {
             Some(Hit::OpenSaves)
         }
@@ -438,35 +452,53 @@ fn controls_page(pen: &mut Pen, launcher: &Launcher) {
     pen.frame(RESTORE_AT, 1.0, EDGE);
     pen.centred(RESTORE_AT, 18.0, IVORY, "Restore defaults");
     let bindings = launcher.prefs.settings.bindings;
-    for (action, (_, _, name)) in settings::bindings::ACTIONS.iter().enumerate() {
-        let key = key_at(action);
-        let waiting = launcher.rebinding == Some(action);
-        pen.text(key.x - 112.0, key.y + 22.0, 19.0, IVORY, name);
-        pen.fill(key, if waiting { CRIMSON } else { FIELD });
-        pen.frame(
-            key,
-            1.0,
-            if waiting {
-                EDGE
-            } else {
-                [0x3A, 0x3A, 0x3A, 255]
-            },
+    // The names are those of the controller connected; with none, the PlayStation's.
+    let controller = launcher.controller.unwrap_or_default();
+    let maker = match launcher.controller {
+        Some(settings::Controller::PlayStation) => "PlayStation controller",
+        Some(settings::Controller::Xbox) => "Xbox controller",
+        None => "no controller connected",
+    };
+    for column in 0..2 {
+        let first = key_at(column * 8);
+        pen.text(first.x, first.y - 8.0, 15.0, GREY, "Keyboard");
+        let pad = pad_at(column * 8);
+        pen.text(
+            pad.x,
+            pad.y - 8.0,
+            15.0,
+            GREY,
+            &format!("Controller ({maker})"),
         );
-        let shown = if waiting {
-            "Press a key".to_string()
-        } else {
-            bindings.key_name(action).to_string()
-        };
-        pen.centred(key, 17.0, IVORY, &shown);
-        let pad = bindings.pad_names(action, settings::Controller::PlayStation);
-        pen.line(key.x + key.w + 14.0, key.y + 22.0, 16.0, 230.0, GREY, &pad);
+    }
+    for (action, (_, _, name)) in settings::bindings::ACTIONS.iter().enumerate() {
+        let (key, pad) = (key_at(action), pad_at(action));
+        let waiting = launcher.rebinding.filter(|w| w.action == action);
+        pen.text(key.x - 100.0, key.y + 22.0, 19.0, IVORY, name);
+        for (at, on, shown) in [
+            (
+                key,
+                waiting.is_some_and(|w| !w.pad),
+                bindings.key_name(action).to_string(),
+            ),
+            (
+                pad,
+                waiting.is_some_and(|w| w.pad),
+                bindings.pad_names(action, controller),
+            ),
+        ] {
+            pen.fill(at, if on { CRIMSON } else { FIELD });
+            pen.frame(at, 1.0, if on { EDGE } else { [0x3A, 0x3A, 0x3A, 255] });
+            let text = if on { "Press it".to_string() } else { shown };
+            pen.centred(at, 17.0, IVORY, &text);
+        }
     }
     pen.text(
         68.0,
         CONTROLS_TOP + CONTROLS_STEP * 8.0 + 14.0,
         16.0,
         GREY,
-        "Click a key, then press the one it should have (Esc cancels). Controller buttons are set in the game's menu (F1).",
+        "Click a box, then press the key or the controller button it should have. Esc cancels.",
     );
 }
 
@@ -742,6 +774,12 @@ mod tests {
                 launcher.tab = *tab;
             }
         }
+        // `MURAMASA_LAUNCHER_PAD` is `xbox` or `playstation`: a controller connected, for the Controls page.
+        launcher.controller = match std::env::var("MURAMASA_LAUNCHER_PAD").as_deref() {
+            Ok("xbox") => Some(settings::Controller::Xbox),
+            Ok("playstation") => Some(settings::Controller::PlayStation),
+            _ => None,
+        };
         let canvas = draw(&launcher, &font, &logo(), 1.0);
         let mut out = png::Encoder::new(
             std::fs::File::create(file).unwrap(),
@@ -843,6 +881,10 @@ mod tests {
         for action in 0..settings::bindings::ACTIONS.len() {
             let (x, y) = centre(key_at(action));
             assert_eq!(hit(&launcher, x, y), Some(Hit::Bind(action)), "{action}");
+        }
+        for action in 0..settings::bindings::ACTIONS.len() {
+            let (x, y) = centre(pad_at(action));
+            assert_eq!(hit(&launcher, x, y), Some(Hit::BindPad(action)), "{action}");
         }
         let (x, y) = centre(RESTORE_AT);
         assert_eq!(hit(&launcher, x, y), Some(Hit::Restore));
