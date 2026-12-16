@@ -14,7 +14,7 @@ pub fn show_icon() {
         let Some(main) = MainThreadMarker::new() else {
             return;
         };
-        let data = NSData::with_bytes(include_bytes!("../assets/icon.png"));
+        let data = NSData::with_bytes(include_bytes!("../assets/app-icon.png"));
         if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
             // SAFETY: called on the main thread, with an image that stays alive for the call.
             unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(Some(&image)) };

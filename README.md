@@ -30,15 +30,14 @@ executables that start with the ELF signature, without opening a window (it does
   path on the first line of `decrypt.txt` beside the settings): the launcher runs it as
   `<tool> <console folder> <output folder>` and keeps the output only if it passes that same folder check.
 - **As a Mac application:** `scripts/bundle.sh` builds `dist/Muramasa Mac.app`. Put it where you want it installed.
-  The app does not hold the launcher yet (it is the next step of `odd/tasks/launcher.md`), so until it does, the game
-  is chosen with `cargo run --release -p launcher`. Once the launcher is in the app, its Game page's "Move into the app" moves the game into the app (`Contents/Resources/game`; the original
+  The app opens the launcher, which starts the player (both are in `Contents/MacOS`). On its Game page, "Move into the app" moves the game into the app (`Contents/Resources/game`; the original
   folder is deleted once the copy is checked), so that deleting the app deletes the program and the game. The app is
   not notarised: the first launch asks for confirmation.
 - **Saves, trophies and settings** live in `~/.muramasa-rust/`, outside any game folder.
 - **Controls:** keyboard or a PlayStation or Xbox controller; F1 (or the controller's Start and Select together) opens
   the settings menu, where the controls can be changed. The first lines of `crates/player/src/main.rs` list every
   option and `MURAMASA_*` variable.
-- **Spanish** is not shipped: on the launcher's Game page "Add Spanish" installs (and `scripts/install-spanish.sh` does the same from a terminal, with `xdelta3`) the Muramasa Team's translation (their page: https://tradusquare.es/proyectos/muramasa-rebirth/; romhacking and graphics by Darkshadow3582 and FluffyRacoon, translation by FluffyRacoon and Darkshadow3582, proofreading by Darkshadow3582) from the patch you download yourself.
+- **Spanish** is not shipped: on the launcher's Game page "Add Spanish" installs (and `scripts/install-spanish.sh` does the same from a terminal, with `xdelta3`, from the folder the 7z unpacks to, so unpack it first) the Muramasa Team's translation (their page: https://tradusquare.es/proyectos/muramasa-rebirth/; romhacking and graphics by Darkshadow3582 and FluffyRacoon, translation by FluffyRacoon and Darkshadow3582, proofreading by Darkshadow3582) from the 7z of the patch you download yourself: "Add Spanish" asks for that file as it is, and the page's link is on the Game page.
   The result is checked against the patch's own checksum and written beside the settings.
 
 Development can name the files explicitly: `player <patch0/eboot.bin.elf> <app0/sce_module>`, with `MURAMASA_APP0`

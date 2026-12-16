@@ -974,10 +974,13 @@ impl ApplicationHandler for App {
                 }
                 if self.no_game {
                     // Nothing to play: the window only says where the game is chosen, and goes away.
-                    if pressed && !event.repeat && matches!(
+                    if pressed
+                        && !event.repeat
+                        && matches!(
                             code,
                             KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
-                        ) {
+                        )
+                    {
                         event_loop.exit();
                     }
                     return;

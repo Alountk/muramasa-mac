@@ -1,34 +1,35 @@
 #!/bin/sh
-# Builds "Muramasa Mac.app": the player as a Mac application, so that the program (and the game, once it is moved
+# Builds "Muramasa Mac.app": the launcher (what opens) and the player (what it starts) as a Mac application, so that the program (and the game, once it is moved
 # inside) is one folder: deleting it deletes both. Saves, trophies and settings stay in ~/.muramasa-rust.
 #
 #   scripts/bundle.sh [destination folder]          (default: dist/)
 #
 # Running it again over an existing bundle keeps the game that was moved inside it.
 #
-# The bundle holds no game. The player looks for it in Contents/Resources/game (a decrypted game folder), and
-# otherwise says that no game is chosen (the launcher chooses it).
+# The bundle holds no game. The launcher is the program the app opens: it chooses the game (or moves it into
+# Contents/Resources/game, a decrypted game folder) and starts the player beside it in Contents/MacOS.
 set -eu
 cd "$(dirname "$0")/.."
 
 dest="${1:-dist}"
 app="$dest/Muramasa Mac.app"
 stage="$dest/.Muramasa Mac.app.new"
-cargo build --release -p player
+cargo build --release -p player -p launcher
 # Built beside the old bundle and swapped in at the end, so a failure leaves the old one, game included, untouched.
 rm -rf "$stage"
 app_final="$app"
 app="$stage"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/player "$app/Contents/MacOS/player"
+cp target/release/launcher "$app/Contents/MacOS/launcher"
 
-# The icon: the project's own picture, at the sizes macOS asks for.
+# The icon (made by scripts/make-app-icon.swift from the logo): the project's own picture, at the sizes macOS asks for.
 icons="$(mktemp -d)/MuramasaMac.iconset"
 mkdir -p "$icons"
 for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" crates/player/assets/icon.png --out "$icons/icon_${size}x${size}.png" >/dev/null
+    sips -z "$size" "$size" crates/player/assets/app-icon.png --out "$icons/icon_${size}x${size}.png" >/dev/null
     double=$((size * 2))
-    sips -z "$double" "$double" crates/player/assets/icon.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+    sips -z "$double" "$double" crates/player/assets/app-icon.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/MuramasaMac.icns"
 rm -rf "$(dirname "$icons")"
@@ -41,7 +42,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Muramasa Mac</string>
     <key>CFBundleDisplayName</key><string>Muramasa Mac</string>
     <key>CFBundleIdentifier</key><string>io.github.alountk.muramasa-mac</string>
-    <key>CFBundleExecutable</key><string>player</string>
+    <key>CFBundleExecutable</key><string>launcher</string>
     <key>CFBundleIconFile</key><string>MuramasaMac</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>0.0.1</string>
@@ -58,10 +59,12 @@ if [ -d "$app_final/Contents/Resources/game" ]; then
     mv "$app_final/Contents/Resources/game" "$app/Contents/Resources/game"
 fi
 
-# Ad-hoc signature of the program only. Apple Silicon needs the executable signed; the bundle is deliberately not
+# Ad-hoc signature of the programs only. Apple Silicon needs the executable signed; the bundle is deliberately not
 # sealed, because the game is put in Contents/Resources/game afterwards and a sealed bundle would then count as
 # modified. The program is not notarised, so the first launch asks for confirmation.
-codesign --force --sign - "$app/Contents/MacOS/player" >/dev/null 2>&1 || echo "note: could not sign the program" >&2
+for program in player launcher; do
+    codesign --force --sign - "$app/Contents/MacOS/$program" >/dev/null 2>&1 || echo "note: could not sign $program" >&2
+done
 rm -rf "$app_final"
 mv "$app" "$app_final"
 echo "built: $app_final"

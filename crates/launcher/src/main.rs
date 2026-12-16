@@ -108,10 +108,17 @@ impl App {
                 let job = self.launcher.move_job();
                 self.start(job);
             }
+            Some(Hit::Page) => {
+                (self.launcher.notice, self.launcher.status) =
+                    match report::open(provision::translation::PAGE) {
+                        Ok(()) => (None, Some("The page is open in your browser.".to_string())),
+                        Err(e) => (Some(format!("Could not open the browser: {e}")), None),
+                    };
+            }
             Some(Hit::Translate) => {
                 if self.launcher.can_translate() {
-                    if let Some(patch) = choose_folder(
-                        "Choose the folder of the Spanish patch, the one downloaded from the Muramasa Team's page",
+                    if let Some(patch) = choose_file(
+                        "Choose the Spanish patch, the 7z downloaded from the Muramasa Team's page",
                     ) {
                         let job = self.launcher.translate_job(patch);
                         self.start(job);
@@ -155,6 +162,12 @@ impl App {
             }
             return;
         }
+        self.spawn_player(false);
+    }
+
+    /// Starts the player and waits for it on a thread of its own; the window hides while it runs. A `restart` is the
+    /// menu's: the new player records nothing.
+    fn spawn_player(&mut self, restart: bool) {
         let exe = std::env::current_exe().unwrap_or_default();
         let Some(player) = play::player_exe(std::env::var_os("MURAMASA_PLAYER"), &exe) else {
             self.launcher.notice = Some("The player is missing next to the launcher".to_string());
@@ -168,7 +181,7 @@ impl App {
                 env!("CARGO_PKG_VERSION")
             ),
         );
-        let started = play::command(&player, &log).and_then(|mut command| command.spawn());
+        let started = play::command(&player, &log, restart).and_then(|mut command| command.spawn());
         match started {
             Ok(mut child) => {
                 self.launcher.playing = true;
@@ -256,6 +269,24 @@ impl ApplicationHandler<Event> for App {
             }
             Event::PlayerEnded(ended) => ended,
         };
+        // The menu's restart: the player ended on purpose, and the next one starts with the window still hidden.
+        if matches!(&ended, Ok(status) if play::restart_asked(status)) {
+            play::note(
+                &self.launcher.settings_file().with_file_name("launcher.log"),
+                "-- the player asked to start again",
+            );
+            self.launcher.playing = false;
+            self.spawn_player(true);
+            if !self.launcher.playing {
+                // It could not start: the window comes back with the reason spawning left in the notice.
+                if let Some(window) = &self.window {
+                    window.set_visible(true);
+                    window.focus_window();
+                }
+                self.redraw();
+            }
+            return;
+        }
         self.launcher.playing = false;
         self.launcher.notice = match ended {
             Ok(status) if status.success() => None,
@@ -282,6 +313,18 @@ fn choose_folder(prompt: &str) -> Option<PathBuf> {
     let text = String::from_utf8(out.stdout).ok()?;
     let text = text.trim_end_matches('\n');
     (out.status.success() && !text.is_empty()).then(|| PathBuf::from(text.trim_end_matches('/')))
+}
+
+/// Asks for a file with the system's own dialog (the 7z of the patch). `None` when it was cancelled.
+fn choose_file(prompt: &str) -> Option<PathBuf> {
+    let script = format!("POSIX path of (choose file with prompt \"{prompt}\")");
+    let out = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let text = text.trim_end_matches('\n');
+    (out.status.success() && !text.is_empty()).then(|| PathBuf::from(text))
 }
 
 fn main() {

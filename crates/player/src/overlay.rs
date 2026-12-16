@@ -229,7 +229,14 @@ pub fn no_game(font: &FontVec) -> render::Texture {
         FAINT,
         "Open Muramasa Mac and choose the folder of the game there.",
     );
-    canvas.write(font, 30.0, x, (top + height - 40) as f32, FAINT, "Enter or Esc: quit");
+    canvas.write(
+        font,
+        30.0,
+        x,
+        (top + height - 40) as f32,
+        FAINT,
+        "Enter or Esc: quit",
+    );
     picture(canvas)
 }
 
@@ -303,8 +310,8 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paint::fit;
     use crate::menu::Press;
+    use paint::fit;
 
     fn font() -> Option<FontVec> {
         FontVec::try_from_vec(std::fs::read(crate::SYSTEM_SERIF).ok()?).ok()
@@ -395,8 +402,16 @@ mod tests {
             let i = (y * t.width as usize + x) * 4;
             t.rgba[i..i + 4].to_vec()
         };
-        assert_eq!(at(&shown, LEFT + 20, 450), PANEL.to_vec(), "the panel is under the logo");
-        assert_eq!(at(&bare, LEFT + 20, 450), vec![255; 4], "the bare splash has none");
+        assert_eq!(
+            at(&shown, LEFT + 20, 450),
+            PANEL.to_vec(),
+            "the panel is under the logo"
+        );
+        assert_eq!(
+            at(&bare, LEFT + 20, 450),
+            vec![255; 4],
+            "the bare splash has none"
+        );
         if let Some(file) = std::env::var_os("MURAMASA_NO_GAME_PNG") {
             std::fs::write(
                 file,

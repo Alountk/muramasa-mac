@@ -14,6 +14,11 @@ pub fn player_exe(named: Option<std::ffi::OsString>, launcher: &Path) -> Option<
         .find(|candidate| candidate.is_file())
 }
 
+/// Whether the player ended asking to be started again (the menu's restart).
+pub fn restart_asked(status: &std::process::ExitStatus) -> bool {
+    status.code() == Some(gamedir::RESTART_STATUS)
+}
+
 /// Adds a line to the log, so that a run starts with a line that says so. Failing to write it is no reason to stop.
 pub fn note(log: &Path, line: &str) {
     use std::io::Write;
@@ -30,8 +35,9 @@ pub fn note(log: &Path, line: &str) {
 }
 
 /// The command that starts `player` with no arguments, its output going to `log`. The player finds the game in the
-/// file the launcher keeps beside the settings.
-pub fn command(player: &Path, log: &Path) -> std::io::Result<Command> {
+/// file the launcher keeps beside the settings. A `restart` (the menu's) records nothing: the files the first run
+/// was told to write are not written over.
+pub fn command(player: &Path, log: &Path, restart: bool) -> std::io::Result<Command> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -41,9 +47,15 @@ pub fn command(player: &Path, log: &Path) -> std::io::Result<Command> {
         .open(log)?;
     let mut command = Command::new(player);
     command
+        .env(gamedir::LAUNCHER_ENV, "1")
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(out);
+    if restart {
+        for name in gamedir::RECORDINGS {
+            command.env_remove(name);
+        }
+    }
     Ok(command)
 }
 
@@ -80,7 +92,7 @@ mod tests {
         let dir = scratch("log");
         let player = script(&dir, "echo \"arguments: $#\"; echo oops >&2; exit 3");
         let log = dir.join("logs").join("launcher.log");
-        let status = command(&player, &log).unwrap().status().unwrap();
+        let status = command(&player, &log, false).unwrap().status().unwrap();
         assert_eq!(status.code(), Some(3));
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(
@@ -91,12 +103,28 @@ mod tests {
     }
 
     #[test]
+    fn the_player_knows_it_was_started_by_the_launcher_and_a_restart_is_told_by_its_status() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = scratch("restart");
+        let player = script(&dir, "echo \"launcher: $MURAMASA_LAUNCHER\"; exit 75");
+        let log = dir.join("l.log");
+        let status = command(&player, &log, false).unwrap().status().unwrap();
+        assert!(restart_asked(&status));
+        assert!(std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("launcher: 1"));
+        assert!(!restart_asked(&std::process::ExitStatus::from_raw(0)));
+        assert!(!restart_asked(&std::process::ExitStatus::from_raw(3 << 8)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_second_run_adds_to_the_log_instead_of_replacing_it() {
         let dir = scratch("append");
         let player = script(&dir, "echo run");
         let log = dir.join("l.log");
         for _ in 0..2 {
-            command(&player, &log).unwrap().status().unwrap();
+            command(&player, &log, false).unwrap().status().unwrap();
         }
         assert_eq!(
             std::fs::read_to_string(&log)
@@ -106,6 +134,24 @@ mod tests {
             2
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_app_bundle_opens_the_launcher_and_holds_the_player_beside_it() {
+        let script = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/bundle.sh"),
+        )
+        .expect("the bundle script");
+        assert!(script.contains("<key>CFBundleExecutable</key><string>launcher</string>"));
+        for program in ["player", "launcher"] {
+            assert!(
+                script.contains(&format!(
+                    "cp target/release/{program} \"$app/Contents/MacOS/{program}\""
+                )),
+                "{program} goes in Contents/MacOS, where the launcher looks for the player"
+            );
+        }
+        assert!(script.contains("cargo build --release -p player -p launcher"));
     }
 
     #[test]
@@ -133,13 +179,47 @@ mod tests {
         // The game runs well only with translated blocks, which the player turns on itself: a launcher that set a
         // variable for the player could switch them off without anyone noticing (postmortem 036).
         let dir = scratch("env");
-        let command = command(Path::new("player"), &dir.join("l.log")).unwrap();
+        let command = command(Path::new("player"), &dir.join("l.log"), false).unwrap();
+        // The one exception tells the player who started it, which only changes how its restart ends.
+        let envs: Vec<_> = command.get_envs().collect();
         assert_eq!(
-            command.get_envs().count(),
-            0,
-            "no variable is set or removed"
+            envs,
+            [(
+                std::ffi::OsStr::new(gamedir::LAUNCHER_ENV),
+                Some(std::ffi::OsStr::new("1"))
+            )],
+            "nothing else is set or removed"
         );
         assert_eq!(command.get_args().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restart_records_nothing_and_the_first_start_keeps_what_the_developer_set() {
+        let dir = scratch("recordings");
+        let log = dir.join("l.log");
+        let removed = |command: &Command, name: &str| {
+            command
+                .get_envs()
+                .any(|(n, v)| n == std::ffi::OsStr::new(name) && v.is_none())
+        };
+        let first = command(Path::new("player"), &log, false).unwrap();
+        let again = command(Path::new("player"), &log, true).unwrap();
+        for name in gamedir::RECORDINGS {
+            assert!(
+                !removed(&first, name),
+                "{name} is the developer's on the first start"
+            );
+            assert!(
+                removed(&again, name),
+                "{name} would be written over by the restart"
+            );
+        }
+        // Nothing else is touched, and the player still knows the launcher started it.
+        assert_eq!(again.get_envs().count(), gamedir::RECORDINGS.len() + 1);
+        assert!(again
+            .get_envs()
+            .any(|(n, v)| n == std::ffi::OsStr::new(gamedir::LAUNCHER_ENV) && v.is_some()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

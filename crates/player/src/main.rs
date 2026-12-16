@@ -224,6 +224,10 @@ fn main() {
     quit.store(true, Ordering::Relaxed);
     drop(worker);
     if result == Ok(true) {
+        // Started by the launcher: ending is what closes this window, and the launcher starts the next player.
+        if let Some(code) = restart_by_exit(std::env::var_os(install::LAUNCHER_ENV).is_some()) {
+            std::process::exit(code);
+        }
         // Replaces this process, so it only comes back when it could not.
         eprintln!("-- cannot start again: {}", start_again());
         std::process::exit(1);
@@ -288,24 +292,20 @@ impl Launch {
     }
 }
 
-/// The variables naming files a run records into: a second run would write over them.
-const RECORDINGS: [&str; 6] = [
-    "MURAMASA_PAD_RECORD",
-    "MURAMASA_PLAYER_DUMP",
-    "MURAMASA_PLAYER_PCM",
-    "MURAMASA_PLAYER_SCENEINFO_TEX",
-    "MURAMASA_PLAYER_SHOT",
-    "MURAMASA_PLAYER_TIMELINE",
-];
-
 /// The player run again with `args`, in the same environment but recording nothing.
 fn again(player: &std::path::Path, args: Vec<std::ffi::OsString>) -> std::process::Command {
     let mut command = std::process::Command::new(player);
     command.args(args);
-    for name in RECORDINGS {
+    for name in install::RECORDINGS {
         command.env_remove(name);
     }
     command
+}
+
+/// The status to end with so that the launcher that started this player starts a new one; `None` when no launcher did,
+/// and the player starts itself again.
+fn restart_by_exit(under_launcher: bool) -> Option<i32> {
+    under_launcher.then_some(install::RESTART_STATUS)
 }
 
 /// Starts the player again in place of this process.
@@ -1564,10 +1564,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_player_started_by_the_launcher_ends_to_restart_and_one_on_its_own_starts_itself() {
+        assert_eq!(restart_by_exit(true), Some(75));
+        assert_eq!(restart_by_exit(false), None);
+    }
+
+    #[test]
     fn starting_again_does_not_write_over_this_run_s_recordings() {
         let again = again(std::path::Path::new("player"), Vec::new());
-        assert!(RECORDINGS.contains(&"MURAMASA_PLAYER_SCENEINFO_TEX"));
-        for name in RECORDINGS {
+        assert!(install::RECORDINGS.contains(&"MURAMASA_PLAYER_SCENEINFO_TEX"));
+        for name in install::RECORDINGS {
             assert!(
                 again.get_envs().any(|(k, v)| k == name && v.is_none()),
                 "{name} is passed on"

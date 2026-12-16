@@ -3,8 +3,20 @@
 All notable changes, newest first, grouped by the day they were merged. The project has no versioned releases yet;
 each entry names the pull request. The commit history (`git log`) has the rest.
 
+## 2026-12-16
+
+- The menu's restart under the launcher: the player ends with status 75 and the launcher starts a new one, instead of
+  the player replacing itself in place, which left the old window open and opened a second game (postmortem 037).
+- "Add Spanish" takes the 7z the Muramasa Team's page gives, as it comes: the launcher asks for that file and reads the
+  patch out of it in memory (the folder it unpacks to still works in `provision`). Nothing is unpacked on disk.
+- The patch's page in the Game page is a link: clicking the line opens it in the browser.
+- The app's icon is the logo alone, large, on a white rounded square (`scripts/make-app-icon.swift` makes
+  `crates/player/assets/app-icon.png`), so that macOS does not frame it in grey.
+
 ## 2026-12-15
 
+- `scripts/bundle.sh` builds both programs into the app: the launcher is what the app opens (`CFBundleExecutable`) and
+  it starts the player beside it in `Contents/MacOS`. Both are signed. A test pins the layout.
 - The player no longer has a first-run screen. Choosing, decrypting, moving and translating the game belong to the
   launcher; a player with no game shows the logo and says "No game chosen", asking to open Muramasa Mac. Its first
   argument is still the `eboot` path, for development, and it still reads `game.txt` and the game inside the app.
