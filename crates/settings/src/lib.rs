@@ -112,6 +112,22 @@ pub fn place_of(position: (i32, i32)) -> String {
     }
 }
 
+/// A name without the count the system adds to twins ("LG FULL HD (2)" is "LG FULL HD"), so that twins are seen as
+/// called the same and told apart by where they are instead.
+fn without_count(name: &str) -> &str {
+    match name.rsplit_once(" (") {
+        Some((base, count))
+            if !base.is_empty()
+                && count
+                    .strip_suffix(')')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            base
+        }
+        _ => name,
+    }
+}
+
 /// The names screens are chosen by: what the system calls them, and only for those called the same, where each is
 /// ("LG FULL HD (left of main)"). A screen the system gives no name is "Display". The player and the launcher both
 /// name the screens with this, so that a name chosen in one is found in the other.
@@ -119,9 +135,11 @@ pub fn label_screens(screens: Vec<(Option<String>, (i32, i32))>) -> Vec<String> 
     let bases: Vec<String> = screens
         .iter()
         .map(|(name, _)| {
-            name.clone()
+            name.as_deref()
+                .map(without_count)
                 .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| "Display".to_string())
+                .unwrap_or("Display")
+                .to_string()
         })
         .collect();
     let told: Vec<String> = bases
@@ -656,5 +674,28 @@ mod tests {
         assert_eq!(place_of((3008, 0)), "right of main");
         assert_eq!(place_of((-3840, -100)), "left of main, above main");
         assert_eq!(place_of((0, 1080)), "below main");
+    }
+
+    #[test]
+    fn twins_the_system_already_counted_are_told_apart_by_place_instead() {
+        let screens = vec![
+            (Some("LG Ultra HD".to_string()), (0, 0)),
+            (Some("LG FULL HD (1)".to_string()), (5120, 0)),
+            (Some("LG FULL HD (2)".to_string()), (-1920, 0)),
+        ];
+        assert_eq!(
+            label_screens(screens),
+            [
+                "LG Ultra HD",
+                "LG FULL HD (right of main)",
+                "LG FULL HD (left of main)"
+            ]
+        );
+        // A count that is not the system's twin count stays part of the name.
+        let one = vec![
+            (Some("Monitor (HDR)".to_string()), (0, 0)),
+            (Some("Mac".to_string()), (1, 0)),
+        ];
+        assert_eq!(label_screens(one), ["Monitor (HDR)", "Mac"]);
     }
 }
