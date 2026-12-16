@@ -1,4 +1,5 @@
 //! Game controllers, for the player (which plays with them) and the launcher (which maps their buttons).
+pub mod drawing;
 pub mod native_pad;
 
 use gilrs::{Button, EventType, Gilrs};

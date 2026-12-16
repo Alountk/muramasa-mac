@@ -9,6 +9,7 @@ authors.workspace = true
 [dependencies]
 gilrs = "0.11"
 settings = { path = "../settings" }
+paint = { path = "../paint" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-game-controller = "0.3"

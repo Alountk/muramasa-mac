@@ -8,6 +8,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 - Fix: on the Audio page the right arrow no longer stops at an output whose name appears twice, and the Display page
   lists screens with their size and place ("LG FULL HD (1920x1080, right of main)") so they can be told apart
   (postmortem 038).
+- Launcher: the Controls page draws the controller as the game's menu does (face and top edge), with the buttons of the
+  action under the pointer, or waiting for a button, lit. The drawings and the button positions moved to `pads`.
 - Launcher: the Display page chooses the screen the game opens on (and where full screen goes) and the Audio page the
   sound output it plays through. Both are saved by name in the settings file (`monitor=`, `audio_device=`; none is the
   system's own) and the player uses them: a name that is no longer there falls back to the system's own, with a line

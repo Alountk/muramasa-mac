@@ -340,7 +340,20 @@ impl ApplicationHandler<Event> for App {
                 self.launcher.lose_focus();
                 self.redraw();
             }
-            WindowEvent::CursorMoved { position, .. } => self.cursor = position,
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = position;
+                if self.launcher.tab == state::Tab::Controls {
+                    let unit = f64::from(self.unit());
+                    let (x, y) = ((position.x / unit) as f32, (position.y / unit) as f32);
+                    let on = match view::hit(&self.launcher, x, y) {
+                        Some(Hit::Bind(a) | Hit::BindPad(a)) => Some(a),
+                        _ => None,
+                    };
+                    if self.launcher.look_at(on) {
+                        self.redraw();
+                    }
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,

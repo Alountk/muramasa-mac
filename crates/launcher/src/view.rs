@@ -94,18 +94,23 @@ pub enum Hit {
 
 const CONTROLS_TOP: f32 = 330.0;
 const CONTROLS_STEP: f32 = 34.0;
-const CONTROLS_COLUMN: f32 = 532.0;
+const CONTROLS_COLUMN: f32 = 350.0;
 const SAVES_FIELD_AT: Rect = Rect::new(68.0, 290.0, 560.0, 52.0);
 const SAVES_OPEN_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
-const RESTORE_AT: Rect = Rect::new(900.0, 222.0, 212.0, 40.0);
+const RESTORE_AT: Rect = Rect::new(540.0, 226.0, 212.0, 38.0);
+/// The controller's drawings: where they are, and how wide, in points. The face is above, the top edge below.
+const DRAW_X: f32 = 820.0;
+const DRAW_Y: f32 = 268.0;
+const DRAW_WIDTH: f32 = 300.0;
+const LIT: [u8; 4] = [170, 48, 48, 255];
 
 /// Where the key box of action `action` is: the actions go down two columns of eight.
 fn key_at(action: usize) -> Rect {
     let (column, row) = ((action / 8) as f32, (action % 8) as f32);
     Rect::new(
-        68.0 + CONTROLS_COLUMN * column + 100.0,
+        68.0 + CONTROLS_COLUMN * column + 84.0,
         CONTROLS_TOP + CONTROLS_STEP * row - 26.0,
-        130.0,
+        108.0,
         30.0,
     )
 }
@@ -113,7 +118,7 @@ fn key_at(action: usize) -> Rect {
 /// Where the controller's buttons of action `action` are, beside its key.
 fn pad_at(action: usize) -> Rect {
     let key = key_at(action);
-    Rect::new(key.x + key.w + 10.0, key.y, 160.0, key.h)
+    Rect::new(key.x + key.w + 8.0, key.y, 140.0, key.h)
 }
 
 /// The rows of a page that sets something, top to bottom.
@@ -448,7 +453,8 @@ fn play_button(pen: &mut Pen, launcher: &Launcher) {
     pen.centred(PLAY_AT, 30.0, if ready { IVORY } else { GREY }, label);
 }
 
-/// The keys of each button of the console, and the controller's buttons beside them.
+/// The keys of each button of the console, and the controller's buttons beside them, with the controller drawn as the
+/// game's menu draws it: the buttons of the action in view are lit.
 fn controls_page(pen: &mut Pen, launcher: &Launcher) {
     pen.text(68.0, 262.0, 34.0, IVORY, "Controls");
     pen.frame(RESTORE_AT, 1.0, EDGE);
@@ -456,27 +462,21 @@ fn controls_page(pen: &mut Pen, launcher: &Launcher) {
     let bindings = launcher.prefs.settings.bindings;
     // The names are those of the controller connected; with none, the PlayStation's.
     let controller = launcher.controller.unwrap_or_default();
-    let maker = match launcher.controller {
-        Some(settings::Controller::PlayStation) => "PlayStation controller",
-        Some(settings::Controller::Xbox) => "Xbox controller",
-        None => "no controller connected",
-    };
     for column in 0..2 {
         let first = key_at(column * 8);
         pen.text(first.x, first.y - 8.0, 15.0, GREY, "Keyboard");
-        let pad = pad_at(column * 8);
         pen.text(
-            pad.x,
-            pad.y - 8.0,
+            pad_at(column * 8).x,
+            first.y - 8.0,
             15.0,
             GREY,
-            &format!("Controller ({maker})"),
+            "Controller",
         );
     }
     for (action, (_, _, name)) in settings::bindings::ACTIONS.iter().enumerate() {
         let (key, pad) = (key_at(action), pad_at(action));
         let waiting = launcher.rebinding.filter(|w| w.action == action);
-        pen.text(key.x - 100.0, key.y + 22.0, 19.0, IVORY, name);
+        pen.text(key.x - 84.0, key.y + 22.0, 17.0, IVORY, name);
         for (at, on, shown) in [
             (
                 key,
@@ -489,12 +489,21 @@ fn controls_page(pen: &mut Pen, launcher: &Launcher) {
                 bindings.pad_names(action, controller),
             ),
         ] {
+            let seen = launcher.in_view() == Some(action);
             pen.fill(at, if on { CRIMSON } else { FIELD });
-            pen.frame(at, 1.0, if on { EDGE } else { [0x3A, 0x3A, 0x3A, 255] });
+            let edge = if on || seen {
+                EDGE
+            } else {
+                [0x3A, 0x3A, 0x3A, 255]
+            };
+            pen.frame(at, 1.0, edge);
             let text = if on { "Press it".to_string() } else { shown };
-            pen.centred(at, 17.0, IVORY, &text);
+            let room = at.w - 8.0;
+            let text = fit(pen.font, 16.0 * pen.unit, room * pen.unit, &text);
+            pen.centred(at, 16.0, IVORY, &text);
         }
     }
+    controller_drawing(pen, launcher);
     pen.text(
         68.0,
         CONTROLS_TOP + CONTROLS_STEP * 8.0 + 14.0,
@@ -502,6 +511,45 @@ fn controls_page(pen: &mut Pen, launcher: &Launcher) {
         GREY,
         "Click a box, then press the key or the controller button it should have. Esc cancels.",
     );
+}
+
+/// The controller as the game's menu draws it: its face and its top edge, the buttons of the action in view lit under
+/// the lines. The name of the controller drawn is above.
+fn controller_drawing(pen: &mut Pen, launcher: &Launcher) {
+    let drawn = launcher.controller.unwrap_or_default();
+    let maker = match launcher.controller {
+        Some(settings::Controller::PlayStation) => "PlayStation controller",
+        Some(settings::Controller::Xbox) => "Xbox controller",
+        None => "No controller connected: a PlayStation one is shown",
+    };
+    pen.line(DRAW_X, DRAW_Y - 8.0, 15.0, DRAW_WIDTH, GREY, maker);
+    let lit = launcher.in_view().map_or_else(Vec::new, |action| {
+        pads::drawing::lit(&launcher.prefs.settings.bindings, action)
+    });
+    let wide = pen.px(DRAW_WIDTH);
+    let (left, mut top) = (pen.px(DRAW_X), pen.px(DRAW_Y));
+    for view in [pads::drawing::View::Face, pads::drawing::View::Top] {
+        let art = pads::drawing::art(drawn, view);
+        // The positions are measured on the drawings as they are: they scale with them.
+        let scale = wide as f32 / art.width as f32;
+        let art = art.resized(wide);
+        for spot in lit
+            .iter()
+            .filter_map(|b| pads::drawing::spot(drawn, *b))
+            .filter(|s| s.view == view)
+        {
+            let at = |v: usize| (v as f32 * scale).round() as usize;
+            pen.canvas.ellipse(
+                left + at(spot.x),
+                top + at(spot.y),
+                at(spot.half_width),
+                at(spot.half_height),
+                LIT,
+            );
+        }
+        pen.canvas.lay(&art, left, top);
+        top += art.height + pen.px(6.0);
+    }
 }
 
 /// Where the game's saves are, and a way to open the folder.
@@ -801,6 +849,10 @@ mod tests {
             Ok("playstation") => Some(settings::Controller::PlayStation),
             _ => None,
         };
+        // `MURAMASA_LAUNCHER_FOCUS` is the number of the action whose buttons are lit on the Controls page.
+        launcher.focus = std::env::var("MURAMASA_LAUNCHER_FOCUS")
+            .ok()
+            .and_then(|n| n.parse().ok());
         let canvas = draw(&launcher, &font, &logo(), 1.0);
         let mut out = png::Encoder::new(
             std::fs::File::create(file).unwrap(),
