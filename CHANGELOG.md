@@ -5,10 +5,12 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-15
 
+- The player no longer has a first-run screen. Choosing, decrypting, moving and translating the game belong to the
+  launcher; a player with no game shows the logo and says "No game chosen", asking to open Muramasa Mac. Its first
+  argument is still the `eboot` path, for development, and it still reads `game.txt` and the game inside the app.
 - The launcher's Game page decrypts the console's folder with the configured tool (`MURAMASA_DECRYPT` or `decrypt.txt`),
   moves the game into the app and installs the Spanish translation, with a button each. The work runs on a thread of its
-  own; while it runs nothing else is chosen and Play waits. The player's first-run screen still does the same until it
-  goes.
+  own; while it runs nothing else is chosen and Play waits. 
 - The launcher has a "Report a problem" link: it opens, in the browser, a GitHub issue already filled in with the app's
   version, macOS, chip, memory and the end of `launcher.log`, with the home folder, the user name and the disk names
   taken out. Opening the link hands that report to GitHub, but no issue is published until the person submits it. Each run opens its log with the player's version and whether it

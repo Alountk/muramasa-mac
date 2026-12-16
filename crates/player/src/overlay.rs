@@ -5,9 +5,8 @@ use crate::drawing::{art, lit, logo, spot, Controller, View};
 use crate::menu::{
     Language, Menu, Row, Settings, BACK_ROW, FULL_VOLUME, MATCH_WINDOW, RESTORE_ROW, ROWS,
 };
-use crate::setup::{Setup, Tone};
 use ab_glyph::FontVec;
-use paint::{fit, Canvas};
+use paint::Canvas;
 
 /// Twice the game's picture, so the text stays sharp in a large window.
 const WIDTH: usize = 1920;
@@ -201,8 +200,6 @@ pub fn splash() -> render::Texture {
     picture(canvas)
 }
 
-const GOOD: [u8; 4] = [104, 188, 128, 255];
-const BAD: [u8; 4] = [226, 64, 56, 255];
 /// The canvas as the texture the window draws.
 fn picture(canvas: Canvas) -> render::Texture {
     render::Texture {
@@ -213,148 +210,27 @@ fn picture(canvas: Canvas) -> render::Texture {
     }
 }
 
-const FIRST_RUN_TOP: usize = 430;
-const FIRST_RUN_HEIGHT: usize = 618;
-
-/// How long the logo stays in the middle before it moves up, and how long it takes to get there.
-const HOLD: std::time::Duration = std::time::Duration::from_millis(700);
-const GLIDE: std::time::Duration = std::time::Duration::from_millis(900);
-/// Where the logo rests on the first-run screen, from the top.
-const LOGO_TOP: usize = 10;
-
-/// How far up the logo is, `elapsed` after the first picture: 0 in the middle, 1 at rest at the top.
-pub fn rise(elapsed: std::time::Duration) -> f32 {
-    let t = elapsed.saturating_sub(HOLD).as_secs_f32() / GLIDE.as_secs_f32();
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
-
-/// The first-run screen, in the style of the menu: the logo on its paper as at start-up, which moves up (`rise`
-/// from 0 to 1) to make room for a gold-edged panel with what to do and what was found in the folder offered.
-pub fn first_run(font: &FontVec, setup: &Setup, rise: f32) -> render::Texture {
+/// What the window shows when there is no game to run: the logo on its paper with a gold-edged panel under it that
+/// says where the game is chosen. The player does not choose it: the launcher does.
+pub fn no_game(font: &FontVec) -> render::Texture {
     let mut canvas = Canvas::new(WIDTH, HEIGHT, [255; 4]);
     let logo = logo();
-    let middle = (HEIGHT - logo.height) / 2;
-    let top = middle as f32 + (LOGO_TOP as f32 - middle as f32) * rise;
-    // The panel appears over the last quarter of the way.
-    let shown = ((rise - 0.75) / 0.25).clamp(0.0, 1.0);
-    if shown > 0.0 {
-        panel(&mut canvas, font, setup);
-        canvas.fade(
-            LEFT - 4,
-            FIRST_RUN_TOP - 4,
-            PANEL_WIDTH + 8,
-            FIRST_RUN_HEIGHT + 8,
-            shown,
-        );
-    }
-    canvas.lay(&logo, (WIDTH - logo.width) / 2, top.round() as usize);
-    picture(canvas)
-}
-
-/// The words on the button while the tool runs, a move or an install is under way, or the tool is waiting to start.
-fn button_label(setup: &Setup) -> &'static str {
-    match setup.working_on() {
-        Some(crate::setup::Work::Moving) => "Moving…",
-        Some(crate::setup::Work::Translating) => "Installing…",
-        Some(crate::setup::Work::Decrypting) => "Decrypting…",
-        None => "Decrypt and start",
-    }
-}
-
-fn panel(canvas: &mut Canvas, font: &FontVec, setup: &Setup) {
-    canvas.fill(
-        LEFT - 4,
-        FIRST_RUN_TOP - 4,
-        PANEL_WIDTH + 8,
-        FIRST_RUN_HEIGHT + 8,
-        EDGE,
-    );
-    canvas.fill(LEFT, FIRST_RUN_TOP, PANEL_WIDTH, FIRST_RUN_HEIGHT, PANEL);
+    canvas.lay(&logo, (WIDTH - logo.width) / 2, 10);
+    let (top, height) = (430, 330);
+    canvas.fill(LEFT - 4, top - 4, PANEL_WIDTH + 8, height + 8, EDGE);
+    canvas.fill(LEFT, top, PANEL_WIDTH, height, PANEL);
     let x = (LEFT + 60) as f32;
-    let mut y = (FIRST_RUN_TOP + 90) as f32;
-    canvas.write(font, 64.0, x, y, TEXT, "Choose your game");
-    y += 62.0;
+    canvas.write(font, 64.0, x, (top + 100) as f32, TEXT, "No game chosen");
     canvas.write(
         font,
         34.0,
         x,
-        y,
+        (top + 170) as f32,
         FAINT,
-        "Drop the folder of Muramasa Rebirth on this window,",
+        "Open Muramasa Mac and choose the folder of the game there.",
     );
-    y += 46.0;
-    canvas.write(
-        font,
-        34.0,
-        x,
-        y,
-        FAINT,
-        "or choose it with the button below.",
-    );
-    y += 70.0;
-    let lines = setup.about_the_folder();
-    // Six lines would run under the button: they are set a little tighter.
-    let (size, step) = if lines.len() > 5 {
-        (28.0, 34.0)
-    } else {
-        (32.0, 42.0)
-    };
-    for (tone, line) in lines {
-        let colour = match tone {
-            Tone::Plain => TEXT,
-            Tone::Good => GOOD,
-            Tone::Bad => BAD,
-        };
-        let line = fit(font, size, (PANEL_WIDTH - 120) as f32, &line);
-        canvas.write(font, size, x, y, colour, &line);
-        y += step;
-    }
-    let (action, keys) = if setup.to_decrypt().is_some() || setup.working() {
-        (
-            button_label(setup),
-            "Enter: decrypt and start     O: choose another folder     Esc: quit",
-        )
-    } else if setup.game().is_some() {
-        (
-            "Start",
-            match (setup.to_move().is_some(), setup.to_translate().is_some()) {
-                (true, true) => {
-                    "Enter: start   M: move into the app   T: Spanish   O: other folder   Esc: quit"
-                }
-                (true, false) => {
-                    "Enter: start     M: move into the app     O: other folder     Esc: quit"
-                }
-                (false, true) => {
-                    "Enter: start     T: Spanish     O: choose another folder     Esc: quit"
-                }
-                (false, false) => "Enter: start     O: choose another folder     Esc: quit",
-            },
-        )
-    } else {
-        (
-            "Choose the folder",
-            "Enter: choose the folder     Esc: quit",
-        )
-    };
-    let bar = FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 170;
-    canvas.fill(LEFT + 30, bar, PANEL_WIDTH - 60, ROW_HEIGHT - 12, HIGHLIGHT);
-    canvas.write(font, 48.0, x, (bar + 58) as f32, TEXT, action);
-    if let (None, Some(note)) = (setup.failure(), setup.note()) {
-        let said = fit(font, 28.0, (PANEL_WIDTH - 120) as f32, note);
-        canvas.write(font, 28.0, x, (bar + 108) as f32, GOOD, &said);
-    }
-    if let Some(why) = setup.failure() {
-        let said = fit(font, 28.0, (PANEL_WIDTH - 120) as f32, why);
-        canvas.write(font, 28.0, x, (bar + 108) as f32, BAD, &said);
-    }
-    canvas.write(
-        font,
-        30.0,
-        x,
-        (FIRST_RUN_TOP + FIRST_RUN_HEIGHT - 25) as f32,
-        FAINT,
-        keys,
-    );
+    canvas.write(font, 30.0, x, (top + height - 40) as f32, FAINT, "Enter or Esc: quit");
+    picture(canvas)
 }
 
 /// The menu as it stands, as a picture the size of the screen: see-through outside the panel.
@@ -427,6 +303,7 @@ pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paint::fit;
     use crate::menu::Press;
 
     fn font() -> Option<FontVec> {
@@ -507,152 +384,26 @@ mod tests {
     }
 
     #[test]
-    fn the_first_run_screen_shows_what_was_found() {
+    fn the_screen_without_a_game_says_where_the_game_is_chosen() {
         let Some(font) = font() else {
             eprintln!("skipped: no system font");
             return;
         };
-        let mut setup = Setup::default();
-        let empty = first_run(&font, &setup, 1.0);
-        setup.offer(std::env::temp_dir().join("muramasa-first-run-nothing-here"));
-        let refused = first_run(&font, &setup, 1.0);
-        assert_eq!((refused.width, refused.height), (WIDTH, HEIGHT));
-        assert_ne!(
-            empty.rgba, refused.rgba,
-            "the folder and its faults are written"
-        );
-        assert!(
-            refused.rgba.chunks(4).any(|p| p[0] > 200 && p[1] < 80),
-            "in red"
-        );
-        if let Some(file) = std::env::var_os("MURAMASA_FIRST_RUN_PNG") {
+        let (shown, bare) = (no_game(&font), splash());
+        assert_eq!((shown.width, shown.height), (bare.width, bare.height));
+        let at = |t: &render::Texture, x: usize, y: usize| {
+            let i = (y * t.width as usize + x) * 4;
+            t.rgba[i..i + 4].to_vec()
+        };
+        assert_eq!(at(&shown, LEFT + 20, 450), PANEL.to_vec(), "the panel is under the logo");
+        assert_eq!(at(&bare, LEFT + 20, 450), vec![255; 4], "the bare splash has none");
+        if let Some(file) = std::env::var_os("MURAMASA_NO_GAME_PNG") {
             std::fs::write(
                 file,
-                render::encode_png(WIDTH as u32, HEIGHT as u32, &refused.rgba),
+                render::encode_png(WIDTH as u32, HEIGHT as u32, &shown.rgba),
             )
             .expect("write the picture");
         }
-    }
-
-    #[test]
-    fn a_game_that_can_move_into_the_app_is_offered_the_move() {
-        let Some(font) = font() else {
-            eprintln!("skipped: no system font");
-            return;
-        };
-        let folder =
-            std::env::temp_dir().join(format!("muramasa-overlay-move-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        crate::install::make_game(&folder);
-        let mut setup = Setup::default();
-        setup.offer(folder.clone());
-        let plain = first_run(&font, &setup, 1.0);
-        setup.use_bundle(Some(
-            folder.join("..").join("App.app/Contents/Resources/game"),
-        ));
-        setup.offer(folder.clone());
-        let movable = first_run(&font, &setup, 1.0);
-        assert!(movable.rgba != plain.rgba, "the move is shown");
-        if let Some(file) = std::env::var_os("MURAMASA_FIRST_RUN_MOVE_PNG") {
-            std::fs::write(
-                file,
-                render::encode_png(WIDTH as u32, HEIGHT as u32, &movable.rgba),
-            )
-            .expect("write the picture");
-        }
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn the_translation_is_offered_until_it_is_installed() {
-        let Some(font) = font() else {
-            eprintln!("skipped: no system font");
-            return;
-        };
-        let folder =
-            std::env::temp_dir().join(format!("muramasa-overlay-spanish-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        crate::install::make_game(&folder);
-        let mut setup = Setup::default();
-        setup.use_bundle(Some(
-            folder.join("..").join("App.app/Contents/Resources/game"),
-        ));
-        setup.offer(folder.clone());
-        let offered = first_run(&font, &setup, 1.0);
-        setup.use_spanish(true);
-        let installed = first_run(&font, &setup, 1.0);
-        assert!(
-            offered.rgba != installed.rgba,
-            "T is shown only while it can be used"
-        );
-        if let Some(file) = std::env::var_os("MURAMASA_FIRST_RUN_SPANISH_PNG") {
-            std::fs::write(
-                file,
-                render::encode_png(WIDTH as u32, HEIGHT as u32, &offered.rgba),
-            )
-            .expect("write the picture");
-        }
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn the_button_names_the_work_that_runs() {
-        use crate::setup::Work;
-        let mut setup = Setup::default();
-        assert_eq!(button_label(&setup), "Decrypt and start");
-        for (work, words) in [
-            (Work::Decrypting, "Decrypting…"),
-            (Work::Moving, "Moving…"),
-            (Work::Translating, "Installing…"),
-        ] {
-            setup.set_working(Some(work));
-            assert_eq!(button_label(&setup), words);
-        }
-    }
-
-    #[test]
-    fn the_logo_waits_in_the_middle_then_rises_and_rests() {
-        use std::time::Duration;
-        let ms = Duration::from_millis;
-        assert_eq!(rise(ms(0)), 0.0);
-        assert_eq!(rise(HOLD), 0.0, "it waits");
-        let (early, late) = (rise(HOLD + ms(200)), rise(HOLD + ms(600)));
-        assert!(0.0 < early && early < late && late < 1.0, "{early} {late}");
-        assert_eq!(rise(HOLD + GLIDE), 1.0);
-        assert_eq!(rise(Duration::from_secs(60)), 1.0, "and stays");
-    }
-
-    #[test]
-    fn the_first_screen_starts_as_the_splash_and_ends_with_the_panel_below_the_logo() {
-        let Some(font) = font() else {
-            eprintln!("skipped: no system font");
-            return;
-        };
-        let setup = Setup::default();
-        assert_eq!(
-            first_run(&font, &setup, 0.0).rgba,
-            splash().rgba,
-            "no jump when the screen takes over from the logo"
-        );
-        let at =
-            |p: &render::Texture, x: usize, y: usize| p.rgba[(y * WIDTH + x) * 4..][..3].to_vec();
-        let (half, done) = (first_run(&font, &setup, 0.5), first_run(&font, &setup, 1.0));
-        assert_eq!(
-            at(&half, LEFT + 20, FIRST_RUN_TOP + 20),
-            [255; 3],
-            "no panel yet"
-        );
-        assert_eq!(
-            at(&done, LEFT + 20, FIRST_RUN_TOP + 20),
-            PANEL[..3],
-            "the panel at rest"
-        );
-        let dark = |p: &render::Texture, y: usize| (0..WIDTH).any(|x| at(p, x, y)[0] < 120);
-        assert!(
-            dark(&done, 100) && !dark(&done, 425),
-            "the logo is at the top"
-        );
-        assert!(dark(&half, 200), "halfway the logo is still on its way");
     }
 
     #[test]

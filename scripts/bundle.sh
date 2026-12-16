@@ -7,7 +7,7 @@
 # Running it again over an existing bundle keeps the game that was moved inside it.
 #
 # The bundle holds no game. The player looks for it in Contents/Resources/game (a decrypted game folder), and
-# otherwise asks for it on the first run.
+# otherwise says that no game is chosen (the launcher chooses it).
 set -eu
 cd "$(dirname "$0")/.."
 

@@ -14,7 +14,7 @@ pub const PAGE: &str = "https://tradusquare.es/proyectos/muramasa-rebirth/";
 pub const CREDIT: &str = "Muramasa Team. Romhacking: Darkshadow3582, FluffyRacoon. Translation: FluffyRacoon, Darkshadow3582. \
 Proofreading: Darkshadow3582. Graphics: Darkshadow3582, FluffyRacoon.";
 
-/// The credit in a line that fits the first-run screen.
+/// The credit in one short line.
 pub const CREDIT_SHORT: &str = "Spanish: Muramasa Team, FluffyRacoon, Darkshadow3582";
 
 /// The zip inside the patch folder, and the entry in it that holds the delta.
