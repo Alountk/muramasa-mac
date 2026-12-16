@@ -138,6 +138,8 @@ impl App {
             Some(Hit::BindPad(action)) => {
                 // What was pressed before the click is not the answer: only a press after it is.
                 self.pads.arm();
+                // Arming may have found a controller that connected since the last poll.
+                self.launcher.controller = self.pads.controller();
                 self.launcher.rebind(action, true);
             }
             Some(Hit::Restore) => self.launcher.restore_controls(),
