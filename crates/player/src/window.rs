@@ -889,6 +889,14 @@ impl App {
     }
 }
 
+/// Where a window opens on a screen whose top left corner is at `position` physical pixels and whose scale is `scale`,
+/// in logical points: the screen's origin converted by its own scale (winit's `position` uses it) plus a margin, so that
+/// it lands on that screen even when the main screen has another scale.
+fn window_origin(position: (i32, i32), scale: f64) -> (f64, f64) {
+    let (x, y) = (f64::from(position.0) / scale, f64::from(position.1) / scale);
+    (x + 80.0, y + 80.0)
+}
+
 /// The screen the settings name, among those the system has; none (the system's own choice) when none is named or the
 /// one named is not connected.
 fn chosen_screen(
@@ -932,8 +940,8 @@ impl ApplicationHandler for App {
             );
         if let Some(screen) = monitor.filter(|_| !self.config.settings.fullscreen) {
             let at = screen.position();
-            attributes =
-                attributes.with_position(winit::dpi::PhysicalPosition::new(at.x + 80, at.y + 80));
+            let (x, y) = window_origin((at.x, at.y), screen.scale_factor());
+            attributes = attributes.with_position(winit::dpi::LogicalPosition::new(x, y));
         }
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
@@ -1648,5 +1656,15 @@ mod tests {
         held.press(button_for(KeyCode::KeyI));
         held.clear();
         assert_eq!(held.bits(), 0);
+    }
+
+    #[test]
+    fn a_window_opens_inside_the_screen_chosen_whatever_the_scale_of_the_main_one() {
+        // A scale-1 screen to the right of a scale-2 main one: its corner is 1440 points from the main's.
+        assert_eq!(window_origin((1440, 0), 1.0), (1520.0, 80.0));
+        // A scale-2 screen whose corner is 2880 physical pixels over is 1440 points over.
+        assert_eq!(window_origin((2880, 100), 2.0), (1520.0, 130.0));
+        assert_eq!(window_origin((0, 0), 2.0), (80.0, 80.0));
+        assert_eq!(window_origin((-1920, 0), 1.0), (-1840.0, 80.0));
     }
 }

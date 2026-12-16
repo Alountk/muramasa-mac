@@ -84,15 +84,14 @@ pub fn label_monitors(names: Vec<Option<String>>) -> Vec<String> {
         let base = name
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("Display {}", at + 1));
-        let same = labels
-            .iter()
-            .filter(|l| **l == base || l.starts_with(&format!("{base} (")))
-            .count();
-        labels.push(if same == 0 {
-            base
-        } else {
-            format!("{base} ({})", same + 1)
-        });
+        // The first of a name keeps it; a later one gets the first count that no label has yet.
+        let mut label = base.clone();
+        let mut count = 1;
+        while labels.contains(&label) {
+            count += 1;
+            label = format!("{base} ({count})");
+        }
+        labels.push(label);
     }
     labels
 }
@@ -197,6 +196,11 @@ impl Default for Settings {
     }
 }
 
+/// A value as written, without the line's end (which may be a carriage return).
+fn raw(value: &str) -> String {
+    value.trim_end_matches('\r').to_string()
+}
+
 impl Settings {
     /// The settings in a file's text, one `name=value` a line. A line that cannot be understood leaves its setting
     /// at the default, so a file from another version still loads.
@@ -229,9 +233,12 @@ impl Settings {
                 }
                 ("language", "en") => settings.language = Language::English,
                 ("language", "es") => settings.language = Language::Spanish,
-                ("monitor", v) => settings.monitor = Some(v.to_string()).filter(|v| !v.is_empty()),
-                ("audio_device", v) => {
-                    settings.audio_device = Some(v.to_string()).filter(|v| !v.is_empty());
+                // Names of devices are kept exactly as written (a name may begin or end with a space).
+                ("monitor", _) => {
+                    settings.monitor = Some(raw(value)).filter(|v| !v.is_empty());
+                }
+                ("audio_device", _) => {
+                    settings.audio_device = Some(raw(value)).filter(|v| !v.is_empty());
                 }
                 // The mapping's own lines, and nothing else it knows.
                 (name, value) => settings.bindings.read(name, value),
@@ -580,5 +587,32 @@ mod tests {
         }
         let wanted: Vec<Option<String>> = list.iter().cloned().map(Some).chain([None]).collect();
         assert_eq!(seen, wanted);
+    }
+
+    #[test]
+    fn a_label_is_never_given_twice_even_when_a_name_already_ends_in_a_count() {
+        let names = ["A (2)", "A", "A"].map(String::from).to_vec();
+        let labels = label_unique(names);
+        assert_eq!(labels, ["A (2)", "A", "A (3)"]);
+        let mut sorted = labels.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), labels.len());
+    }
+
+    #[test]
+    fn a_device_name_with_spaces_at_its_ends_is_saved_and_read_back_as_it_is() {
+        let settings = Settings {
+            monitor: Some(" Studio ".to_string()),
+            audio_device: Some("  Out  ".to_string()),
+            ..Settings::default()
+        };
+        let back = Settings::parse(&settings.to_text());
+        assert_eq!(back.monitor.as_deref(), Some(" Studio "));
+        assert_eq!(back.audio_device.as_deref(), Some("  Out  "));
+        // A file written on Windows ends its lines with a carriage return.
+        let crlf = Settings::parse("monitor=Studio\r\naudio_device=\r\n");
+        assert_eq!(crlf.monitor.as_deref(), Some("Studio"));
+        assert_eq!(crlf.audio_device, None);
     }
 }
