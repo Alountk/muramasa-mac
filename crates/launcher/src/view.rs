@@ -1,5 +1,6 @@
 //! What the window shows, in the game's own menu style: the logo on white, tabs joined to a dark panel with a gold edge,
 //! and Play at the bottom right. Everything is measured in logical points; `unit` is how many pixels one of them is.
+use crate::prefs::Setting;
 use crate::state::{Launcher, Tab};
 use ab_glyph::FontVec;
 use paint::{fit, width, Art, Canvas};
@@ -56,7 +57,7 @@ const REPORT_AT: Rect = Rect::new(68.0, 690.0, 220.0, 36.0);
 
 /// Where a tab is: they end at the panel's right edge, side by side, resting on it.
 pub fn tab_at(index: usize) -> Rect {
-    let (w, h) = (150.0, 50.0);
+    let (w, h) = (140.0, 50.0);
     let from_right = (Tab::ALL.len() - index) as f32;
     Rect::new(
         PANEL_AT.x + PANEL_AT.w - w * from_right - 4.0 * (from_right - 1.0),
@@ -79,6 +80,35 @@ pub enum Hit {
     Translate,
     /// The line that says where the Spanish patch is: it opens that page in the browser.
     Page,
+    /// An arrow (or the value) of a row of the Display or Audio page: a step down or up.
+    Adjust(Setting, bool),
+}
+
+/// The rows of a page that sets something, top to bottom.
+pub fn rows(tab: Tab) -> &'static [(Setting, &'static str)] {
+    match tab {
+        Tab::Display => &[
+            (Setting::Fullscreen, "Full screen"),
+            (Setting::Resolution, "Window size"),
+            (Setting::SharpText, "Sharp text"),
+            (Setting::Language, "Language"),
+        ],
+        Tab::Audio => &[(Setting::Volume, "Volume")],
+        Tab::Game => &[],
+    }
+}
+
+const ROW_TOP: f32 = 290.0;
+const ROW_STEP: f32 = 78.0;
+
+/// Where the arrow that lowers (`up` false) or raises a row's setting is, and the value between them.
+fn arrow_at(row: usize, up: bool) -> Rect {
+    let top = ROW_TOP + ROW_STEP * row as f32;
+    Rect::new(if up { 728.0 } else { 420.0 }, top, 52.0, 48.0)
+}
+
+fn value_at(row: usize) -> Rect {
+    Rect::new(476.0, ROW_TOP + ROW_STEP * row as f32, 248.0, 48.0)
 }
 
 /// Where the line with the patch's page is, when there is one: it follows the hint of the first button, if any.
@@ -108,14 +138,29 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
     if REPORT_AT.holds(x, y) {
         return Some(Hit::Report);
     }
+    if PLAY_AT.holds(x, y) {
+        return Some(Hit::Play);
+    }
+    for (i, (setting, _)) in rows(launcher.tab).iter().enumerate() {
+        let toggle = matches!(
+            setting,
+            Setting::Fullscreen | Setting::SharpText | Setting::Language
+        );
+        if arrow_at(i, false).holds(x, y) {
+            return Some(Hit::Adjust(*setting, false));
+        }
+        if arrow_at(i, true).holds(x, y) || (toggle && value_at(i).holds(x, y)) {
+            return Some(Hit::Adjust(*setting, true));
+        }
+    }
     match launcher.tab {
+        Tab::Display | Tab::Audio => None,
         Tab::Game if DO_AT.holds(x, y) && launcher.can_decrypt() => Some(Hit::Decrypt),
         Tab::Game if DO_AT.holds(x, y) && launcher.can_move() => Some(Hit::Move),
         Tab::Game if TRANSLATE_AT.holds(x, y) && launcher.can_translate() => Some(Hit::Translate),
         Tab::Game if page_at(launcher).is_some_and(|r| r.holds(x, y)) => Some(Hit::Page),
         Tab::Game if BROWSE_AT.holds(x, y) => Some(Hit::Browse),
         Tab::Game if ADDONS_AT.holds(x, y) => Some(Hit::Addons),
-        Tab::Game if PLAY_AT.holds(x, y) => Some(Hit::Play),
         Tab::Game => None,
     }
 }
@@ -213,7 +258,11 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
 
     match launcher.tab {
         Tab::Game => game_page(&mut pen, launcher),
+        Tab::Display => rows_page(&mut pen, launcher, "Display"),
+        Tab::Audio => rows_page(&mut pen, launcher, "Audio"),
     }
+    messages(&mut pen, launcher);
+    play_button(&mut pen, launcher);
     report_link(&mut pen);
     canvas
 }
@@ -310,13 +359,19 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
             text,
         );
     }
+}
 
+/// What went wrong, or what was done: under the page, on every page.
+fn messages(pen: &mut Pen, launcher: &Launcher) {
     if let Some(notice) = &launcher.notice {
         pen.line(68.0, 650.0, 19.0, 692.0, BAD, notice);
     } else if let Some(status) = &launcher.status {
         pen.line(68.0, 650.0, 19.0, 692.0, GOOD, status);
     }
+}
 
+/// The game's name, whether it can be played, and Play: on every page.
+fn play_button(pen: &mut Pen, launcher: &Launcher) {
     let ready = launcher.can_play();
     pen.text(800.0, 560.0, 28.0, IVORY, "Muramasa Rebirth");
     let sub = if launcher.playing {
@@ -334,11 +389,69 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
         if ready { EDGE } else { [0x3A, 0x3A, 0x3A, 255] },
     );
     let label = if launcher.playing {
-        "PLAYING…"
+        "PLAYING\u{2026}"
     } else {
         "PLAY"
     };
     pen.centred(PLAY_AT, 30.0, if ready { IVORY } else { GREY }, label);
+}
+
+/// A page of rows: each a name, then the value between two arrows.
+fn rows_page(pen: &mut Pen, launcher: &Launcher, title: &str) {
+    pen.text(68.0, 262.0, 34.0, IVORY, title);
+    let settings = launcher.prefs.settings;
+    for (i, (setting, name)) in rows(launcher.tab).iter().enumerate() {
+        let top = ROW_TOP + ROW_STEP * i as f32;
+        pen.text(68.0, top + 32.0, 22.0, IVORY, name);
+        for up in [false, true] {
+            let at = arrow_at(i, up);
+            pen.frame(at, 1.0, EDGE);
+            pen.centred(at, 24.0, IVORY, if up { ">" } else { "<" });
+        }
+        pen.fill(value_at(i), FIELD);
+        pen.frame(value_at(i), 1.0, [0x3A, 0x3A, 0x3A, 255]);
+        pen.centred(value_at(i), 20.0, IVORY, &value_text(*setting, settings));
+        if let Some(hint) = hint(*setting, launcher) {
+            pen.line(420.0, top + 70.0, 15.0, 700.0, GREY, &hint);
+        }
+    }
+}
+
+/// What a setting's value says.
+fn value_text(setting: Setting, s: settings::Settings) -> String {
+    let on = |b: bool| if b { "On" } else { "Off" }.to_string();
+    match setting {
+        Setting::Volume => format!("{} / {}", s.volume, settings::FULL_VOLUME),
+        Setting::Fullscreen => on(s.fullscreen),
+        Setting::SharpText => on(s.sharp_text),
+        Setting::Resolution if s.resolution == settings::MATCH_WINDOW => {
+            "Follows the window".to_string()
+        }
+        Setting::Resolution => format!(
+            "{}x  ({} x {})",
+            s.resolution,
+            960 * s.resolution,
+            544 * s.resolution
+        ),
+        Setting::Language => match s.language {
+            settings::Language::English => "English".to_string(),
+            settings::Language::Spanish => "Spanish".to_string(),
+        },
+    }
+}
+
+/// The line under a row, when it has something to say.
+fn hint(setting: Setting, launcher: &Launcher) -> Option<String> {
+    match setting {
+        Setting::Resolution => {
+            Some("How many times the game's 960 x 544 the picture is drawn at.".to_string())
+        }
+        Setting::Language if !launcher.spanish() => {
+            Some("Spanish needs the translation: add it on the Game page.".to_string())
+        }
+        Setting::Language => Some("Takes effect when the game starts.".to_string()),
+        _ => None,
+    }
 }
 
 fn button(pen: &mut Pen, at: Rect, label: &str) {
@@ -509,6 +622,15 @@ mod tests {
         let mut launcher = Launcher::open(data.join("settings.txt"), None);
         launcher.use_bundle_folder(Some(data.join("app").join("game")));
         launcher.choose(game);
+        // `MURAMASA_LAUNCHER_TAB` names the page to draw, by its label.
+        if let Ok(name) = std::env::var("MURAMASA_LAUNCHER_TAB") {
+            if let Some(tab) = Tab::ALL
+                .iter()
+                .find(|t| t.label().eq_ignore_ascii_case(&name))
+            {
+                launcher.tab = *tab;
+            }
+        }
         let canvas = draw(&launcher, &font, &logo(), 1.0);
         let mut out = png::Encoder::new(
             std::fs::File::create(file).unwrap(),
@@ -521,5 +643,84 @@ mod tests {
             .unwrap()
             .write_image_data(&canvas.rgba)
             .unwrap();
+    }
+
+    #[test]
+    fn the_arrows_and_the_values_of_the_rows_are_hit_and_play_is_on_every_page() {
+        let mut launcher = Launcher::open(scratch("rows").join("settings.txt"), None);
+        let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        for tab in Tab::ALL {
+            launcher.tab = tab;
+            let (x, y) = centre(PLAY_AT);
+            assert_eq!(hit(&launcher, x, y), Some(Hit::Play), "{tab:?}");
+        }
+        launcher.tab = Tab::Display;
+        let (x, y) = centre(arrow_at(1, false));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::Resolution, false))
+        );
+        let (x, y) = centre(arrow_at(1, true));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::Resolution, true))
+        );
+        // A switch flips from its value too; a stepped value does not step from it.
+        let (x, y) = centre(value_at(0));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::Fullscreen, true))
+        );
+        let (x, y) = centre(value_at(1));
+        assert_eq!(hit(&launcher, x, y), None);
+        // The rows of the Display page are not on the Audio page, which has its own.
+        launcher.tab = Tab::Audio;
+        let (x, y) = centre(arrow_at(0, true));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::Volume, true))
+        );
+        let (x, y) = centre(arrow_at(1, true));
+        assert_eq!(hit(&launcher, x, y), None);
+        // The Game page's buttons are not there on another page, even where a row now is.
+        launcher.tab = Tab::Display;
+        let (x, y) = centre(BROWSE_AT);
+        assert_ne!(hit(&launcher, x, y), Some(Hit::Browse));
+    }
+
+    #[test]
+    fn the_play_button_is_drawn_on_every_page_and_the_values_say_what_is_set() {
+        let Some(font) = font() else { return };
+        let data = scratch("pages");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        for tab in Tab::ALL {
+            launcher.tab = tab;
+            let canvas = draw(&launcher, &font, &logo(), 1.0);
+            assert_eq!(
+                colour_at(&canvas, 1.0, PLAY_AT.x + 8.0, PLAY_AT.y + 8.0),
+                IDLE,
+                "{tab:?}"
+            );
+        }
+        assert_eq!(
+            value_text(Setting::Volume, launcher.prefs.settings),
+            format!("{} / {}", settings::FULL_VOLUME, settings::FULL_VOLUME)
+        );
+        launcher.adjust(Setting::Resolution, true);
+        launcher.adjust(Setting::Resolution, true);
+        assert_eq!(
+            value_text(Setting::Resolution, launcher.prefs.settings),
+            "2x  (1920 x 1088)"
+        );
+        assert_eq!(
+            value_text(Setting::Fullscreen, launcher.prefs.settings),
+            "Off"
+        );
+        launcher.adjust(Setting::Fullscreen, true);
+        assert_eq!(
+            value_text(Setting::Fullscreen, launcher.prefs.settings),
+            "On"
+        );
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

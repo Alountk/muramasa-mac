@@ -5,6 +5,9 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Launcher: the Display page (full screen, window size, sharp text, language) and the Audio page (volume) edit the
+  settings file the player reads, saving at once; Play is on every page. Rules for stepping a setting moved to the
+  `settings` crate, shared with the in-game menu.
 - The settings file and the key and button mapping live in their own `settings` crate, so the launcher can edit what the
   player reads (launcher T3, no change for the player).
 - The menu's restart under the launcher: the player ends with status 75 and the launcher starts a new one, instead of

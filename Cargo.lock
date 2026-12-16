@@ -1052,6 +1052,7 @@ dependencies = [
  "paint",
  "png",
  "provision",
+ "settings",
  "softbuffer",
  "winit",
 ]

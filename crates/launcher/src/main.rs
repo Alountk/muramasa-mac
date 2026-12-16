@@ -3,6 +3,7 @@
 //!
 //! `MURAMASA_SETTINGS` names another settings file and `MURAMASA_PLAYER` another player executable.
 mod play;
+mod prefs;
 mod report;
 mod state;
 mod view;
@@ -125,6 +126,7 @@ impl App {
                     }
                 }
             }
+            Some(Hit::Adjust(setting, up)) => self.launcher.adjust(setting, up),
             Some(Hit::Tab(tab)) => self.launcher.tab = tab,
             None => {}
         }
@@ -276,6 +278,7 @@ impl ApplicationHandler<Event> for App {
                 "-- the player asked to start again",
             );
             self.launcher.playing = false;
+            self.launcher.prefs.reload();
             self.spawn_player(true);
             if !self.launcher.playing {
                 // It could not start: the window comes back with the reason spawning left in the notice.
@@ -288,6 +291,7 @@ impl ApplicationHandler<Event> for App {
             return;
         }
         self.launcher.playing = false;
+        self.launcher.prefs.reload();
         self.launcher.notice = match ended {
             Ok(status) if status.success() => None,
             Ok(status) => Some(format!(
