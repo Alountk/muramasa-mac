@@ -121,17 +121,21 @@ pub fn rows(tab: Tab) -> &'static [(Setting, &'static str)] {
     match tab {
         Tab::Display => &[
             (Setting::Fullscreen, "Full screen"),
+            (Setting::Monitor, "Screen"),
             (Setting::Resolution, "Window size"),
             (Setting::SharpText, "Sharp text"),
             (Setting::Language, "Language"),
         ],
-        Tab::Audio => &[(Setting::Volume, "Volume")],
+        Tab::Audio => &[
+            (Setting::Volume, "Volume"),
+            (Setting::AudioDevice, "Output"),
+        ],
         Tab::Game | Tab::Controls | Tab::SaveFolder => &[],
     }
 }
 
-const ROW_TOP: f32 = 290.0;
-const ROW_STEP: f32 = 78.0;
+const ROW_TOP: f32 = 284.0;
+const ROW_STEP: f32 = 70.0;
 
 /// Where the arrow that lowers (`up` false) or raises a row's setting is, and the value between them.
 fn arrow_at(row: usize, up: bool) -> Rect {
@@ -174,10 +178,8 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
         return Some(Hit::Play);
     }
     for (i, (setting, _)) in rows(launcher.tab).iter().enumerate() {
-        let toggle = matches!(
-            setting,
-            Setting::Fullscreen | Setting::SharpText | Setting::Language
-        );
+        // The value of a switch or a list goes on to the next; that of a volume or a size does not.
+        let toggle = !matches!(setting, Setting::Volume | Setting::Resolution);
         if arrow_at(i, false).holds(x, y) {
             return Some(Hit::Adjust(*setting, false));
         }
@@ -542,7 +544,7 @@ fn saves_page(pen: &mut Pen, launcher: &Launcher) {
 /// A page of rows: each a name, then the value between two arrows.
 fn rows_page(pen: &mut Pen, launcher: &Launcher, title: &str) {
     pen.text(68.0, 262.0, 34.0, IVORY, title);
-    let settings = launcher.prefs.settings;
+    let settings = &launcher.prefs.settings;
     for (i, (setting, name)) in rows(launcher.tab).iter().enumerate() {
         let top = ROW_TOP + ROW_STEP * i as f32;
         pen.text(68.0, top + 32.0, 22.0, IVORY, name);
@@ -553,15 +555,28 @@ fn rows_page(pen: &mut Pen, launcher: &Launcher, title: &str) {
         }
         pen.fill(value_at(i), FIELD);
         pen.frame(value_at(i), 1.0, [0x3A, 0x3A, 0x3A, 255]);
-        pen.centred(value_at(i), 20.0, IVORY, &value_text(*setting, settings));
+        let text = value_text(*setting, settings, &launcher.monitors, &launcher.outputs);
+        let shown = fit(pen.font, 20.0 * pen.unit, 228.0 * pen.unit, &text);
+        pen.centred(value_at(i), 20.0, IVORY, &shown);
         if let Some(hint) = hint(*setting, launcher) {
-            pen.line(420.0, top + 70.0, 15.0, 700.0, GREY, &hint);
+            pen.line(420.0, top + 62.0, 15.0, 700.0, GREY, &hint);
         }
     }
 }
 
 /// What a setting's value says.
-fn value_text(setting: Setting, s: settings::Settings) -> String {
+fn value_text(
+    setting: Setting,
+    s: &settings::Settings,
+    monitors: &[String],
+    outputs: &[String],
+) -> String {
+    // A name chosen once that is not there now (an unplugged screen) is still said.
+    let named = |chosen: &Option<String>, there: &[String], none: &str| match chosen {
+        None => none.to_string(),
+        Some(name) if there.contains(name) => name.clone(),
+        Some(name) => format!("{name} (not connected)"),
+    };
     let on = |b: bool| if b { "On" } else { "Off" }.to_string();
     match setting {
         Setting::Volume => format!("{} / {}", s.volume, settings::FULL_VOLUME),
@@ -576,6 +591,8 @@ fn value_text(setting: Setting, s: settings::Settings) -> String {
             960 * s.resolution,
             544 * s.resolution
         ),
+        Setting::Monitor => named(&s.monitor, monitors, "Automatic"),
+        Setting::AudioDevice => named(&s.audio_device, outputs, "System default"),
         Setting::Language => match s.language {
             settings::Language::English => "English".to_string(),
             settings::Language::Spanish => "Spanish".to_string(),
@@ -588,6 +605,10 @@ fn hint(setting: Setting, launcher: &Launcher) -> Option<String> {
     match setting {
         Setting::Resolution => {
             Some("How many times the game's 960 x 544 the picture is drawn at.".to_string())
+        }
+        Setting::Monitor => Some("Where the game opens, and where full screen goes.".to_string()),
+        Setting::AudioDevice => {
+            Some("Where the game's sound plays; it takes effect when the game starts.".to_string())
         }
         Setting::Language if !launcher.spanish() => {
             Some("Spanish needs the translation: add it on the Game page.".to_string())
@@ -804,12 +825,12 @@ mod tests {
             assert_eq!(hit(&launcher, x, y), Some(Hit::Play), "{tab:?}");
         }
         launcher.tab = Tab::Display;
-        let (x, y) = centre(arrow_at(1, false));
+        let (x, y) = centre(arrow_at(2, false));
         assert_eq!(
             hit(&launcher, x, y),
             Some(Hit::Adjust(Setting::Resolution, false))
         );
-        let (x, y) = centre(arrow_at(1, true));
+        let (x, y) = centre(arrow_at(2, true));
         assert_eq!(
             hit(&launcher, x, y),
             Some(Hit::Adjust(Setting::Resolution, true))
@@ -820,8 +841,14 @@ mod tests {
             hit(&launcher, x, y),
             Some(Hit::Adjust(Setting::Fullscreen, true))
         );
-        let (x, y) = centre(value_at(1));
+        let (x, y) = centre(value_at(2));
         assert_eq!(hit(&launcher, x, y), None);
+        // A list (the screens) steps on to the next from its value too.
+        let (x, y) = centre(value_at(1));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::Monitor, true))
+        );
         // The rows of the Display page are not on the Audio page, which has its own.
         launcher.tab = Tab::Audio;
         let (x, y) = centre(arrow_at(0, true));
@@ -830,6 +857,11 @@ mod tests {
             Some(Hit::Adjust(Setting::Volume, true))
         );
         let (x, y) = centre(arrow_at(1, true));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::AudioDevice, true))
+        );
+        let (x, y) = centre(arrow_at(2, true));
         assert_eq!(hit(&launcher, x, y), None);
         // The Game page's buttons are not there on another page, even where a row now is.
         launcher.tab = Tab::Display;
@@ -852,22 +884,22 @@ mod tests {
             );
         }
         assert_eq!(
-            value_text(Setting::Volume, launcher.prefs.settings),
+            value_text(Setting::Volume, &launcher.prefs.settings, &[], &[]),
             format!("{} / {}", settings::FULL_VOLUME, settings::FULL_VOLUME)
         );
         launcher.adjust(Setting::Resolution, true);
         launcher.adjust(Setting::Resolution, true);
         assert_eq!(
-            value_text(Setting::Resolution, launcher.prefs.settings),
+            value_text(Setting::Resolution, &launcher.prefs.settings, &[], &[]),
             "2x  (1920 x 1088)"
         );
         assert_eq!(
-            value_text(Setting::Fullscreen, launcher.prefs.settings),
+            value_text(Setting::Fullscreen, &launcher.prefs.settings, &[], &[]),
             "Off"
         );
         launcher.adjust(Setting::Fullscreen, true);
         assert_eq!(
-            value_text(Setting::Fullscreen, launcher.prefs.settings),
+            value_text(Setting::Fullscreen, &launcher.prefs.settings, &[], &[]),
             "On"
         );
         let _ = std::fs::remove_dir_all(&data);
@@ -914,5 +946,23 @@ mod tests {
         assert_eq!(hit(&launcher, x, y), Some(Hit::OpenSaves));
         launcher.tab = Tab::Display;
         assert_ne!(hit(&launcher, x, y), Some(Hit::OpenSaves));
+    }
+
+    #[test]
+    fn the_screen_and_the_output_are_named_and_a_missing_one_says_so() {
+        let mut s = settings::Settings::default();
+        let there = vec!["Built-in".to_string()];
+        assert_eq!(value_text(Setting::Monitor, &s, &there, &[]), "Automatic");
+        assert_eq!(
+            value_text(Setting::AudioDevice, &s, &[], &there),
+            "System default"
+        );
+        s.monitor = Some("Built-in".to_string());
+        s.audio_device = Some("USB DAC".to_string());
+        assert_eq!(value_text(Setting::Monitor, &s, &there, &[]), "Built-in");
+        assert_eq!(
+            value_text(Setting::AudioDevice, &s, &[], &there),
+            "USB DAC (not connected)"
+        );
     }
 }

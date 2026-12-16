@@ -11,6 +11,21 @@ pub enum Setting {
     Resolution,
     SharpText,
     Language,
+    /// The screen the game opens on.
+    Monitor,
+    /// The sound output the game plays through.
+    AudioDevice,
+}
+
+/// What a setting's choices are, where they depend on the machine.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Env<'a> {
+    /// Whether the Spanish translation is installed.
+    pub spanish: bool,
+    /// The names of the screens connected.
+    pub monitors: &'a [String],
+    /// The names of the sound outputs there are.
+    pub outputs: &'a [String],
 }
 
 pub struct Prefs {
@@ -37,13 +52,21 @@ impl Prefs {
     }
 
     /// Changes `what` one step (`up`: louder, larger, the other language; the switches just flip) and saves.
-    /// `spanish` is whether the translation is installed. False when nothing changed.
-    pub fn adjust(&mut self, what: Setting, up: bool, spanish: bool) -> bool {
+    /// `env` says what can be chosen on this machine. False when nothing changed.
+    pub fn adjust(&mut self, what: Setting, up: bool, env: &Env) -> bool {
         let s = &mut self.settings;
         let changed = match what {
             Setting::Volume => s.step_volume(up),
             Setting::Resolution => s.step_resolution(up),
-            Setting::Language => s.switch_language(spanish),
+            Setting::Language => s.switch_language(env.spanish),
+            Setting::Monitor => {
+                let next = settings::step_choice(&s.monitor, env.monitors, up);
+                std::mem::replace(&mut s.monitor, next.clone()) != next
+            }
+            Setting::AudioDevice => {
+                let next = settings::step_choice(&s.audio_device, env.outputs, up);
+                std::mem::replace(&mut s.audio_device, next.clone()) != next
+            }
             Setting::Fullscreen => {
                 s.fullscreen = !s.fullscreen;
                 true
@@ -136,10 +159,10 @@ mod tests {
         let dir = scratch("save");
         let file = dir.join("data").join("settings.txt");
         let mut prefs = Prefs::load(file.clone());
-        assert!(prefs.adjust(Setting::Volume, false, false));
-        assert!(prefs.adjust(Setting::Fullscreen, true, false));
-        assert!(prefs.adjust(Setting::Resolution, true, false));
-        assert!(prefs.adjust(Setting::SharpText, true, false));
+        assert!(prefs.adjust(Setting::Volume, false, &Env::default()));
+        assert!(prefs.adjust(Setting::Fullscreen, true, &Env::default()));
+        assert!(prefs.adjust(Setting::Resolution, true, &Env::default()));
+        assert!(prefs.adjust(Setting::SharpText, true, &Env::default()));
         let on_disk = saved(&file);
         assert_eq!(on_disk, prefs.settings);
         assert_eq!(on_disk.volume, FULL_VOLUME - 1);
@@ -156,18 +179,21 @@ mod tests {
         let dir = scratch("end");
         let file = dir.join("settings.txt");
         let mut prefs = Prefs::load(file.clone());
-        assert!(!prefs.adjust(Setting::Volume, true, false), "already full");
         assert!(
-            !prefs.adjust(Setting::Resolution, false, false),
+            !prefs.adjust(Setting::Volume, true, &Env::default()),
+            "already full"
+        );
+        assert!(
+            !prefs.adjust(Setting::Resolution, false, &Env::default()),
             "already the window's own"
         );
         assert!(
-            !prefs.adjust(Setting::Language, true, false),
+            !prefs.adjust(Setting::Language, true, &Env::default()),
             "no translation to switch to"
         );
         assert!(!file.exists());
         prefs.settings.resolution = MOST_RESOLUTION;
-        assert!(!prefs.adjust(Setting::Resolution, true, false));
+        assert!(!prefs.adjust(Setting::Resolution, true, &Env::default()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -176,10 +202,17 @@ mod tests {
         let dir = scratch("language");
         let file = dir.join("settings.txt");
         let mut prefs = Prefs::load(file.clone());
-        assert!(prefs.adjust(Setting::Language, true, true));
+        assert!(prefs.adjust(
+            Setting::Language,
+            true,
+            &Env {
+                spanish: true,
+                ..Env::default()
+            }
+        ));
         assert_eq!(saved(&file).language, settings::Language::Spanish);
         assert!(
-            prefs.adjust(Setting::Language, true, false),
+            prefs.adjust(Setting::Language, true, &Env::default()),
             "back to English needs no translation"
         );
         assert_eq!(saved(&file).language, settings::Language::English);
@@ -208,7 +241,7 @@ mod tests {
         let file = dir.join("settings.txt");
         std::fs::create_dir_all(&file).unwrap();
         let mut prefs = Prefs::load(file);
-        assert!(prefs.adjust(Setting::Volume, false, false));
+        assert!(prefs.adjust(Setting::Volume, false, &Env::default()));
         assert_eq!(prefs.settings.volume, FULL_VOLUME - 1);
         assert!(prefs
             .failed
@@ -246,7 +279,7 @@ mod tests {
         let dir = scratch("restore");
         let file = dir.join("settings.txt");
         let mut prefs = Prefs::load(file.clone());
-        assert!(prefs.adjust(Setting::Volume, false, false));
+        assert!(prefs.adjust(Setting::Volume, false, &Env::default()));
         assert!(prefs.bind_key(0, KeyCode::Space));
         prefs.restore_controls();
         let on_disk = saved(&file);
@@ -270,6 +303,36 @@ mod tests {
         assert_eq!(on_disk.pad(gilrs::Button::West), button::CROSS);
         let before = std::fs::read_to_string(&file).unwrap();
         assert!(!prefs.bind_pad(action("square"), gilrs::Button::Mode));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_screen_and_the_output_step_through_what_there_is_and_are_saved() {
+        let dir = scratch("devices");
+        let file = dir.join("settings.txt");
+        let mut prefs = Prefs::load(file.clone());
+        let monitors = vec!["Built-in".to_string(), "DELL".to_string()];
+        let outputs = vec!["Speakers".to_string()];
+        let env = Env {
+            spanish: false,
+            monitors: &monitors,
+            outputs: &outputs,
+        };
+        assert!(prefs.adjust(Setting::Monitor, true, &env));
+        assert_eq!(saved(&file).monitor.as_deref(), Some("Built-in"));
+        assert!(prefs.adjust(Setting::Monitor, true, &env));
+        assert_eq!(saved(&file).monitor.as_deref(), Some("DELL"));
+        // Round to the system's own, which is no line at all in the file.
+        assert!(prefs.adjust(Setting::Monitor, true, &env));
+        assert_eq!(saved(&file).monitor, None);
+        assert!(prefs.adjust(Setting::AudioDevice, false, &env));
+        assert_eq!(saved(&file).audio_device.as_deref(), Some("Speakers"));
+        // With nothing to choose from, nothing changes and nothing is written.
+        let before = std::fs::read_to_string(&file).unwrap();
+        let mut bare = Prefs::load(dir.join("other.txt"));
+        assert!(!bare.adjust(Setting::Monitor, true, &Env::default()));
+        assert!(!dir.join("other.txt").exists());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -64,6 +64,94 @@ pub enum Language {
     Spanish,
 }
 
+/// The item called `wanted` among `all` (each with its name); none when nothing is wanted or none has that name.
+pub fn pick_named<T>(
+    all: impl IntoIterator<Item = (String, T)>,
+    wanted: Option<&str>,
+) -> Option<T> {
+    let wanted = wanted?;
+    all.into_iter()
+        .find(|(name, _)| name == wanted)
+        .map(|(_, item)| item)
+}
+
+/// The names screens are told apart by: what the system calls them, a number for one it gives no name, and a count
+/// after the second of two called the same. The player and the launcher both name the screens with this, so that a
+/// name chosen in one is found in the other.
+pub fn label_monitors(names: Vec<Option<String>>) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for (at, name) in names.into_iter().enumerate() {
+        let base = name
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("Display {}", at + 1));
+        // The first of a name keeps it; a later one gets the first count that no label has yet.
+        let mut label = base.clone();
+        let mut count = 1;
+        while labels.contains(&label) {
+            count += 1;
+            label = format!("{base} ({count})");
+        }
+        labels.push(label);
+    }
+    labels
+}
+
+/// The names of a list of things told apart: a count after the second of two called the same, so that each can be
+/// chosen (the sound outputs of a Mac list the same name twice when one is on a display and its twin).
+pub fn label_unique(names: Vec<String>) -> Vec<String> {
+    label_monitors(names.into_iter().map(Some).collect())
+}
+
+/// What tells a screen apart in a list: its name, its size in pixels and where it is from the main screen (whose top
+/// left corner is the origin the system counts from).
+pub fn describe_screen(name: Option<String>, size: (u32, u32), position: (i32, i32)) -> String {
+    let name = name
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Display".to_string());
+    let (x, y) = position;
+    let place = match (x.signum(), y.signum()) {
+        (0, 0) => "main".to_string(),
+        (h, v) => {
+            let mut parts = Vec::new();
+            match h {
+                1 => parts.push("right of main"),
+                -1 => parts.push("left of main"),
+                _ => {}
+            }
+            match v {
+                1 => parts.push("below main"),
+                -1 => parts.push("above main"),
+                _ => {}
+            }
+            parts.join(", ")
+        }
+    };
+    format!("{name} ({}x{}, {place})", size.0, size.1)
+}
+
+/// The screen called `wanted` among `screens` (each with the name the system gives it, if any), told apart as
+/// [`label_monitors`] does.
+pub fn pick_screen<T>(screens: Vec<(Option<String>, T)>, wanted: Option<&str>) -> Option<T> {
+    let (names, items): (Vec<_>, Vec<_>) = screens.into_iter().unzip();
+    pick_named(label_monitors(names).into_iter().zip(items), wanted)
+}
+
+/// The choice after (`up`) or before `current` in the list `options`, going round: none (the system's own) comes
+/// before the first option. A `current` that is not in the list counts as none.
+pub fn step_choice(current: &Option<String>, options: &[String], up: bool) -> Option<String> {
+    let slots = options.len() + 1;
+    let at = current
+        .as_ref()
+        .and_then(|c| options.iter().position(|o| o == c))
+        .map_or(0, |i| i + 1);
+    let next = if up {
+        (at + 1) % slots
+    } else {
+        (at + slots - 1) % slots
+    };
+    next.checked_sub(1).map(|i| options[i].clone())
+}
+
 /// The language a run uses: the one saved, unless it is Spanish and the translation is not there (removed, or never
 /// installed), in which case the game runs in English and the menu must say so. What is saved is not changed, so the
 /// choice comes back if the translation does.
@@ -75,7 +163,7 @@ pub fn language_in_use(saved: Language, translation_installed: bool) -> Language
 }
 
 /// What is remembered between runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub volume: u32,
     pub fullscreen: bool,
@@ -87,6 +175,10 @@ pub struct Settings {
     pub language: Language,
     /// The keys and controller buttons of the console's.
     pub bindings: Bindings,
+    /// The screen the game opens on, by its name; none is the system's choice.
+    pub monitor: Option<String>,
+    /// The sound output the game plays through, by its name; none is the system's default.
+    pub audio_device: Option<String>,
 }
 
 impl Default for Settings {
@@ -98,8 +190,15 @@ impl Default for Settings {
             sharp_text: true,
             language: Language::English,
             bindings: Bindings::default(),
+            monitor: None,
+            audio_device: None,
         }
     }
+}
+
+/// A value as written, without the line's end (which may be a carriage return).
+fn raw(value: &str) -> String {
+    value.trim_end_matches('\r').to_string()
 }
 
 impl Settings {
@@ -134,6 +233,13 @@ impl Settings {
                 }
                 ("language", "en") => settings.language = Language::English,
                 ("language", "es") => settings.language = Language::Spanish,
+                // Names of devices are kept exactly as written (a name may begin or end with a space).
+                ("monitor", _) => {
+                    settings.monitor = Some(raw(value)).filter(|v| !v.is_empty());
+                }
+                ("audio_device", _) => {
+                    settings.audio_device = Some(raw(value)).filter(|v| !v.is_empty());
+                }
                 // The mapping's own lines, and nothing else it knows.
                 (name, value) => settings.bindings.read(name, value),
             }
@@ -144,7 +250,7 @@ impl Settings {
 
     /// Takes into the saved settings what the user changed from `before` to `after`, and nothing else: what the
     /// environment forced for one session is not saved as the user's choice.
-    pub fn take_changes(&mut self, before: Settings, after: Settings) {
+    pub fn take_changes(&mut self, before: &Settings, after: &Settings) {
         // Taken apart field by field, so that a new setting cannot be left out.
         let Settings {
             volume,
@@ -153,7 +259,9 @@ impl Settings {
             sharp_text,
             language,
             bindings,
-        } = after;
+            monitor,
+            audio_device,
+        } = after.clone();
         if volume != before.volume {
             self.volume = volume;
         }
@@ -171,6 +279,12 @@ impl Settings {
         }
         if bindings != before.bindings {
             self.bindings = bindings;
+        }
+        if monitor != before.monitor {
+            self.monitor = monitor;
+        }
+        if audio_device != before.audio_device {
+            self.audio_device = audio_device;
         }
     }
 
@@ -204,17 +318,24 @@ impl Settings {
         true
     }
 
-    pub fn to_text(self) -> String {
+    pub fn to_text(&self) -> String {
         let language = match self.language {
             Language::English => "en",
             Language::Spanish => "es",
         };
+        let named = |name: &str, value: &Option<String>| {
+            value
+                .as_ref()
+                .map_or(String::new(), |v| format!("{name}={v}\n"))
+        };
         format!(
-            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\n{}",
+            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\n{}{}{}",
             self.volume,
             self.fullscreen,
             self.resolution,
             self.sharp_text,
+            named("monitor", &self.monitor),
+            named("audio_device", &self.audio_device),
             self.bindings.to_text()
         )
     }
@@ -298,13 +419,13 @@ mod tests {
         let session = Settings {
             fullscreen: true,
             sharp_text: false,
-            ..saved
+            ..saved.clone()
         };
         let quieter = Settings {
             volume: 3,
-            ..session
+            ..session.clone()
         };
-        saved.take_changes(session, quieter);
+        saved.take_changes(&session, &quieter);
         assert_eq!(
             saved,
             Settings {
@@ -316,15 +437,182 @@ mod tests {
         let windowed = Settings {
             fullscreen: false,
             resolution: 2,
-            ..quieter
+            ..quieter.clone()
         };
-        saved.take_changes(quieter, windowed);
+        saved.take_changes(&quieter, &windowed);
         assert_eq!((saved.fullscreen, saved.resolution), (false, 2));
         let sharp = Settings {
             sharp_text: true,
-            ..windowed
+            ..windowed.clone()
         };
-        saved.take_changes(windowed, sharp);
+        saved.take_changes(&windowed, &sharp);
         assert!(saved.sharp_text);
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn the_screen_and_the_sound_output_chosen_come_back_and_none_is_the_systems_own() {
+        let saved = Settings {
+            monitor: Some("DELL U2720Q".to_string()),
+            audio_device: Some("Speakers = Studio (2)".to_string()),
+            ..Settings::default()
+        };
+        // A name with an equals sign in it is kept whole.
+        assert_eq!(Settings::parse(&saved.to_text()), saved);
+        let default = Settings::default().to_text();
+        assert!(!default.contains("monitor") && !default.contains("audio_device"));
+        assert_eq!(
+            Settings::parse("monitor=\naudio_device=\n"),
+            Settings::default()
+        );
+    }
+
+    #[test]
+    fn only_a_screen_or_output_the_user_changed_is_saved() {
+        let mut saved = Settings::default();
+        let before = Settings::default();
+        let after = Settings {
+            monitor: Some("Left".to_string()),
+            ..Settings::default()
+        };
+        saved.take_changes(&before, &after);
+        assert_eq!(saved.monitor.as_deref(), Some("Left"));
+        assert_eq!(saved.audio_device, None);
+    }
+
+    #[test]
+    fn a_name_is_found_among_the_items_only_when_wanted() {
+        let all = || vec![("A".to_string(), 1), ("B".to_string(), 2)];
+        assert_eq!(pick_named(all(), Some("B")), Some(2));
+        assert_eq!(pick_named(all(), Some("C")), None);
+        assert_eq!(pick_named(all(), None), None);
+    }
+
+    #[test]
+    fn screens_are_named_apart_even_when_the_system_names_them_alike_or_not_at_all() {
+        assert_eq!(
+            label_monitors(vec![
+                Some("DELL".into()),
+                None,
+                Some("DELL".into()),
+                Some("DELL".into())
+            ]),
+            ["DELL", "Display 2", "DELL (2)", "DELL (3)"]
+        );
+        assert_eq!(label_monitors(vec![Some(String::new())]), ["Display 1"]);
+        assert!(label_monitors(vec![]).is_empty());
+    }
+
+    #[test]
+    fn a_choice_steps_round_the_list_with_the_systems_own_before_the_first() {
+        let list = names(&["A", "B"]);
+        assert_eq!(step_choice(&None, &list, true).as_deref(), Some("A"));
+        assert_eq!(
+            step_choice(&Some("A".into()), &list, true).as_deref(),
+            Some("B")
+        );
+        assert_eq!(
+            step_choice(&Some("B".into()), &list, true),
+            None,
+            "round to the system's own"
+        );
+        assert_eq!(step_choice(&None, &list, false).as_deref(), Some("B"));
+        assert_eq!(step_choice(&Some("A".into()), &list, false), None);
+        // One that is no longer there counts as the system's own.
+        assert_eq!(
+            step_choice(&Some("gone".into()), &list, true).as_deref(),
+            Some("A")
+        );
+        // With nothing to choose from, there is only the system's own.
+        assert_eq!(step_choice(&Some("gone".into()), &[], true), None);
+        assert_eq!(step_choice(&None, &[], false), None);
+    }
+
+    #[test]
+    fn the_screen_wanted_is_found_by_the_name_it_was_listed_with() {
+        let screens = || {
+            vec![
+                (Some("DELL".to_string()), 'a'),
+                (None, 'b'),
+                (Some("DELL".to_string()), 'c'),
+            ]
+        };
+        assert_eq!(pick_screen(screens(), Some("DELL")), Some('a'));
+        assert_eq!(pick_screen(screens(), Some("DELL (2)")), Some('c'));
+        assert_eq!(pick_screen(screens(), Some("Display 2")), Some('b'));
+        assert_eq!(pick_screen(screens(), Some("gone")), None);
+        assert_eq!(pick_screen(screens(), None), None);
+    }
+
+    #[test]
+    fn two_things_called_the_same_are_told_apart() {
+        let names = ["LG", "Mac", "LG"].map(String::from).to_vec();
+        assert_eq!(label_unique(names), ["LG", "Mac", "LG (2)"]);
+    }
+
+    #[test]
+    fn a_screen_is_described_by_its_name_size_and_place() {
+        let d = |name: Option<&str>, size, at| describe_screen(name.map(String::from), size, at);
+        assert_eq!(
+            d(Some("LG FULL HD"), (1920, 1080), (0, 0)),
+            "LG FULL HD (1920x1080, main)"
+        );
+        assert_eq!(
+            d(Some("LG FULL HD"), (1920, 1080), (3008, 0)),
+            "LG FULL HD (1920x1080, right of main)"
+        );
+        assert_eq!(
+            d(Some("LG Ultra HD"), (3840, 2160), (-3840, -100)),
+            "LG Ultra HD (3840x2160, left of main, above main)"
+        );
+        assert_eq!(
+            d(None, (1280, 720), (0, 1080)),
+            "Display (1280x720, below main)"
+        );
+        assert_eq!(d(Some(""), (1280, 720), (0, 0)), "Display (1280x720, main)");
+    }
+
+    #[test]
+    fn stepping_up_visits_every_output_even_when_two_are_called_the_same() {
+        // The right arrow once stopped at the first of two "LG FULL HD" outputs.
+        let list = label_unique(["A", "LG", "LG", "B"].map(String::from).to_vec());
+        let mut at: Option<String> = None;
+        let mut seen = Vec::new();
+        for _ in 0..list.len() + 1 {
+            at = step_choice(&at, &list, true);
+            seen.push(at.clone());
+        }
+        let wanted: Vec<Option<String>> = list.iter().cloned().map(Some).chain([None]).collect();
+        assert_eq!(seen, wanted);
+    }
+
+    #[test]
+    fn a_label_is_never_given_twice_even_when_a_name_already_ends_in_a_count() {
+        let names = ["A (2)", "A", "A"].map(String::from).to_vec();
+        let labels = label_unique(names);
+        assert_eq!(labels, ["A (2)", "A", "A (3)"]);
+        let mut sorted = labels.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), labels.len());
+    }
+
+    #[test]
+    fn a_device_name_with_spaces_at_its_ends_is_saved_and_read_back_as_it_is() {
+        let settings = Settings {
+            monitor: Some(" Studio ".to_string()),
+            audio_device: Some("  Out  ".to_string()),
+            ..Settings::default()
+        };
+        let back = Settings::parse(&settings.to_text());
+        assert_eq!(back.monitor.as_deref(), Some(" Studio "));
+        assert_eq!(back.audio_device.as_deref(), Some("  Out  "));
+        // A file written on Windows ends its lines with a carriage return.
+        let crlf = Settings::parse("monitor=Studio\r\naudio_device=\r\n");
+        assert_eq!(crlf.monitor.as_deref(), Some("Studio"));
+        assert_eq!(crlf.audio_device, None);
     }
 }

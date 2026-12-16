@@ -50,6 +50,27 @@ impl App {
             .map_or(1.0, |w| w.scale_factor() as f32)
     }
 
+    /// The screens connected, named as the player names them.
+    fn refresh_monitors(&mut self) {
+        if let Some(window) = &self.window {
+            let described = window
+                .available_monitors()
+                .map(|m| {
+                    let (size, at) = (m.size(), m.position());
+                    Some(settings::describe_screen(
+                        m.name(),
+                        (size.width, size.height),
+                        (at.x, at.y),
+                    ))
+                })
+                .collect();
+            self.launcher.monitors = settings::label_monitors(described);
+            // The log says what the player will be told to choose from, for whoever cannot find a screen.
+            let log = self.launcher.settings_file().with_file_name("launcher.log");
+            play::note(&log, &format!("-- screens: {:?}", self.launcher.monitors));
+        }
+    }
+
     fn redraw(&mut self) {
         let (Some(window), Some(surface)) = (self.window.clone(), self.surface.as_mut()) else {
             return;
@@ -150,7 +171,15 @@ impl App {
                         .map(|e| format!("Could not open the folder: {e}"));
                 }
             }
-            Some(Hit::Tab(tab)) => self.launcher.tab = tab,
+            Some(Hit::Tab(tab)) => {
+                self.launcher.tab = tab;
+                // What can be chosen depends on what is connected now.
+                match tab {
+                    state::Tab::Display => self.refresh_monitors(),
+                    state::Tab::Audio => self.launcher.outputs = audiodev::names(),
+                    _ => {}
+                }
+            }
             None => {}
         }
         self.redraw();
@@ -269,6 +298,7 @@ impl ApplicationHandler<Event> for App {
         let context = softbuffer::Context::new(window.clone()).expect("a drawing context");
         self.surface = softbuffer::Surface::new(&context, window.clone()).ok();
         self.window = Some(window);
+        self.refresh_monitors();
         self.redraw();
     }
 

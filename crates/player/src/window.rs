@@ -412,7 +412,7 @@ impl App {
     fn new(config: Config) -> App {
         let no_game = config.no_game;
         let mut app = App {
-            applied: config.settings,
+            applied: config.settings.clone(),
             restart: false,
             pads: pad::Pads::default(),
             devices: None,
@@ -678,11 +678,11 @@ impl App {
         let (Some(font), Some(_)) = (&self.config.menu_font, &self.scene) else {
             return;
         };
-        let mut menu = self.config.menu.opening(self.config.settings);
+        let mut menu = self.config.menu.opening(self.config.settings.clone());
         if self.unsaved {
             menu.not_saved();
         }
-        let picture = crate::overlay::draw(font, &menu, self.config.settings);
+        let picture = crate::overlay::draw(font, &menu, &self.config.settings);
         self.menu = Some((menu, picture));
         self.release_buttons();
         self.config.controls.paused.store(true, Ordering::Relaxed);
@@ -744,7 +744,7 @@ impl App {
         }
         menu.controller = drawn;
         if let Some(font) = &self.config.menu_font {
-            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            *picture = crate::overlay::draw(font, menu, &self.config.settings);
             self.redraw = true;
         }
     }
@@ -760,7 +760,7 @@ impl App {
             self.armed = None;
         }
         if let (Outcome::Moved | Outcome::Changed, Some(font)) = (outcome, &self.config.menu_font) {
-            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            *picture = crate::overlay::draw(font, menu, &self.config.settings);
             self.redraw = true;
         }
         if outcome == Outcome::Changed {
@@ -774,7 +774,7 @@ impl App {
         };
         let outcome = menu.press(press, &mut self.config.settings);
         if let (Outcome::Moved | Outcome::Changed, Some(font)) = (outcome, &self.config.menu_font) {
-            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            *picture = crate::overlay::draw(font, menu, &self.config.settings);
             self.redraw = true;
         }
         match outcome {
@@ -789,7 +789,7 @@ impl App {
                     (&mut self.menu, &self.config.menu_font)
                 {
                     menu.not_saved();
-                    *picture = crate::overlay::draw(font, menu, self.config.settings);
+                    *picture = crate::overlay::draw(font, menu, &self.config.settings);
                     self.redraw = true;
                 }
             }
@@ -844,16 +844,16 @@ impl App {
             menu.not_saved();
         }
         if let Some(font) = &self.config.menu_font {
-            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            *picture = crate::overlay::draw(font, menu, &self.config.settings);
             self.redraw = true;
         }
     }
 
     /// Puts the settings into effect and saves them.
     fn apply_settings(&mut self) {
-        let settings = self.config.settings;
-        self.config.saved.take_changes(self.applied, settings);
-        self.applied = settings;
+        let settings = self.config.settings.clone();
+        self.config.saved.take_changes(&self.applied, &settings);
+        self.applied = settings.clone();
         self.config
             .controls
             .volume
@@ -870,8 +870,13 @@ impl App {
                 }
             }
             if g.window.fullscreen().is_some() != settings.fullscreen {
-                g.window
-                    .set_fullscreen(settings.fullscreen.then_some(Fullscreen::Borderless(None)));
+                let monitor =
+                    chosen_screen(g.window.available_monitors(), settings.monitor.as_deref());
+                g.window.set_fullscreen(
+                    settings
+                        .fullscreen
+                        .then_some(Fullscreen::Borderless(monitor)),
+                );
             }
         }
         if self.config.settings_file.is_some() {
@@ -884,6 +889,31 @@ impl App {
     }
 }
 
+/// Where a window opens on a screen whose top left corner is at `position` physical pixels and whose scale is `scale`,
+/// in logical points: the screen's origin converted by its own scale (winit's `position` uses it) plus a margin, so that
+/// it lands on that screen even when the main screen has another scale.
+fn window_origin(position: (i32, i32), scale: f64) -> (f64, f64) {
+    let (x, y) = (f64::from(position.0) / scale, f64::from(position.1) / scale);
+    (x + 80.0, y + 80.0)
+}
+
+/// The screen the settings name, among those the system has; none (the system's own choice) when none is named or the
+/// one named is not connected.
+fn chosen_screen(
+    all: impl Iterator<Item = winit::monitor::MonitorHandle>,
+    wanted: Option<&str>,
+) -> Option<winit::monitor::MonitorHandle> {
+    let screens = all
+        .map(|m| {
+            let (size, at) = (m.size(), m.position());
+            let described =
+                settings::describe_screen(m.name(), (size.width, size.height), (at.x, at.y));
+            (Some(described), m)
+        })
+        .collect();
+    settings::pick_screen(screens, wanted)
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.graphics.is_some() {
@@ -894,15 +924,25 @@ impl ApplicationHandler for App {
             WIDTH as u32 * self.config.scale,
             HEIGHT as u32 * self.config.scale,
         );
-        let attributes = Window::default_attributes()
+        // The screen chosen in the launcher, when it is there: full screen is on it, and a window opens on it.
+        let monitor = chosen_screen(
+            event_loop.available_monitors(),
+            self.config.settings.monitor.as_deref(),
+        );
+        let mut attributes = Window::default_attributes()
             .with_title(title(self.no_game))
             .with_inner_size(size)
             .with_fullscreen(
                 self.config
                     .settings
                     .fullscreen
-                    .then_some(Fullscreen::Borderless(None)),
+                    .then_some(Fullscreen::Borderless(monitor.clone())),
             );
+        if let Some(screen) = monitor.filter(|_| !self.config.settings.fullscreen) {
+            let at = screen.position();
+            let (x, y) = window_origin((at.x, at.y), screen.scale_factor());
+            attributes = attributes.with_position(winit::dpi::LogicalPosition::new(x, y));
+        }
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -967,7 +1007,7 @@ impl ApplicationHandler for App {
                     if let (Some((menu, picture)), Some(font)) =
                         (&mut self.menu, &self.config.menu_font)
                     {
-                        *picture = crate::overlay::draw(font, menu, self.config.settings);
+                        *picture = crate::overlay::draw(font, menu, &self.config.settings);
                         self.redraw = true;
                     }
                     return;
@@ -1154,6 +1194,7 @@ mod tests {
                 sticks: Arc::default(),
                 paused: paused.clone(),
                 volume: Arc::default(),
+                audio_device: None,
             },
             quit: Arc::default(),
             mailbox: Arc::default(),
@@ -1403,7 +1444,7 @@ mod tests {
             return;
         };
         waiting_for_a_button(&mut app);
-        let before = app.config.settings;
+        let before = app.config.settings.clone();
         app.pad_button(0, Button::Start, true);
         app.pad_button(0, Button::Select, true);
         app.pad_button(0, Button::Select, false);
@@ -1466,7 +1507,7 @@ mod tests {
             return;
         };
         waiting_for_a_button(&mut app);
-        let before = app.config.settings;
+        let before = app.config.settings.clone();
         app.pad_button(0, Button::West, true);
         app.capture(|menu, settings| menu.capture_key(KeyCode::Escape, settings));
         let (menu, _) = app.menu.as_mut().expect("still open");
@@ -1615,5 +1656,15 @@ mod tests {
         held.press(button_for(KeyCode::KeyI));
         held.clear();
         assert_eq!(held.bits(), 0);
+    }
+
+    #[test]
+    fn a_window_opens_inside_the_screen_chosen_whatever_the_scale_of_the_main_one() {
+        // A scale-1 screen to the right of a scale-2 main one: its corner is 1440 points from the main's.
+        assert_eq!(window_origin((1440, 0), 1.0), (1520.0, 80.0));
+        // A scale-2 screen whose corner is 2880 physical pixels over is 1440 points over.
+        assert_eq!(window_origin((2880, 100), 2.0), (1520.0, 130.0));
+        assert_eq!(window_origin((0, 0), 2.0), (80.0, 80.0));
+        assert_eq!(window_origin((-1920, 0), 1.0), (-1840.0, 80.0));
     }
 }

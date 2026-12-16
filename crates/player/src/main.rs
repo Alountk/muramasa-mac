@@ -138,7 +138,7 @@ fn main() {
         .and_then(|f| std::fs::read_to_string(f).ok())
         .map_or_else(menu::Settings::default, |t| menu::Settings::parse(&t));
     // The environment forces some of them for this session only.
-    let mut settings = saved;
+    let mut settings = saved.clone();
     settings.fullscreen |= std::env::var_os("MURAMASA_PLAYER_FULLSCREEN").is_some();
     if std::env::var("MURAMASA_SHARP_TEXT").ok().as_deref() == Some("0") {
         settings.sharp_text = false;
@@ -159,6 +159,7 @@ fn main() {
         sticks: Arc::new(AtomicU32::new(pad::Pad::default().sticks())),
         paused: Arc::new(AtomicBool::new(false)),
         volume: Arc::new(AtomicU32::new(settings.volume)),
+        audio_device: settings.audio_device.clone(),
     };
     let quit = Arc::new(AtomicBool::new(false));
     let mailbox: Mailbox = Arc::new(Mutex::new(None));
@@ -345,6 +346,8 @@ pub struct Controls {
     pub paused: Arc<AtomicBool>,
     /// `0..=menu::FULL_VOLUME`.
     pub volume: Arc<AtomicU32>,
+    /// The sound output chosen in the launcher, by name; none is the system's default.
+    pub audio_device: Option<String>,
 }
 
 /// Where the settings are kept.
@@ -1078,7 +1081,7 @@ fn emulate(
     let mut speaker = if std::env::var_os("MURAMASA_PLAYER_MUTE").is_some() {
         None
     } else {
-        match audio::Speaker::open(controls.volume.clone()) {
+        match audio::Speaker::open(controls.volume.clone(), controls.audio_device.as_deref()) {
             Ok(s) => {
                 system.kernel.listen_audio(true);
                 Some(s)

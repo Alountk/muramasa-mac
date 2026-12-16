@@ -1,5 +1,5 @@
 //! What the launcher knows and what its buttons do, apart from how it is drawn.
-use crate::prefs::{Prefs, Setting};
+use crate::prefs::{Env, Prefs, Setting};
 use gamedir::{
     addcont, inspect, remember, remember_addcont, remembered_addcont, remembered_folder, report,
     Found,
@@ -128,6 +128,10 @@ pub struct Launcher {
     pub controller: Option<settings::Controller>,
     /// Where the player keeps the game's saves.
     savedata: Option<PathBuf>,
+    /// The names of the screens connected, as the window last saw them.
+    pub monitors: Vec<String>,
+    /// The names of the sound outputs, as the Audio page last listed them.
+    pub outputs: Vec<String>,
 }
 
 impl Launcher {
@@ -155,6 +159,8 @@ impl Launcher {
             rebinding: None,
             controller: None,
             savedata: None,
+            monitors: Vec::new(),
+            outputs: Vec::new(),
             settings_file,
         };
         if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
@@ -262,8 +268,12 @@ impl Launcher {
 
     /// Changes one setting of the Display or Audio page a step and saves it; a failure to save is the notice.
     pub fn adjust(&mut self, what: Setting, up: bool) {
-        let spanish = self.spanish();
-        if self.prefs.adjust(what, up, spanish) {
+        let env = Env {
+            spanish: self.spanish(),
+            monitors: &self.monitors,
+            outputs: &self.outputs,
+        };
+        if self.prefs.adjust(what, up, &env) {
             self.notice = self.prefs.failed.clone();
         }
     }
@@ -1057,7 +1067,7 @@ mod tests {
             settings::button::CROSS
         );
         // With none waiting, a key does nothing.
-        let before = launcher.prefs.settings;
+        let before = launcher.prefs.settings.clone();
         launcher.capture_key(KeyCode::KeyP);
         assert_eq!(launcher.prefs.settings, before);
         let _ = std::fs::remove_dir_all(&data);
@@ -1068,7 +1078,7 @@ mod tests {
         use winit::keyboard::KeyCode;
         let data = scratch("cancel");
         let mut launcher = Launcher::open(data.join("settings.txt"), None);
-        let before = launcher.prefs.settings;
+        let before = launcher.prefs.settings.clone();
         launcher.rebind(3, false);
         launcher.capture_key(KeyCode::F1);
         assert_eq!(
@@ -1187,7 +1197,7 @@ mod tests {
             })
         );
         // A key is not a button: it changes nothing, but Escape gives up.
-        let before = launcher.prefs.settings;
+        let before = launcher.prefs.settings.clone();
         launcher.capture_key(KeyCode::Space);
         assert_eq!(launcher.prefs.settings, before);
         assert!(launcher.rebinding.is_some());
@@ -1211,7 +1221,7 @@ mod tests {
         assert_eq!(launcher.rebinding, None);
         // With an action waiting for a key, a controller button does nothing.
         launcher.rebind(0, false);
-        let before = launcher.prefs.settings;
+        let before = launcher.prefs.settings.clone();
         launcher.capture_pad(gilrs::Button::South);
         assert_eq!(launcher.prefs.settings, before);
         let _ = std::fs::remove_dir_all(&data);
@@ -1225,7 +1235,7 @@ mod tests {
         launcher.rebind(3, true);
         launcher.lose_focus();
         assert_eq!(launcher.rebinding, None);
-        let before = launcher.prefs.settings;
+        let before = launcher.prefs.settings.clone();
         launcher.capture_pad(gilrs::Button::East);
         assert_eq!(
             launcher.prefs.settings, before,
@@ -1236,6 +1246,27 @@ mod tests {
         assert!(
             launcher.rebinding.is_some(),
             "a key wait stays: keys only arrive with the focus"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_screens_and_outputs_the_window_listed_are_what_the_arrows_choose_from() {
+        let data = scratch("lists");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.adjust(Setting::Monitor, true);
+        assert_eq!(
+            launcher.prefs.settings.monitor, None,
+            "no screens listed yet"
+        );
+        launcher.monitors = vec!["Built-in".to_string()];
+        launcher.outputs = vec!["Speakers".to_string(), "Headphones".to_string()];
+        launcher.adjust(Setting::Monitor, true);
+        assert_eq!(launcher.prefs.settings.monitor.as_deref(), Some("Built-in"));
+        launcher.adjust(Setting::AudioDevice, false);
+        assert_eq!(
+            launcher.prefs.settings.audio_device.as_deref(),
+            Some("Headphones")
         );
         let _ = std::fs::remove_dir_all(&data);
     }

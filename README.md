@@ -19,7 +19,7 @@ You need your own copy of the game, and a Rust toolchain.
 cargo run --release -p launcher
 ```
 
-The launcher is Muramasa Mac's window: choose the game on its Game page and press Play. Its Controls (keyboard keys and controller buttons), Display (full screen, window size, sharp text, language), Audio (volume) and Save Folder pages edit the same settings file as the in-game menu (F1), which stays. Play keeps the choice
+The launcher is Muramasa Mac's window: choose the game on its Game page and press Play. Its Controls (keyboard keys and controller buttons), Display (full screen, the screen the game opens on, window size, sharp text, language), Audio (volume, the sound output) and Save Folder pages edit the same settings file as the in-game menu (F1), which stays. Play keeps the choice
 (`~/.muramasa-rust/game.txt`, choosing alone does not) and starts the player, which later runs by itself with
 `cargo run --release -p player`. With no game kept, the player's window says so and asks to open the launcher. `cargo run --release -p player -- --check <folder>` says whether a folder has the files the player needs and
 executables that start with the ELF signature, without opening a window (it does not parse them).

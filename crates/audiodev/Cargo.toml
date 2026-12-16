@@ -1,0 +1,11 @@
+[package]
+name = "audiodev"
+version = "0.0.1"
+description = "The sound outputs of the Mac, told apart by name: the launcher lists them and the player plays through the one chosen"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+cpal = "0.18"
+settings = { path = "../settings" }
