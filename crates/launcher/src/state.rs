@@ -303,7 +303,21 @@ impl Launcher {
         let Some(folder) = &self.savedata else {
             return "The save folder is not known: there is no home folder.".to_string();
         };
-        let saved = std::fs::read_dir(folder.join("files")).map_or(0, |entries| entries.count());
+        // A folder not made yet is empty; one that cannot be read is said so, not shown as empty.
+        let saved = match std::fs::read_dir(folder.join("files")) {
+            Ok(entries) => {
+                let mut count = 0;
+                for entry in entries {
+                    if let Err(e) = entry {
+                        return format!("The saves could not be read: {e}");
+                    }
+                    count += 1;
+                }
+                count
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return format!("The saves could not be read: {e}"),
+        };
         match saved {
             0 => "Nothing saved yet.".to_string(),
             1 => "1 saved file.".to_string(),
@@ -1076,6 +1090,25 @@ mod tests {
             .notice
             .as_deref()
             .is_some_and(|n| n.contains("Could not make")));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_save_folder_that_cannot_be_read_is_not_called_empty() {
+        let data = scratch("saves-unreadable");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.use_savedata(Some(data.join("savedata")));
+        assert_eq!(launcher.saves_say(), "Nothing saved yet.", "not made yet");
+        std::fs::create_dir_all(data.join("savedata")).unwrap();
+        // `files` is a file, not a folder: reading it fails with something other than "not found".
+        std::fs::write(data.join("savedata/files"), b"x").unwrap();
+        assert!(
+            launcher
+                .saves_say()
+                .starts_with("The saves could not be read"),
+            "{}",
+            launcher.saves_say()
+        );
         let _ = std::fs::remove_dir_all(&data);
     }
 }
