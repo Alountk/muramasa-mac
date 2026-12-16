@@ -5,6 +5,10 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Launcher: the Display page chooses the screen the game opens on (and where full screen goes) and the Audio page the
+  sound output it plays through. Both are saved by name in the settings file (`monitor=`, `audio_device=`; none is the
+  system's own) and the player uses them: a name that is no longer there falls back to the system's own, with a line
+  in the log. Screens are named by one function shared by both programs (two alike get a count). New `audiodev` crate.
 - Launcher: the Controls page shows the controller's buttons beside each key, with the names of the controller connected
   (PlayStation or Xbox), and rebinds them: click the box, press the button. Reading the controllers (gilrs, and the
   system's framework for an Xbox pad on macOS) moved to a `pads` crate shared with the player.

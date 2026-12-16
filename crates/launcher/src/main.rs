@@ -50,6 +50,14 @@ impl App {
             .map_or(1.0, |w| w.scale_factor() as f32)
     }
 
+    /// The screens connected, named as the player names them.
+    fn refresh_monitors(&mut self) {
+        if let Some(window) = &self.window {
+            self.launcher.monitors =
+                settings::label_monitors(window.available_monitors().map(|m| m.name()).collect());
+        }
+    }
+
     fn redraw(&mut self) {
         let (Some(window), Some(surface)) = (self.window.clone(), self.surface.as_mut()) else {
             return;
@@ -150,7 +158,15 @@ impl App {
                         .map(|e| format!("Could not open the folder: {e}"));
                 }
             }
-            Some(Hit::Tab(tab)) => self.launcher.tab = tab,
+            Some(Hit::Tab(tab)) => {
+                self.launcher.tab = tab;
+                // What can be chosen depends on what is connected now.
+                match tab {
+                    state::Tab::Display => self.refresh_monitors(),
+                    state::Tab::Audio => self.launcher.outputs = audiodev::names(),
+                    _ => {}
+                }
+            }
             None => {}
         }
         self.redraw();
@@ -269,6 +285,7 @@ impl ApplicationHandler<Event> for App {
         let context = softbuffer::Context::new(window.clone()).expect("a drawing context");
         self.surface = softbuffer::Surface::new(&context, window.clone()).ok();
         self.window = Some(window);
+        self.refresh_monitors();
         self.redraw();
     }
 
