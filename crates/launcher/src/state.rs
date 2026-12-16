@@ -1,22 +1,27 @@
 //! What the launcher knows and what its buttons do, apart from how it is drawn.
+use crate::prefs::{Prefs, Setting};
 use gamedir::{
     addcont, inspect, remember, remember_addcont, remembered_addcont, remembered_folder, report,
     Found,
 };
 use std::path::{Path, PathBuf};
 
-/// The pages of the window. The others (controls, display, audio, save folder) come with their own work.
+/// The pages of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Game,
+    Display,
+    Audio,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 1] = [Tab::Game];
+    pub const ALL: [Tab; 3] = [Tab::Game, Tab::Display, Tab::Audio];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Game => "Game",
+            Tab::Display => "Display",
+            Tab::Audio => "Audio",
         }
     }
 }
@@ -96,6 +101,8 @@ pub struct Launcher {
     /// Whether the game is the one inside the application: the player runs that one before any folder kept.
     bundle: Option<PathBuf>,
     settings_file: PathBuf,
+    /// The settings the Display and Audio pages edit.
+    pub prefs: Prefs,
 }
 
 impl Launcher {
@@ -119,6 +126,7 @@ impl Launcher {
             inside: None,
             playing: false,
             bundle: bundled.clone(),
+            prefs: Prefs::load(settings_file.clone()),
             settings_file,
         };
         if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
@@ -222,6 +230,14 @@ impl Launcher {
         remember(&self.settings_file, &folder)
             .map_err(|e| format!("Could not keep the game folder: {e}"))?;
         Ok(folder)
+    }
+
+    /// Changes one setting of the Display or Audio page a step and saves it; a failure to save is the notice.
+    pub fn adjust(&mut self, what: Setting, up: bool) {
+        let spanish = self.spanish();
+        if self.prefs.adjust(what, up, spanish) {
+            self.notice = self.prefs.failed.clone();
+        }
     }
 
     pub fn settings_file(&self) -> &Path {

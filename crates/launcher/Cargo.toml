@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 gamedir = { path = "../gamedir" }
+settings = { path = "../settings" }
 paint = { path = "../paint" }
 provision = { path = "../provision" }
 ab_glyph = "0.2.32"
