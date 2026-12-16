@@ -330,9 +330,9 @@ mod tests {
         };
         // This session runs in English because the translation is gone.
         let applied = Settings::default();
-        let mut after = applied;
+        let mut after = applied.clone();
         after.volume = 3;
-        saved.take_changes(applied, after);
+        saved.take_changes(&applied, &after);
         assert_eq!(saved.volume, 3);
         assert_eq!(
             saved.language,
@@ -358,7 +358,7 @@ mod tests {
     /// A menu just opened, with the translation installed and the game in English; then the language is switched.
     fn after_switching_the_language() -> (Menu, Settings) {
         let mut s = Settings::default();
-        let mut menu = Menu::new(true, Language::English).opening(s);
+        let mut menu = Menu::new(true, Language::English).opening(s.clone());
         while menu.selected() != Row::Language {
             menu.press(Press::Down, &mut s);
         }
@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(menu.press(Press::Back, &mut s), Outcome::Close);
         // Left for later, and the menu opened again for something else.
         let (_, s) = after_switching_the_language();
-        let mut again = Menu::new(true, Language::English).opening(s);
+        let mut again = Menu::new(true, Language::English).opening(s.clone());
         assert_eq!(again.press(Press::Back, &mut s.clone()), Outcome::Close);
     }
 
@@ -470,10 +470,10 @@ mod tests {
     #[test]
     fn the_mapping_is_saved_with_the_other_settings() {
         let mut saved = Settings::default();
-        let mut s = saved;
+        let mut s = saved.clone();
         s.bindings.bind_key(0, KeyCode::Space);
         s.bindings.bind_pad(1, Button::LeftThumb);
-        saved.take_changes(Settings::default(), s);
+        saved.take_changes(&Settings::default(), &s);
         assert_eq!(Settings::parse(&saved.to_text()), s);
     }
 

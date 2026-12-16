@@ -412,7 +412,7 @@ impl App {
     fn new(config: Config) -> App {
         let no_game = config.no_game;
         let mut app = App {
-            applied: config.settings,
+            applied: config.settings.clone(),
             restart: false,
             pads: pad::Pads::default(),
             devices: None,
@@ -678,11 +678,11 @@ impl App {
         let (Some(font), Some(_)) = (&self.config.menu_font, &self.scene) else {
             return;
         };
-        let mut menu = self.config.menu.opening(self.config.settings);
+        let mut menu = self.config.menu.opening(self.config.settings.clone());
         if self.unsaved {
             menu.not_saved();
         }
-        let picture = crate::overlay::draw(font, &menu, self.config.settings);
+        let picture = crate::overlay::draw(font, &menu, &self.config.settings);
         self.menu = Some((menu, picture));
         self.release_buttons();
         self.config.controls.paused.store(true, Ordering::Relaxed);
@@ -744,7 +744,7 @@ impl App {
         }
         menu.controller = drawn;
         if let Some(font) = &self.config.menu_font {
-            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            *picture = crate::overlay::draw(font, menu, &self.config.settings);
             self.redraw = true;
         }
     }
@@ -760,7 +760,7 @@ impl App {
             self.armed = None;
         }
         if let (Outcome::Moved | Outcome::Changed, Some(font)) = (outcome, &self.config.menu_font) {
-            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            *picture = crate::overlay::draw(font, menu, &self.config.settings);
             self.redraw = true;
         }
         if outcome == Outcome::Changed {
@@ -774,7 +774,7 @@ impl App {
         };
         let outcome = menu.press(press, &mut self.config.settings);
         if let (Outcome::Moved | Outcome::Changed, Some(font)) = (outcome, &self.config.menu_font) {
-            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            *picture = crate::overlay::draw(font, menu, &self.config.settings);
             self.redraw = true;
         }
         match outcome {
@@ -789,7 +789,7 @@ impl App {
                     (&mut self.menu, &self.config.menu_font)
                 {
                     menu.not_saved();
-                    *picture = crate::overlay::draw(font, menu, self.config.settings);
+                    *picture = crate::overlay::draw(font, menu, &self.config.settings);
                     self.redraw = true;
                 }
             }
@@ -844,16 +844,16 @@ impl App {
             menu.not_saved();
         }
         if let Some(font) = &self.config.menu_font {
-            *picture = crate::overlay::draw(font, menu, self.config.settings);
+            *picture = crate::overlay::draw(font, menu, &self.config.settings);
             self.redraw = true;
         }
     }
 
     /// Puts the settings into effect and saves them.
     fn apply_settings(&mut self) {
-        let settings = self.config.settings;
-        self.config.saved.take_changes(self.applied, settings);
-        self.applied = settings;
+        let settings = self.config.settings.clone();
+        self.config.saved.take_changes(&self.applied, &settings);
+        self.applied = settings.clone();
         self.config
             .controls
             .volume
@@ -870,8 +870,13 @@ impl App {
                 }
             }
             if g.window.fullscreen().is_some() != settings.fullscreen {
-                g.window
-                    .set_fullscreen(settings.fullscreen.then_some(Fullscreen::Borderless(None)));
+                let monitor =
+                    chosen_screen(g.window.available_monitors(), settings.monitor.as_deref());
+                g.window.set_fullscreen(
+                    settings
+                        .fullscreen
+                        .then_some(Fullscreen::Borderless(monitor)),
+                );
             }
         }
         if self.config.settings_file.is_some() {
@@ -884,6 +889,15 @@ impl App {
     }
 }
 
+/// The screen the settings name, among those the system has; none (the system's own choice) when none is named or the
+/// one named is not connected.
+fn chosen_screen(
+    all: impl Iterator<Item = winit::monitor::MonitorHandle>,
+    wanted: Option<&str>,
+) -> Option<winit::monitor::MonitorHandle> {
+    settings::pick_screen(all.map(|m| (m.name(), m)).collect(), wanted)
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.graphics.is_some() {
@@ -894,15 +908,25 @@ impl ApplicationHandler for App {
             WIDTH as u32 * self.config.scale,
             HEIGHT as u32 * self.config.scale,
         );
-        let attributes = Window::default_attributes()
+        // The screen chosen in the launcher, when it is there: full screen is on it, and a window opens on it.
+        let monitor = chosen_screen(
+            event_loop.available_monitors(),
+            self.config.settings.monitor.as_deref(),
+        );
+        let mut attributes = Window::default_attributes()
             .with_title(title(self.no_game))
             .with_inner_size(size)
             .with_fullscreen(
                 self.config
                     .settings
                     .fullscreen
-                    .then_some(Fullscreen::Borderless(None)),
+                    .then_some(Fullscreen::Borderless(monitor.clone())),
             );
+        if let Some(screen) = monitor.filter(|_| !self.config.settings.fullscreen) {
+            let at = screen.position();
+            attributes =
+                attributes.with_position(winit::dpi::PhysicalPosition::new(at.x + 80, at.y + 80));
+        }
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -967,7 +991,7 @@ impl ApplicationHandler for App {
                     if let (Some((menu, picture)), Some(font)) =
                         (&mut self.menu, &self.config.menu_font)
                     {
-                        *picture = crate::overlay::draw(font, menu, self.config.settings);
+                        *picture = crate::overlay::draw(font, menu, &self.config.settings);
                         self.redraw = true;
                     }
                     return;
@@ -1154,6 +1178,7 @@ mod tests {
                 sticks: Arc::default(),
                 paused: paused.clone(),
                 volume: Arc::default(),
+                audio_device: None,
             },
             quit: Arc::default(),
             mailbox: Arc::default(),
@@ -1403,7 +1428,7 @@ mod tests {
             return;
         };
         waiting_for_a_button(&mut app);
-        let before = app.config.settings;
+        let before = app.config.settings.clone();
         app.pad_button(0, Button::Start, true);
         app.pad_button(0, Button::Select, true);
         app.pad_button(0, Button::Select, false);
@@ -1466,7 +1491,7 @@ mod tests {
             return;
         };
         waiting_for_a_button(&mut app);
-        let before = app.config.settings;
+        let before = app.config.settings.clone();
         app.pad_button(0, Button::West, true);
         app.capture(|menu, settings| menu.capture_key(KeyCode::Escape, settings));
         let (menu, _) = app.menu.as_mut().expect("still open");

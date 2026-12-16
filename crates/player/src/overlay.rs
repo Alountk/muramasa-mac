@@ -115,7 +115,7 @@ fn ask_to_restart(canvas: &mut Canvas, font: &FontVec, restart: bool, unsaved: b
 }
 
 /// The controls screen: each action with its key and its controller button, and the one waiting for a new one.
-fn mapping(canvas: &mut Canvas, font: &FontVec, menu: &Menu, settings: Settings, selected: usize) {
+fn mapping(canvas: &mut Canvas, font: &FontVec, menu: &Menu, settings: &Settings, selected: usize) {
     canvas.fill(
         MAPPING_LEFT - 4,
         TOP - 4,
@@ -241,7 +241,7 @@ pub fn no_game(font: &FontVec) -> render::Texture {
 }
 
 /// The menu as it stands, as a picture the size of the screen: see-through outside the panel.
-pub fn draw(font: &FontVec, menu: &Menu, settings: Settings) -> render::Texture {
+pub fn draw(font: &FontVec, menu: &Menu, settings: &Settings) -> render::Texture {
     let mut canvas = Canvas::new(WIDTH, HEIGHT, SHADE);
     canvas.fill(LEFT - 4, TOP - 4, PANEL_WIDTH + 8, PANEL_HEIGHT + 8, EDGE);
     canvas.fill(LEFT, TOP, PANEL_WIDTH, PANEL_HEIGHT, PANEL);
@@ -340,20 +340,20 @@ mod tests {
             return;
         };
         let mut settings = Settings::default();
-        let mut menu = Menu::new(true, Language::English).opening(settings);
+        let mut menu = Menu::new(true, Language::English).opening(settings.clone());
         while menu.selected() != Row::Language {
             menu.press(Press::Down, &mut settings);
         }
         menu.press(Press::Right, &mut settings);
-        let rows = draw(&font, &menu, settings);
+        let rows = draw(&font, &menu, &settings);
         menu.press(Press::Back, &mut settings);
-        let later = draw(&font, &menu, settings);
+        let later = draw(&font, &menu, &settings);
         assert!(later.rgba != rows.rgba, "the question is shown");
         menu.press(Press::Right, &mut settings);
-        let now = draw(&font, &menu, settings);
+        let now = draw(&font, &menu, &settings);
         assert!(now.rgba != later.rgba, "the other answer is marked");
         menu.not_saved();
-        let failed = draw(&font, &menu, settings);
+        let failed = draw(&font, &menu, &settings);
         assert!(failed.rgba != now.rgba, "it says why nothing happened");
         // `MURAMASA_RESTART_PNG=file.png` writes the picture, to look at it.
         if let Some(file) = std::env::var_os("MURAMASA_RESTART_PNG") {
@@ -373,9 +373,9 @@ mod tests {
         while menu.selected() != Row::Controls {
             menu.press(Press::Down, &mut settings);
         }
-        let rows = draw(&font, &menu, settings);
+        let rows = draw(&font, &menu, &settings);
         menu.press(Press::Confirm, &mut settings);
-        let screen = draw(&font, &menu, settings);
+        let screen = draw(&font, &menu, &settings);
         assert!(screen.rgba != rows.rgba, "the controls screen is shown");
         // `MURAMASA_CONTROLS_PNG=file.png` writes the picture, to look at it.
         if let Some(file) = std::env::var_os("MURAMASA_CONTROLS_PNG") {
@@ -383,10 +383,10 @@ mod tests {
             std::fs::write(file, png).expect("write the picture");
         }
         menu.press(Press::Confirm, &mut settings);
-        let waiting = draw(&font, &menu, settings);
+        let waiting = draw(&font, &menu, &settings);
         assert!(waiting.rgba != screen.rgba, "it says what it waits for");
         menu.capture_key(winit::keyboard::KeyCode::Space, &mut settings);
-        let changed = draw(&font, &menu, settings);
+        let changed = draw(&font, &menu, &settings);
         assert!(changed.rgba != screen.rgba, "the new key is shown");
     }
 
@@ -474,7 +474,7 @@ mod tests {
         menu.press(Press::Confirm, &mut settings);
         for drawn in [Controller::PlayStation, Controller::Xbox] {
             menu.controller = drawn;
-            let picture = draw(&font, &menu, settings);
+            let picture = draw(&font, &menu, &settings);
             // The first row is Cross, the lower of the four face buttons.
             let cross = spot(drawn, gilrs::Button::South).unwrap();
             let at = ((FACE_TOP + cross.y) * WIDTH + DRAWING_LEFT + cross.x) * 4;
@@ -499,15 +499,15 @@ mod tests {
         };
         let mut menu = Menu::default();
         let mut settings = Settings::default();
-        let first = draw(&font, &menu, settings);
+        let first = draw(&font, &menu, &settings);
         assert_eq!(first.rgba.len(), WIDTH * HEIGHT * 4);
         // See-through outside the panel, so the game shows behind.
         assert_eq!(&first.rgba[..4], &SHADE);
         menu.press(Press::Down, &mut settings);
-        let moved = draw(&font, &menu, settings);
+        let moved = draw(&font, &menu, &settings);
         assert!(moved.rgba != first.rgba, "the highlight moved");
         menu.press(Press::Confirm, &mut settings);
-        let changed = draw(&font, &menu, settings);
+        let changed = draw(&font, &menu, &settings);
         assert!(changed.rgba != moved.rgba, "the value changed");
         // `MURAMASA_MENU_PNG=file.png` writes the picture, to look at it.
         if let Some(file) = std::env::var_os("MURAMASA_MENU_PNG") {

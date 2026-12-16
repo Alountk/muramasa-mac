@@ -10,7 +10,7 @@
 //! waits for that much again: the emulator stalls for tens of milliseconds at times (loading a scene), and the lead
 //! carries the sound over the stall instead of cutting it each time.
 use crate::menu::FULL_VOLUME;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use kernel::AudioBlock;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -305,11 +305,16 @@ pub struct Speaker {
 }
 
 impl Speaker {
-    /// Opens the default output device, or says why it could not. `volume` is read as the sound plays.
-    pub fn open(volume: Arc<AtomicU32>) -> Result<Speaker, String> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or("no output device")?;
+    /// Opens the output device called `wanted`, or the default one when none is wanted or the one wanted is gone,
+    /// or says why it could not. `volume` is read as the sound plays.
+    pub fn open(volume: Arc<AtomicU32>, wanted: Option<&str>) -> Result<Speaker, String> {
+        let (device, found) = audiodev::open(wanted).ok_or("no output device")?;
+        if !found {
+            eprintln!(
+                "-- the sound output {:?} is not there: using the default",
+                wanted.unwrap_or_default()
+            );
+        }
         let supported = device.default_output_config().map_err(|e| e.to_string())?;
         if supported.sample_format() != cpal::SampleFormat::F32 {
             return Err(format!(
