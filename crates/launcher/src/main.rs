@@ -55,14 +55,7 @@ impl App {
         if let Some(window) = &self.window {
             let described = window
                 .available_monitors()
-                .map(|m| {
-                    let (size, at) = (m.size(), m.position());
-                    Some(settings::describe_screen(
-                        m.name(),
-                        (size.width, size.height),
-                        (at.x, at.y),
-                    ))
-                })
+                .map(|m| Some(displays::describe(&m)))
                 .collect();
             self.launcher.monitors = settings::label_monitors(described);
             // The log says what the player will be told to choose from, for whoever cannot find a screen.

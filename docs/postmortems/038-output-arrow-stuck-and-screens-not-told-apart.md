@@ -21,8 +21,15 @@ nothing about which is where.
   right of main)"); two still alike get a count. The launcher writes the list to `launcher.log` (`-- screens: ...`).
 - A screen or output saved under the old name reads "(not connected)" until it is chosen again.
 
+- The names were still winit's: on macOS it gives every screen "Monitor #" and the model number ("Monitor #23304"),
+  not what System Settings shows. The `displays` crate asks `NSScreen.localizedName` for the display's id, and both
+  programs list screens through `displays::describe`. Checked on this Mac: the log now reads "LG Ultra HD (5120x2880,
+  main)", "LG FULL HD (1) (1920x1080, right of main)", "LG FULL HD (2) (1920x1080, left of main)".
+
 ## So that it does not happen again
 
 - A test steps the right arrow through a list with a repeated name and expects every output once, then the system's
   own; another checks that no two listed outputs on the machine share a name.
 - Tests pin how a screen is described, for the main screen and for ones to each side.
+- Choosing the name by display id is a pure function with a test; the call into AppKit is a thin wrapper, checked by
+  reading the `-- screens:` line in `launcher.log`.

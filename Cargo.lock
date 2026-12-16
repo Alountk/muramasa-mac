@@ -549,6 +549,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "displays"
+version = "0.0.1"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "settings",
+ "winit",
+]
+
+[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1057,6 +1068,7 @@ version = "0.0.1"
 dependencies = [
  "ab_glyph",
  "audiodev",
+ "displays",
  "gamedir",
  "gilrs",
  "pads",
@@ -1935,6 +1947,7 @@ dependencies = [
  "audiodev",
  "cpal",
  "cpu",
+ "displays",
  "gamedir",
  "gilrs",
  "gpu",
