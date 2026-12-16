@@ -1,12 +1,12 @@
 //! How the settings menu looks: a panel drawn into a picture that is laid over the paused game. What the menu does
 //! is in `menu.rs`, so this look can be replaced without touching it.
-use crate::bindings::ACTIONS;
 use crate::drawing::{art, lit, logo, spot, Controller, View};
 use crate::menu::{
     Language, Menu, Row, Settings, BACK_ROW, FULL_VOLUME, MATCH_WINDOW, RESTORE_ROW, ROWS,
 };
 use ab_glyph::FontVec;
 use paint::Canvas;
+use settings::bindings::ACTIONS;
 
 /// Twice the game's picture, so the text stays sharp in a large window.
 const WIDTH: usize = 1920;
@@ -399,7 +399,7 @@ mod tests {
         let (shown, bare) = (no_game(&font), splash());
         assert_eq!((shown.width, shown.height), (bare.width, bare.height));
         let at = |t: &render::Texture, x: usize, y: usize| {
-            let i = (y * t.width as usize + x) * 4;
+            let i = (y * t.width + x) * 4;
             t.rgba[i..i + 4].to_vec()
         };
         assert_eq!(

@@ -1,5 +1,6 @@
 //! What the window shows, in the game's own menu style: the logo on white, tabs joined to a dark panel with a gold edge,
 //! and Play at the bottom right. Everything is measured in logical points; `unit` is how many pixels one of them is.
+use crate::prefs::Setting;
 use crate::state::{Launcher, Tab};
 use ab_glyph::FontVec;
 use paint::{fit, width, Art, Canvas};
@@ -56,7 +57,7 @@ const REPORT_AT: Rect = Rect::new(68.0, 690.0, 220.0, 36.0);
 
 /// Where a tab is: they end at the panel's right edge, side by side, resting on it.
 pub fn tab_at(index: usize) -> Rect {
-    let (w, h) = (150.0, 50.0);
+    let (w, h) = (140.0, 50.0);
     let from_right = (Tab::ALL.len() - index) as f32;
     Rect::new(
         PANEL_AT.x + PANEL_AT.w - w * from_right - 4.0 * (from_right - 1.0),
@@ -79,6 +80,59 @@ pub enum Hit {
     Translate,
     /// The line that says where the Spanish patch is: it opens that page in the browser.
     Page,
+    /// An arrow (or the value) of a row of the Display or Audio page: a step down or up.
+    Adjust(Setting, bool),
+    /// The key box of an action of the Controls page (an index of `ACTIONS`): it waits for the key to give it.
+    Bind(usize),
+    /// Puts the keys and buttons back to the defaults.
+    Restore,
+    /// Opens the folder of the saves in Finder.
+    OpenSaves,
+}
+
+const CONTROLS_TOP: f32 = 318.0;
+const CONTROLS_STEP: f32 = 34.0;
+const CONTROLS_COLUMN: f32 = 532.0;
+const SAVES_FIELD_AT: Rect = Rect::new(68.0, 290.0, 560.0, 52.0);
+const SAVES_OPEN_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
+const RESTORE_AT: Rect = Rect::new(900.0, 222.0, 212.0, 40.0);
+
+/// Where the key box of action `action` is: the actions go down two columns of eight.
+fn key_at(action: usize) -> Rect {
+    let (column, row) = ((action / 8) as f32, (action % 8) as f32);
+    Rect::new(
+        68.0 + CONTROLS_COLUMN * column + 112.0,
+        CONTROLS_TOP + CONTROLS_STEP * row - 26.0,
+        150.0,
+        30.0,
+    )
+}
+
+/// The rows of a page that sets something, top to bottom.
+pub fn rows(tab: Tab) -> &'static [(Setting, &'static str)] {
+    match tab {
+        Tab::Display => &[
+            (Setting::Fullscreen, "Full screen"),
+            (Setting::Resolution, "Window size"),
+            (Setting::SharpText, "Sharp text"),
+            (Setting::Language, "Language"),
+        ],
+        Tab::Audio => &[(Setting::Volume, "Volume")],
+        Tab::Game | Tab::Controls | Tab::SaveFolder => &[],
+    }
+}
+
+const ROW_TOP: f32 = 290.0;
+const ROW_STEP: f32 = 78.0;
+
+/// Where the arrow that lowers (`up` false) or raises a row's setting is, and the value between them.
+fn arrow_at(row: usize, up: bool) -> Rect {
+    let top = ROW_TOP + ROW_STEP * row as f32;
+    Rect::new(if up { 728.0 } else { 420.0 }, top, 52.0, 48.0)
+}
+
+fn value_at(row: usize) -> Rect {
+    Rect::new(476.0, ROW_TOP + ROW_STEP * row as f32, 248.0, 48.0)
 }
 
 /// Where the line with the patch's page is, when there is one: it follows the hint of the first button, if any.
@@ -108,14 +162,36 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
     if REPORT_AT.holds(x, y) {
         return Some(Hit::Report);
     }
+    if PLAY_AT.holds(x, y) {
+        return Some(Hit::Play);
+    }
+    for (i, (setting, _)) in rows(launcher.tab).iter().enumerate() {
+        let toggle = matches!(
+            setting,
+            Setting::Fullscreen | Setting::SharpText | Setting::Language
+        );
+        if arrow_at(i, false).holds(x, y) {
+            return Some(Hit::Adjust(*setting, false));
+        }
+        if arrow_at(i, true).holds(x, y) || (toggle && value_at(i).holds(x, y)) {
+            return Some(Hit::Adjust(*setting, true));
+        }
+    }
     match launcher.tab {
+        Tab::Controls if RESTORE_AT.holds(x, y) => Some(Hit::Restore),
+        Tab::Controls => (0..settings::bindings::ACTIONS.len())
+            .find(|a| key_at(*a).holds(x, y))
+            .map(Hit::Bind),
+        Tab::SaveFolder if SAVES_OPEN_AT.holds(x, y) && launcher.savedata().is_some() => {
+            Some(Hit::OpenSaves)
+        }
+        Tab::SaveFolder | Tab::Display | Tab::Audio => None,
         Tab::Game if DO_AT.holds(x, y) && launcher.can_decrypt() => Some(Hit::Decrypt),
         Tab::Game if DO_AT.holds(x, y) && launcher.can_move() => Some(Hit::Move),
         Tab::Game if TRANSLATE_AT.holds(x, y) && launcher.can_translate() => Some(Hit::Translate),
         Tab::Game if page_at(launcher).is_some_and(|r| r.holds(x, y)) => Some(Hit::Page),
         Tab::Game if BROWSE_AT.holds(x, y) => Some(Hit::Browse),
         Tab::Game if ADDONS_AT.holds(x, y) => Some(Hit::Addons),
-        Tab::Game if PLAY_AT.holds(x, y) => Some(Hit::Play),
         Tab::Game => None,
     }
 }
@@ -213,7 +289,13 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
 
     match launcher.tab {
         Tab::Game => game_page(&mut pen, launcher),
+        Tab::Controls => controls_page(&mut pen, launcher),
+        Tab::SaveFolder => saves_page(&mut pen, launcher),
+        Tab::Display => rows_page(&mut pen, launcher, "Display"),
+        Tab::Audio => rows_page(&mut pen, launcher, "Audio"),
     }
+    messages(&mut pen, launcher);
+    play_button(&mut pen, launcher);
     report_link(&mut pen);
     canvas
 }
@@ -310,23 +392,32 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
             text,
         );
     }
+}
 
+/// What went wrong, or what was done: under the page, on every page.
+fn messages(pen: &mut Pen, launcher: &Launcher) {
     if let Some(notice) = &launcher.notice {
         pen.line(68.0, 650.0, 19.0, 692.0, BAD, notice);
     } else if let Some(status) = &launcher.status {
         pen.line(68.0, 650.0, 19.0, 692.0, GOOD, status);
     }
+}
 
+/// The game's name, whether it can be played, and Play: on every page.
+fn play_button(pen: &mut Pen, launcher: &Launcher) {
     let ready = launcher.can_play();
-    pen.text(800.0, 560.0, 28.0, IVORY, "Muramasa Rebirth");
-    let sub = if launcher.playing {
-        "Running"
-    } else if ready {
-        "Ready to play"
-    } else {
-        "Choose the game first"
-    };
-    pen.text(800.0, 592.0, 18.0, GREY, sub);
+    // The Controls page needs the room the captions are in.
+    if launcher.tab != Tab::Controls {
+        pen.text(800.0, 560.0, 28.0, IVORY, "Muramasa Rebirth");
+        let sub = if launcher.playing {
+            "Running"
+        } else if ready {
+            "Ready to play"
+        } else {
+            "Choose the game first"
+        };
+        pen.text(800.0, 592.0, 18.0, GREY, sub);
+    }
     pen.fill(PLAY_AT, if ready { CRIMSON } else { IDLE });
     pen.frame(
         PLAY_AT,
@@ -334,11 +425,144 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
         if ready { EDGE } else { [0x3A, 0x3A, 0x3A, 255] },
     );
     let label = if launcher.playing {
-        "PLAYING…"
+        "PLAYING\u{2026}"
     } else {
         "PLAY"
     };
     pen.centred(PLAY_AT, 30.0, if ready { IVORY } else { GREY }, label);
+}
+
+/// The keys of each button of the console, and the controller's buttons beside them.
+fn controls_page(pen: &mut Pen, launcher: &Launcher) {
+    pen.text(68.0, 262.0, 34.0, IVORY, "Controls");
+    pen.frame(RESTORE_AT, 1.0, EDGE);
+    pen.centred(RESTORE_AT, 18.0, IVORY, "Restore defaults");
+    let bindings = launcher.prefs.settings.bindings;
+    for (action, (_, _, name)) in settings::bindings::ACTIONS.iter().enumerate() {
+        let key = key_at(action);
+        let waiting = launcher.rebinding == Some(action);
+        pen.text(key.x - 112.0, key.y + 22.0, 19.0, IVORY, name);
+        pen.fill(key, if waiting { CRIMSON } else { FIELD });
+        pen.frame(
+            key,
+            1.0,
+            if waiting {
+                EDGE
+            } else {
+                [0x3A, 0x3A, 0x3A, 255]
+            },
+        );
+        let shown = if waiting {
+            "Press a key".to_string()
+        } else {
+            bindings.key_name(action).to_string()
+        };
+        pen.centred(key, 17.0, IVORY, &shown);
+        let pad = bindings.pad_names(action, settings::Controller::PlayStation);
+        pen.line(key.x + key.w + 14.0, key.y + 22.0, 16.0, 230.0, GREY, &pad);
+    }
+    pen.text(
+        68.0,
+        CONTROLS_TOP + CONTROLS_STEP * 8.0 + 14.0,
+        16.0,
+        GREY,
+        "Click a key, then press the one it should have (Esc cancels). Controller buttons are set in the game's menu (F1).",
+    );
+}
+
+/// Where the game's saves are, and a way to open the folder.
+fn saves_page(pen: &mut Pen, launcher: &Launcher) {
+    pen.text(68.0, 262.0, 34.0, IVORY, "Save Folder");
+    pen.fill(SAVES_FIELD_AT, FIELD);
+    pen.frame(SAVES_FIELD_AT, 1.0, [0x3A, 0x3A, 0x3A, 255]);
+    let (path, colour) = match launcher.savedata() {
+        Some(folder) => (folder.display().to_string(), IVORY),
+        None => ("Unknown".to_string(), GREY),
+    };
+    pen.line(
+        SAVES_FIELD_AT.x + 16.0,
+        SAVES_FIELD_AT.y + 33.0,
+        18.0,
+        SAVES_FIELD_AT.w - 32.0,
+        colour,
+        &path,
+    );
+    if launcher.savedata().is_some() {
+        button(pen, SAVES_OPEN_AT, "Open");
+    }
+    pen.text(68.0, 378.0, 19.0, GREY, &launcher.saves_say());
+    pen.text(
+        68.0,
+        420.0,
+        16.0,
+        GREY,
+        "The game's saves and trophies stay here, outside the app: deleting the app does not delete them.",
+    );
+    pen.text(
+        68.0,
+        446.0,
+        16.0,
+        GREY,
+        "To back them up, copy this folder. MURAMASA_SAVEDATA keeps them somewhere else.",
+    );
+}
+
+/// A page of rows: each a name, then the value between two arrows.
+fn rows_page(pen: &mut Pen, launcher: &Launcher, title: &str) {
+    pen.text(68.0, 262.0, 34.0, IVORY, title);
+    let settings = launcher.prefs.settings;
+    for (i, (setting, name)) in rows(launcher.tab).iter().enumerate() {
+        let top = ROW_TOP + ROW_STEP * i as f32;
+        pen.text(68.0, top + 32.0, 22.0, IVORY, name);
+        for up in [false, true] {
+            let at = arrow_at(i, up);
+            pen.frame(at, 1.0, EDGE);
+            pen.centred(at, 24.0, IVORY, if up { ">" } else { "<" });
+        }
+        pen.fill(value_at(i), FIELD);
+        pen.frame(value_at(i), 1.0, [0x3A, 0x3A, 0x3A, 255]);
+        pen.centred(value_at(i), 20.0, IVORY, &value_text(*setting, settings));
+        if let Some(hint) = hint(*setting, launcher) {
+            pen.line(420.0, top + 70.0, 15.0, 700.0, GREY, &hint);
+        }
+    }
+}
+
+/// What a setting's value says.
+fn value_text(setting: Setting, s: settings::Settings) -> String {
+    let on = |b: bool| if b { "On" } else { "Off" }.to_string();
+    match setting {
+        Setting::Volume => format!("{} / {}", s.volume, settings::FULL_VOLUME),
+        Setting::Fullscreen => on(s.fullscreen),
+        Setting::SharpText => on(s.sharp_text),
+        Setting::Resolution if s.resolution == settings::MATCH_WINDOW => {
+            "Follows the window".to_string()
+        }
+        Setting::Resolution => format!(
+            "{}x  ({} x {})",
+            s.resolution,
+            960 * s.resolution,
+            544 * s.resolution
+        ),
+        Setting::Language => match s.language {
+            settings::Language::English => "English".to_string(),
+            settings::Language::Spanish => "Spanish".to_string(),
+        },
+    }
+}
+
+/// The line under a row, when it has something to say.
+fn hint(setting: Setting, launcher: &Launcher) -> Option<String> {
+    match setting {
+        Setting::Resolution => {
+            Some("How many times the game's 960 x 544 the picture is drawn at.".to_string())
+        }
+        Setting::Language if !launcher.spanish() => {
+            Some("Spanish needs the translation: add it on the Game page.".to_string())
+        }
+        Setting::Language => Some("Takes effect when the game starts.".to_string()),
+        _ => None,
+    }
 }
 
 fn button(pen: &mut Pen, at: Rect, label: &str) {
@@ -509,6 +733,15 @@ mod tests {
         let mut launcher = Launcher::open(data.join("settings.txt"), None);
         launcher.use_bundle_folder(Some(data.join("app").join("game")));
         launcher.choose(game);
+        // `MURAMASA_LAUNCHER_TAB` names the page to draw, by its label.
+        if let Ok(name) = std::env::var("MURAMASA_LAUNCHER_TAB") {
+            if let Some(tab) = Tab::ALL
+                .iter()
+                .find(|t| t.label().eq_ignore_ascii_case(&name))
+            {
+                launcher.tab = *tab;
+            }
+        }
         let canvas = draw(&launcher, &font, &logo(), 1.0);
         let mut out = png::Encoder::new(
             std::fs::File::create(file).unwrap(),
@@ -521,5 +754,123 @@ mod tests {
             .unwrap()
             .write_image_data(&canvas.rgba)
             .unwrap();
+    }
+
+    #[test]
+    fn the_arrows_and_the_values_of_the_rows_are_hit_and_play_is_on_every_page() {
+        let mut launcher = Launcher::open(scratch("rows").join("settings.txt"), None);
+        let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        for tab in Tab::ALL {
+            launcher.tab = tab;
+            let (x, y) = centre(PLAY_AT);
+            assert_eq!(hit(&launcher, x, y), Some(Hit::Play), "{tab:?}");
+        }
+        launcher.tab = Tab::Display;
+        let (x, y) = centre(arrow_at(1, false));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::Resolution, false))
+        );
+        let (x, y) = centre(arrow_at(1, true));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::Resolution, true))
+        );
+        // A switch flips from its value too; a stepped value does not step from it.
+        let (x, y) = centre(value_at(0));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::Fullscreen, true))
+        );
+        let (x, y) = centre(value_at(1));
+        assert_eq!(hit(&launcher, x, y), None);
+        // The rows of the Display page are not on the Audio page, which has its own.
+        launcher.tab = Tab::Audio;
+        let (x, y) = centre(arrow_at(0, true));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::Volume, true))
+        );
+        let (x, y) = centre(arrow_at(1, true));
+        assert_eq!(hit(&launcher, x, y), None);
+        // The Game page's buttons are not there on another page, even where a row now is.
+        launcher.tab = Tab::Display;
+        let (x, y) = centre(BROWSE_AT);
+        assert_ne!(hit(&launcher, x, y), Some(Hit::Browse));
+    }
+
+    #[test]
+    fn the_play_button_is_drawn_on_every_page_and_the_values_say_what_is_set() {
+        let Some(font) = font() else { return };
+        let data = scratch("pages");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        for tab in Tab::ALL {
+            launcher.tab = tab;
+            let canvas = draw(&launcher, &font, &logo(), 1.0);
+            assert_eq!(
+                colour_at(&canvas, 1.0, PLAY_AT.x + 8.0, PLAY_AT.y + 8.0),
+                IDLE,
+                "{tab:?}"
+            );
+        }
+        assert_eq!(
+            value_text(Setting::Volume, launcher.prefs.settings),
+            format!("{} / {}", settings::FULL_VOLUME, settings::FULL_VOLUME)
+        );
+        launcher.adjust(Setting::Resolution, true);
+        launcher.adjust(Setting::Resolution, true);
+        assert_eq!(
+            value_text(Setting::Resolution, launcher.prefs.settings),
+            "2x  (1920 x 1088)"
+        );
+        assert_eq!(
+            value_text(Setting::Fullscreen, launcher.prefs.settings),
+            "Off"
+        );
+        launcher.adjust(Setting::Fullscreen, true);
+        assert_eq!(
+            value_text(Setting::Fullscreen, launcher.prefs.settings),
+            "On"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn each_key_box_of_the_controls_page_is_its_action_and_restore_is_a_button() {
+        let mut launcher = Launcher::open(scratch("controls").join("settings.txt"), None);
+        launcher.tab = Tab::Controls;
+        let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        for action in 0..settings::bindings::ACTIONS.len() {
+            let (x, y) = centre(key_at(action));
+            assert_eq!(hit(&launcher, x, y), Some(Hit::Bind(action)), "{action}");
+        }
+        let (x, y) = centre(RESTORE_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Restore));
+        // Neither the boxes nor the button reach Play, and the boxes are on the page.
+        for action in 0..settings::bindings::ACTIONS.len() {
+            let b = key_at(action);
+            assert!(
+                b.y + b.h < PLAY_AT.y || b.x + b.w < PLAY_AT.x,
+                "{action} is over Play"
+            );
+            assert!(b.x + b.w < PANEL_AT.x + PANEL_AT.w && b.y > PANEL_AT.y);
+        }
+        // On another page they are not there.
+        launcher.tab = Tab::Audio;
+        let (x, y) = centre(key_at(0));
+        assert_ne!(hit(&launcher, x, y), Some(Hit::Bind(0)));
+    }
+
+    #[test]
+    fn open_is_a_button_of_the_save_folder_page_only_when_the_folder_is_known() {
+        let mut launcher = Launcher::open(scratch("saves-hit").join("settings.txt"), None);
+        launcher.tab = Tab::SaveFolder;
+        let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let (x, y) = centre(SAVES_OPEN_AT);
+        assert_eq!(hit(&launcher, x, y), None, "no folder to open");
+        launcher.use_savedata(Some(PathBuf::from("/somewhere/savedata")));
+        assert_eq!(hit(&launcher, x, y), Some(Hit::OpenSaves));
+        launcher.tab = Tab::Display;
+        assert_ne!(hit(&launcher, x, y), Some(Hit::OpenSaves));
     }
 }

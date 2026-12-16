@@ -1,8 +1,8 @@
 //! A game controller as the console's: which button stands for which, and where its sticks are. Reading the device
 //! is the window's job; this is what its events mean.
-use crate::bindings::Bindings;
 use crate::menu::Press;
 use gilrs::{Axis, Button};
+use settings::bindings::Bindings;
 
 /// How far a stick must leave the middle to count: a stick at rest is rarely exactly there.
 const DEAD: f32 = 0.12;

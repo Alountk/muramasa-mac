@@ -5,6 +5,15 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Launcher: the Controls page rebinds the keyboard keys (click a key, press the new one; Esc cancels; Restore
+  defaults), and the Save Folder page shows where the saves are, what they hold and opens the folder in Finder. The save
+  folder rule (`MURAMASA_SAVEDATA`, else `~/.muramasa-rust/savedata`) is now one function shared by the player and the
+  launcher.
+- Launcher: the Display page (full screen, window size, sharp text, language) and the Audio page (volume) edit the
+  settings file the player reads, saving at once; Play is on every page. Rules for stepping a setting moved to the
+  `settings` crate, shared with the in-game menu.
+- The settings file and the key and button mapping live in their own `settings` crate, so the launcher can edit what the
+  player reads (launcher T3, no change for the player).
 - The menu's restart under the launcher: the player ends with status 75 and the launcher starts a new one, instead of
   the player replacing itself in place, which left the old window open and opened a second game (postmortem 037).
 - "Add Spanish" takes the 7z the Muramasa Team's page gives, as it comes: the launcher asks for that file and reads the

@@ -1,30 +1,9 @@
 //! The drawings of a PlayStation and an Xbox controller shown on the controls screen, and where each button is on
 //! them. The drawings are the project owner's own (`docs/SOURCES.md`); the positions were measured on them.
-use crate::bindings::{Bindings, ACTIONS};
 use gilrs::Button;
+use settings::bindings::{Bindings, ACTIONS};
 
-/// Which controller is drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Controller {
-    #[default]
-    PlayStation,
-    Xbox,
-}
-
-impl Controller {
-    /// The drawing for a controller, by its maker (some systems name a Microsoft pad just "Controller") or else
-    /// by the name the system gives it.
-    pub fn of(name: &str, vendor: Option<u16>) -> Controller {
-        let name = name.to_ascii_lowercase();
-        let microsoft = vendor == Some(0x045e);
-        let sony = vendor == Some(0x054c);
-        if microsoft || (!sony && (name.contains("xbox") || name.contains("x-box"))) {
-            Controller::Xbox
-        } else {
-            Controller::PlayStation
-        }
-    }
-}
+pub use settings::Controller;
 
 /// Which controller to draw instead, and its drawing, when `gone` was disconnected (none: at startup). Only the
 /// loss of the one drawn from (`drawn`) changes it; then the first still connected takes its place.

@@ -1,22 +1,37 @@
 //! What the launcher knows and what its buttons do, apart from how it is drawn.
+use crate::prefs::{Prefs, Setting};
 use gamedir::{
     addcont, inspect, remember, remember_addcont, remembered_addcont, remembered_folder, report,
     Found,
 };
 use std::path::{Path, PathBuf};
 
-/// The pages of the window. The others (controls, display, audio, save folder) come with their own work.
+/// The pages of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Game,
+    Controls,
+    Display,
+    Audio,
+    SaveFolder,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 1] = [Tab::Game];
+    pub const ALL: [Tab; 5] = [
+        Tab::Game,
+        Tab::Controls,
+        Tab::Display,
+        Tab::Audio,
+        Tab::SaveFolder,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Game => "Game",
+            Tab::Controls => "Controls",
+            Tab::Display => "Display",
+            Tab::Audio => "Audio",
+            Tab::SaveFolder => "Save Folder",
         }
     }
 }
@@ -96,6 +111,12 @@ pub struct Launcher {
     /// Whether the game is the one inside the application: the player runs that one before any folder kept.
     bundle: Option<PathBuf>,
     settings_file: PathBuf,
+    /// The settings the Display and Audio pages edit.
+    pub prefs: Prefs,
+    /// The action of the Controls page that waits for the key it is to have.
+    pub rebinding: Option<usize>,
+    /// Where the player keeps the game's saves.
+    savedata: Option<PathBuf>,
 }
 
 impl Launcher {
@@ -119,6 +140,9 @@ impl Launcher {
             inside: None,
             playing: false,
             bundle: bundled.clone(),
+            prefs: Prefs::load(settings_file.clone()),
+            rebinding: None,
+            savedata: None,
             settings_file,
         };
         if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
@@ -222,6 +246,95 @@ impl Launcher {
         remember(&self.settings_file, &folder)
             .map_err(|e| format!("Could not keep the game folder: {e}"))?;
         Ok(folder)
+    }
+
+    /// Changes one setting of the Display or Audio page a step and saves it; a failure to save is the notice.
+    pub fn adjust(&mut self, what: Setting, up: bool) {
+        let spanish = self.spanish();
+        if self.prefs.adjust(what, up, spanish) {
+            self.notice = self.prefs.failed.clone();
+        }
+    }
+
+    /// The action `action` of the Controls page waits for the next key; choosing the one that waits again cancels.
+    pub fn rebind(&mut self, action: usize) {
+        self.rebinding = if self.rebinding == Some(action) {
+            None
+        } else {
+            Some(action)
+        };
+    }
+
+    /// A key was pressed while an action waits for one: Escape cancels, a key that cannot be mapped is asked again
+    /// for, and any other is the action's.
+    pub fn capture_key(&mut self, key: winit::keyboard::KeyCode) {
+        let Some(action) = self.rebinding else {
+            return;
+        };
+        if key == winit::keyboard::KeyCode::Escape {
+            self.rebinding = None;
+        } else if self.prefs.bind_key(action, key) {
+            self.rebinding = None;
+            self.notice = self.prefs.failed.clone();
+        } else {
+            self.notice =
+                Some("That key cannot be used. Press another, or Esc to cancel.".to_string());
+        }
+    }
+
+    /// The keys and buttons back to the defaults.
+    pub fn restore_controls(&mut self) {
+        self.rebinding = None;
+        self.prefs.restore_controls();
+        self.notice = self.prefs.failed.clone();
+    }
+
+    /// Where the saves are, as the player finds them.
+    pub fn use_savedata(&mut self, folder: Option<PathBuf>) {
+        self.savedata = folder;
+    }
+
+    pub fn savedata(&self) -> Option<&Path> {
+        self.savedata.as_deref()
+    }
+
+    /// What the save folder holds, in a line: nothing yet, or how many files the game has saved.
+    pub fn saves_say(&self) -> String {
+        let Some(folder) = &self.savedata else {
+            return "The save folder is not known: there is no home folder.".to_string();
+        };
+        // A folder not made yet is empty; one that cannot be read is said so, not shown as empty.
+        let saved = match std::fs::read_dir(folder.join("files")) {
+            Ok(entries) => {
+                let mut count = 0;
+                for entry in entries {
+                    if let Err(e) = entry {
+                        return format!("The saves could not be read: {e}");
+                    }
+                    count += 1;
+                }
+                count
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return format!("The saves could not be read: {e}"),
+        };
+        match saved {
+            0 => "Nothing saved yet.".to_string(),
+            1 => "1 saved file.".to_string(),
+            n => format!("{n} saved files."),
+        }
+    }
+
+    /// The save folder, made if the game has not made it yet, so that it can be opened.
+    pub fn savedata_to_open(&mut self) -> Option<PathBuf> {
+        let folder = self.savedata.clone()?;
+        match std::fs::create_dir_all(&folder) {
+            Ok(()) => Some(folder),
+            Err(e) => {
+                self.notice = Some(format!("Could not make {}: {e}", folder.display()));
+                None
+            }
+        }
     }
 
     pub fn settings_file(&self) -> &Path {
@@ -880,5 +993,122 @@ mod tests {
         });
         assert!(launcher.notice.is_none());
         assert!(launcher.status.is_some());
+    }
+
+    #[test]
+    fn choosing_an_action_waits_for_a_key_and_the_next_one_is_its() {
+        use winit::keyboard::KeyCode;
+        let data = scratch("rebind");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.rebind(0);
+        assert_eq!(launcher.rebinding, Some(0));
+        launcher.capture_key(KeyCode::Space);
+        assert_eq!(launcher.rebinding, None);
+        assert_eq!(
+            launcher.prefs.settings.bindings.key(KeyCode::Space),
+            settings::button::CROSS
+        );
+        // With none waiting, a key does nothing.
+        let before = launcher.prefs.settings;
+        launcher.capture_key(KeyCode::KeyP);
+        assert_eq!(launcher.prefs.settings, before);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn escape_cancels_and_a_key_that_cannot_be_used_is_asked_again() {
+        use winit::keyboard::KeyCode;
+        let data = scratch("cancel");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        let before = launcher.prefs.settings;
+        launcher.rebind(3);
+        launcher.capture_key(KeyCode::F1);
+        assert_eq!(
+            launcher.rebinding,
+            Some(3),
+            "F1 is the player's: still waiting"
+        );
+        assert!(launcher
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("cannot be used")));
+        launcher.capture_key(KeyCode::Escape);
+        assert_eq!(launcher.rebinding, None);
+        assert_eq!(launcher.prefs.settings, before);
+        // Choosing the action that waits cancels it too.
+        launcher.rebind(3);
+        launcher.rebind(3);
+        assert_eq!(launcher.rebinding, None);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn restoring_the_controls_stops_the_wait_and_puts_the_defaults_back() {
+        use winit::keyboard::KeyCode;
+        let data = scratch("restore-controls");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.rebind(0);
+        launcher.capture_key(KeyCode::Space);
+        launcher.rebind(1);
+        launcher.restore_controls();
+        assert_eq!(launcher.rebinding, None);
+        assert_eq!(
+            launcher.prefs.settings.bindings,
+            settings::bindings::Bindings::default()
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_save_folder_says_what_it_holds_and_is_made_to_be_opened() {
+        let data = scratch("saves");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        assert!(launcher.saves_say().contains("not known"));
+        assert_eq!(launcher.savedata_to_open(), None);
+        let saves = data.join("savedata");
+        launcher.use_savedata(Some(saves.clone()));
+        assert_eq!(launcher.saves_say(), "Nothing saved yet.");
+        assert_eq!(launcher.savedata_to_open(), Some(saves.clone()));
+        assert!(saves.is_dir());
+        std::fs::create_dir_all(saves.join("files")).unwrap();
+        std::fs::write(saves.join("files").join("slot0"), b"x").unwrap();
+        assert_eq!(launcher.saves_say(), "1 saved file.");
+        std::fs::write(saves.join("files").join("slot1"), b"x").unwrap();
+        assert_eq!(launcher.saves_say(), "2 saved files.");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_save_folder_that_cannot_be_made_is_told() {
+        let data = scratch("saves-bad");
+        let blocked = data.join("blocked");
+        std::fs::write(&blocked, b"a file").unwrap();
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.use_savedata(Some(blocked.join("savedata")));
+        assert_eq!(launcher.savedata_to_open(), None);
+        assert!(launcher
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Could not make")));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_save_folder_that_cannot_be_read_is_not_called_empty() {
+        let data = scratch("saves-unreadable");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.use_savedata(Some(data.join("savedata")));
+        assert_eq!(launcher.saves_say(), "Nothing saved yet.", "not made yet");
+        std::fs::create_dir_all(data.join("savedata")).unwrap();
+        // `files` is a file, not a folder: reading it fails with something other than "not found".
+        std::fs::write(data.join("savedata/files"), b"x").unwrap();
+        assert!(
+            launcher
+                .saves_say()
+                .starts_with("The saves could not be read"),
+            "{}",
+            launcher.saves_say()
+        );
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

@@ -1052,6 +1052,7 @@ dependencies = [
  "paint",
  "png",
  "provision",
+ "settings",
  "softbuffer",
  "winit",
 ]
@@ -1925,6 +1926,7 @@ dependencies = [
  "pollster",
  "render",
  "sce",
+ "settings",
  "wgpu",
  "winit",
 ]
@@ -2233,6 +2235,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "settings"
+version = "0.0.1"
+dependencies = [
+ "gilrs",
+ "winit",
 ]
 
 [[package]]

@@ -223,6 +223,17 @@ pub fn data_dir(home: &Path) -> PathBuf {
     home.join(".muramasa-rust")
 }
 
+/// Where the game's save data is kept: the folder `named` (`MURAMASA_SAVEDATA`), else `savedata` in the data folder
+/// of `home`. Shared by the player, which saves there, and the launcher, which shows it.
+pub fn savedata_dir(
+    named: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    named
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| data_dir(Path::new(&h)).join("savedata")))
+}
+
 /// The file that keeps the game folder chosen, beside the settings.
 fn kept(settings_file: &Path) -> PathBuf {
     settings_file.with_file_name("game.txt")
@@ -628,5 +639,25 @@ mod tests {
         assert!(!data.join("addcont.txt.new").exists());
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&game_dir);
+    }
+
+    #[test]
+    fn the_save_folder_is_the_one_named_else_the_one_in_the_data_folder() {
+        use std::ffi::OsString;
+        let named = Some(OsString::from("/elsewhere/saves"));
+        let home = Some(OsString::from("/Users/someone"));
+        assert_eq!(
+            savedata_dir(named.clone(), home.clone()),
+            Some(PathBuf::from("/elsewhere/saves"))
+        );
+        assert_eq!(
+            savedata_dir(None, home),
+            Some(PathBuf::from("/Users/someone/.muramasa-rust/savedata"))
+        );
+        assert_eq!(
+            savedata_dir(named, None),
+            Some(PathBuf::from("/elsewhere/saves"))
+        );
+        assert_eq!(savedata_dir(None, None), None);
     }
 }

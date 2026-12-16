@@ -1,0 +1,11 @@
+[package]
+name = "settings"
+version = "0.0.1"
+description = "The settings file and the keys and buttons mapped: shared by the player, which reads them, and the launcher, which edits them"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+winit = "0.30"
+gilrs = "0.11"
