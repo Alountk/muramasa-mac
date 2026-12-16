@@ -152,13 +152,20 @@ fn value_at(row: usize) -> Rect {
     Rect::new(476.0, ROW_TOP + ROW_STEP * row as f32, 248.0, 48.0)
 }
 
-/// Where the line with the patch's page is, when there is one: it follows the hint of the first button, if any.
+/// Whether the translators are credited: Spanish is installed for a game that can be played.
+fn credited(launcher: &Launcher) -> bool {
+    !launcher.can_translate() && launcher.spanish() && launcher.can_play()
+}
+
+/// Where the line with the patch's page is, when there is one: it follows the hint of the first button, if any, and
+/// the translators' names once Spanish is installed.
 fn page_at(launcher: &Launcher) -> Option<Rect> {
-    if !launcher.can_translate() {
+    let credited = credited(launcher);
+    if !launcher.can_translate() && !credited {
         return None;
     }
     let after_hint = launcher.can_decrypt() || launcher.missing_tool() || launcher.can_move();
-    let row = usize::from(after_hint) as f32;
+    let row = (usize::from(after_hint) + usize::from(credited)) as f32;
     Some(Rect::new(
         68.0,
         HINTS_TOP + HINT_STEP * row - HINT_RISE,
@@ -428,8 +435,12 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
                 provision::translation::PAGE
             ),
         ));
-    } else if launcher.spanish() && launcher.can_play() {
+    } else if credited(launcher) {
         hints.push((GOOD, provision::translation::CREDIT_SHORT.to_string()));
+        hints.push((
+            LINK,
+            format!("{}  (click to open)", provision::translation::PAGE),
+        ));
     }
     for (i, (colour, text)) in hints.iter().enumerate() {
         pen.line(
@@ -847,6 +858,22 @@ mod tests {
         launcher.working = Some(crate::state::Work::Moving);
         let (x, y) = at(DO_AT);
         assert_eq!(hit(&launcher, x, y), None);
+    }
+
+    #[test]
+    fn the_translators_page_stays_under_their_names_once_spanish_is_installed() {
+        let (data, game) = (scratch("cr"), scratch("crg"));
+        gamedir::make_game(&game);
+        let settings = data.join("settings.txt");
+        let folder = provision::translation::folder(&settings);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("NinPriPatch.cpk"), b"x").unwrap();
+        let mut launcher = Launcher::open(settings, None);
+        launcher.choose(game);
+        // The names are on the first row and the page is a link on the second.
+        let baseline = HINTS_TOP + HINT_STEP;
+        assert_eq!(hit(&launcher, 90.0, baseline - 6.0), Some(Hit::Page));
+        assert_ne!(hit(&launcher, 90.0, HINTS_TOP - 6.0), Some(Hit::Page));
     }
 
     #[test]
