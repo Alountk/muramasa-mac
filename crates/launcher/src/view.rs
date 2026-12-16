@@ -86,11 +86,15 @@ pub enum Hit {
     Bind(usize),
     /// Puts the keys and buttons back to the defaults.
     Restore,
+    /// Opens the folder of the saves in Finder.
+    OpenSaves,
 }
 
 const CONTROLS_TOP: f32 = 318.0;
 const CONTROLS_STEP: f32 = 34.0;
 const CONTROLS_COLUMN: f32 = 532.0;
+const SAVES_FIELD_AT: Rect = Rect::new(68.0, 290.0, 560.0, 52.0);
+const SAVES_OPEN_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
 const RESTORE_AT: Rect = Rect::new(900.0, 222.0, 212.0, 40.0);
 
 /// Where the key box of action `action` is: the actions go down two columns of eight.
@@ -114,7 +118,7 @@ pub fn rows(tab: Tab) -> &'static [(Setting, &'static str)] {
             (Setting::Language, "Language"),
         ],
         Tab::Audio => &[(Setting::Volume, "Volume")],
-        Tab::Game | Tab::Controls => &[],
+        Tab::Game | Tab::Controls | Tab::SaveFolder => &[],
     }
 }
 
@@ -178,7 +182,10 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
         Tab::Controls => (0..settings::bindings::ACTIONS.len())
             .find(|a| key_at(*a).holds(x, y))
             .map(Hit::Bind),
-        Tab::Display | Tab::Audio => None,
+        Tab::SaveFolder if SAVES_OPEN_AT.holds(x, y) && launcher.savedata().is_some() => {
+            Some(Hit::OpenSaves)
+        }
+        Tab::SaveFolder | Tab::Display | Tab::Audio => None,
         Tab::Game if DO_AT.holds(x, y) && launcher.can_decrypt() => Some(Hit::Decrypt),
         Tab::Game if DO_AT.holds(x, y) && launcher.can_move() => Some(Hit::Move),
         Tab::Game if TRANSLATE_AT.holds(x, y) && launcher.can_translate() => Some(Hit::Translate),
@@ -283,6 +290,7 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
     match launcher.tab {
         Tab::Game => game_page(&mut pen, launcher),
         Tab::Controls => controls_page(&mut pen, launcher),
+        Tab::SaveFolder => saves_page(&mut pen, launcher),
         Tab::Display => rows_page(&mut pen, launcher, "Display"),
         Tab::Audio => rows_page(&mut pen, launcher, "Audio"),
     }
@@ -459,6 +467,43 @@ fn controls_page(pen: &mut Pen, launcher: &Launcher) {
         16.0,
         GREY,
         "Click a key, then press the one it should have (Esc cancels). Controller buttons are set in the game's menu (F1).",
+    );
+}
+
+/// Where the game's saves are, and a way to open the folder.
+fn saves_page(pen: &mut Pen, launcher: &Launcher) {
+    pen.text(68.0, 262.0, 34.0, IVORY, "Save Folder");
+    pen.fill(SAVES_FIELD_AT, FIELD);
+    pen.frame(SAVES_FIELD_AT, 1.0, [0x3A, 0x3A, 0x3A, 255]);
+    let (path, colour) = match launcher.savedata() {
+        Some(folder) => (folder.display().to_string(), IVORY),
+        None => ("Unknown".to_string(), GREY),
+    };
+    pen.line(
+        SAVES_FIELD_AT.x + 16.0,
+        SAVES_FIELD_AT.y + 33.0,
+        18.0,
+        SAVES_FIELD_AT.w - 32.0,
+        colour,
+        &path,
+    );
+    if launcher.savedata().is_some() {
+        button(pen, SAVES_OPEN_AT, "Open");
+    }
+    pen.text(68.0, 378.0, 19.0, GREY, &launcher.saves_say());
+    pen.text(
+        68.0,
+        420.0,
+        16.0,
+        GREY,
+        "The game's saves and trophies stay here, outside the app: deleting the app does not delete them.",
+    );
+    pen.text(
+        68.0,
+        446.0,
+        16.0,
+        GREY,
+        "To back them up, copy this folder. MURAMASA_SAVEDATA keeps them somewhere else.",
     );
 }
 
@@ -814,5 +859,18 @@ mod tests {
         launcher.tab = Tab::Audio;
         let (x, y) = centre(key_at(0));
         assert_ne!(hit(&launcher, x, y), Some(Hit::Bind(0)));
+    }
+
+    #[test]
+    fn open_is_a_button_of_the_save_folder_page_only_when_the_folder_is_known() {
+        let mut launcher = Launcher::open(scratch("saves-hit").join("settings.txt"), None);
+        launcher.tab = Tab::SaveFolder;
+        let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let (x, y) = centre(SAVES_OPEN_AT);
+        assert_eq!(hit(&launcher, x, y), None, "no folder to open");
+        launcher.use_savedata(Some(PathBuf::from("/somewhere/savedata")));
+        assert_eq!(hit(&launcher, x, y), Some(Hit::OpenSaves));
+        launcher.tab = Tab::Display;
+        assert_ne!(hit(&launcher, x, y), Some(Hit::OpenSaves));
     }
 }

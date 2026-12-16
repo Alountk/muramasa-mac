@@ -13,10 +13,17 @@ pub enum Tab {
     Controls,
     Display,
     Audio,
+    SaveFolder,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Game, Tab::Controls, Tab::Display, Tab::Audio];
+    pub const ALL: [Tab; 5] = [
+        Tab::Game,
+        Tab::Controls,
+        Tab::Display,
+        Tab::Audio,
+        Tab::SaveFolder,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -24,6 +31,7 @@ impl Tab {
             Tab::Controls => "Controls",
             Tab::Display => "Display",
             Tab::Audio => "Audio",
+            Tab::SaveFolder => "Save Folder",
         }
     }
 }
@@ -107,6 +115,8 @@ pub struct Launcher {
     pub prefs: Prefs,
     /// The action of the Controls page that waits for the key it is to have.
     pub rebinding: Option<usize>,
+    /// Where the player keeps the game's saves.
+    savedata: Option<PathBuf>,
 }
 
 impl Launcher {
@@ -132,6 +142,7 @@ impl Launcher {
             bundle: bundled.clone(),
             prefs: Prefs::load(settings_file.clone()),
             rebinding: None,
+            savedata: None,
             settings_file,
         };
         if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
@@ -276,6 +287,40 @@ impl Launcher {
         self.rebinding = None;
         self.prefs.restore_controls();
         self.notice = self.prefs.failed.clone();
+    }
+
+    /// Where the saves are, as the player finds them.
+    pub fn use_savedata(&mut self, folder: Option<PathBuf>) {
+        self.savedata = folder;
+    }
+
+    pub fn savedata(&self) -> Option<&Path> {
+        self.savedata.as_deref()
+    }
+
+    /// What the save folder holds, in a line: nothing yet, or how many files the game has saved.
+    pub fn saves_say(&self) -> String {
+        let Some(folder) = &self.savedata else {
+            return "The save folder is not known: there is no home folder.".to_string();
+        };
+        let saved = std::fs::read_dir(folder.join("files")).map_or(0, |entries| entries.count());
+        match saved {
+            0 => "Nothing saved yet.".to_string(),
+            1 => "1 saved file.".to_string(),
+            n => format!("{n} saved files."),
+        }
+    }
+
+    /// The save folder, made if the game has not made it yet, so that it can be opened.
+    pub fn savedata_to_open(&mut self) -> Option<PathBuf> {
+        let folder = self.savedata.clone()?;
+        match std::fs::create_dir_all(&folder) {
+            Ok(()) => Some(folder),
+            Err(e) => {
+                self.notice = Some(format!("Could not make {}: {e}", folder.display()));
+                None
+            }
+        }
     }
 
     pub fn settings_file(&self) -> &Path {
@@ -997,6 +1042,40 @@ mod tests {
             launcher.prefs.settings.bindings,
             settings::bindings::Bindings::default()
         );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_save_folder_says_what_it_holds_and_is_made_to_be_opened() {
+        let data = scratch("saves");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        assert!(launcher.saves_say().contains("not known"));
+        assert_eq!(launcher.savedata_to_open(), None);
+        let saves = data.join("savedata");
+        launcher.use_savedata(Some(saves.clone()));
+        assert_eq!(launcher.saves_say(), "Nothing saved yet.");
+        assert_eq!(launcher.savedata_to_open(), Some(saves.clone()));
+        assert!(saves.is_dir());
+        std::fs::create_dir_all(saves.join("files")).unwrap();
+        std::fs::write(saves.join("files").join("slot0"), b"x").unwrap();
+        assert_eq!(launcher.saves_say(), "1 saved file.");
+        std::fs::write(saves.join("files").join("slot1"), b"x").unwrap();
+        assert_eq!(launcher.saves_say(), "2 saved files.");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_save_folder_that_cannot_be_made_is_told() {
+        let data = scratch("saves-bad");
+        let blocked = data.join("blocked");
+        std::fs::write(&blocked, b"a file").unwrap();
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.use_savedata(Some(blocked.join("savedata")));
+        assert_eq!(launcher.savedata_to_open(), None);
+        assert!(launcher
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Could not make")));
         let _ = std::fs::remove_dir_all(&data);
     }
 }

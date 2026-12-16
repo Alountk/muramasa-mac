@@ -1015,12 +1015,10 @@ fn emulate(
     }
     // The game's save data (`savedata0:`) lives on the host: `MURAMASA_SAVEDATA` names the directory, else
     // `~/.muramasa-rust/savedata`. Without a usable one the game's saves fail with "not mounted".
-    let save_dir = std::env::var_os("MURAMASA_SAVEDATA")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(|h| install::data_dir(std::path::Path::new(&h)).join("savedata"))
-        });
+    let save_dir = install::savedata_dir(
+        std::env::var_os("MURAMASA_SAVEDATA"),
+        std::env::var_os("HOME"),
+    );
     if let Some(dir) = save_dir {
         match system.kernel.set_save_root(dir.clone()) {
             Ok(()) => eprintln!("-- save data in {}", dir.display()),
