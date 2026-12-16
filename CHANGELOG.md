@@ -5,6 +5,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Docs: the README follows the presentation of the OpenCrown Mac one (title and badges, features, launcher pictures,
+  requirements, getting started, controls); `docs/img/` holds the launcher's Controls, Display and Audio pages.
 - Launcher: screens with a name of their own are listed by the name alone; only screens called the same say where they
   are ("LG FULL HD (left of main)"). A value too long for its box (selectors, key and button boxes) now runs back and
   forth like a marquee so all of it can be read.
