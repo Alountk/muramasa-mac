@@ -5,6 +5,7 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Launcher: once Spanish is installed, the Game page shows the translators' page under their names, as a link.
 - Docs: the README follows the presentation of the OpenCrown Mac one (title and badges, features, launcher pictures,
   requirements, getting started, controls); `docs/img/` holds the launcher's Controls, Display and Audio pages.
 - Launcher: screens with a name of their own are listed by the name alone; only screens called the same say where they
