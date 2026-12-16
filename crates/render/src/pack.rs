@@ -6,8 +6,12 @@
 //! module does. Texture coordinates are relative to the size, so a larger picture is drawn in the same place.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+/// The longest side of a replacement: what every GPU is sure to take.
+const MAX_SIDE: usize = 8192;
 
 /// The hash of a texture's bytes and its size.
 type Key = (u64, usize, usize);
@@ -42,12 +46,29 @@ impl Pack {
         )
     }
 
-    /// The pixels are read when asked for. A file that is not the size its name says replaces nothing.
+    /// The pixels are read when asked for. A replacement nothing can draw (an empty side, one longer than
+    /// [`MAX_SIDE`], too many texels) or a file that is not the size its name says replaces nothing, and no more than
+    /// that size is ever read.
     pub(crate) fn get(&self, hash: u64, w: usize, h: usize) -> Option<(Vec<u8>, usize, usize)> {
         let (path, big_w, big_h) = self.0.get(&(hash, w, h))?;
-        let rgba = std::fs::read(path).ok()?;
-        (Some(rgba.len()) == big_w.checked_mul(*big_h)?.checked_mul(4))
-            .then_some((rgba, *big_w, *big_h))
+        let sides = 1..=MAX_SIDE;
+        if !sides.contains(big_w) || !sides.contains(big_h) {
+            return None;
+        }
+        let texels = big_w * big_h;
+        if texels > crate::texture::MAX_TEXELS {
+            return None;
+        }
+        let len = texels * 4;
+        // Looked at before it is opened: opening a pipe would wait for someone to write to it.
+        let found = std::fs::metadata(path).ok()?;
+        if !found.is_file() || found.len() != len as u64 {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity(len);
+        let file = std::fs::File::open(path).ok()?;
+        file.take(len as u64).read_to_end(&mut rgba).ok()?;
+        (rgba.len() == len).then_some((rgba, *big_w, *big_h))
     }
 }
 
@@ -86,6 +107,20 @@ mod tests {
         assert_eq!(pack.get(0xab, 1, 1), Some((vec![1; 8], 2, 1)));
         assert_eq!(pack.get(0xab, 2, 1), None, "another size");
         assert_eq!(pack.get(0xac, 1, 1), None, "other bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replacement_nothing_can_draw_is_not_taken() {
+        let dir = scratch("sizes");
+        // No texels, a side no GPU is sure to take, and more texels than the decoder allows.
+        for (hash, size) in [(1, "0x2"), (2, "2x0"), (3, "8193x1"), (4, "8192x4096")] {
+            let (w, h) = size.split_once('x').unwrap();
+            let len = w.parse::<usize>().unwrap() * h.parse::<usize>().unwrap() * 4;
+            let file = std::fs::File::create(dir.join(format!("{hash:016x}_1x1_{size}.rgba")));
+            file.unwrap().set_len(len as u64).unwrap();
+            assert!(Pack::read(&dir).get(hash, 1, 1).is_none(), "{size}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
