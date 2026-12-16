@@ -130,3 +130,55 @@ fn a_thin_faint_stroke_is_not_lost() {
     let strongest = (632..656).map(|x| alpha(&big, x, 240)).max().unwrap();
     assert!(strongest >= 180, "the stroke came out at {strongest}");
 }
+
+/// A white block with a black outline eight texels wide, as the names of blades and abilities are drawn.
+fn outlined() -> Texture {
+    let mut texture = white(SIDE, |x, y| {
+        if in_box(x, y, [20, 20, 200, 120]) {
+            255
+        } else {
+            0
+        }
+    });
+    texture.rgba = texture
+        .rgba
+        .chunks_exact(4)
+        .enumerate()
+        .flat_map(|(i, p)| {
+            let inside = in_box(i % SIDE, i / SIDE, [28, 28, 192, 112]);
+            let grey = if inside { 255 } else { 0 };
+            [grey, grey, grey, p[3]]
+        })
+        .collect::<Vec<_>>()
+        .into();
+    texture
+}
+
+#[test]
+fn white_letters_with_a_black_outline_are_lettering() {
+    assert!(is_lettering(&outlined()));
+}
+
+#[test]
+fn a_black_or_a_grey_shape_is_not_lettering() {
+    for grey in [0, 128] {
+        let mut shape = outlined();
+        shape.rgba = shape
+            .rgba
+            .chunks_exact(4)
+            .flat_map(|p| [grey, grey, grey, p[3]])
+            .collect::<Vec<_>>()
+            .into();
+        assert!(!is_lettering(&shape), "all at {grey}");
+    }
+}
+
+#[test]
+fn the_line_between_a_letter_and_its_outline_is_narrow() {
+    let big = redraw_lettering(&outlined());
+    // Across the inner edge of the left outline, at texel 28 (output 112).
+    let between = (96..128)
+        .filter(|&x| (20..=235).contains(&big.rgba[(280 * big.width + x) * 4]))
+        .count();
+    assert!((1..=2).contains(&between), "{between} pixels of edge");
+}
