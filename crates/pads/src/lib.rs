@@ -4,6 +4,7 @@ pub mod native_pad;
 use gilrs::{Button, EventType, Gilrs};
 use native_pad::Snapshot;
 use settings::Controller;
+use std::time::SystemTime;
 
 /// The buttons that went down from what each controller held before (`before`, by identity) to what they hold now,
 /// which becomes the next `before`. A controller seen for the first time starts from nothing held.
@@ -26,10 +27,18 @@ pub fn fresh(before: &mut Vec<Snapshot>, now: Vec<Snapshot>) -> Vec<Button> {
     down
 }
 
+/// Whether a press made at `at` counts when only presses from `since` on are wanted (all of them when there is no
+/// such time). gilrs stamps each event when the system made it, so a press made before the boundary is refused even if
+/// it reaches us after it.
+pub fn counts(at: SystemTime, since: Option<SystemTime>) -> bool {
+    since.is_none_or(|since| at >= since)
+}
+
 /// The controllers connected, and what is pressed on them.
 pub struct Pads {
     devices: Option<Gilrs>,
     natives: Vec<Snapshot>,
+    since: Option<SystemTime>,
 }
 
 impl Pads {
@@ -38,7 +47,15 @@ impl Pads {
         Pads {
             devices: Gilrs::new().ok(),
             natives: Vec::new(),
+            since: None,
         }
+    }
+
+    /// From now on only presses made after this call count: what was pressed before it, even if it has not reached us
+    /// yet, is forgotten, and so are the buttons held now.
+    pub fn arm(&mut self) {
+        self.since = Some(SystemTime::now());
+        let _ = self.pressed();
     }
 
     /// The buttons pressed since the last call, from any controller.
@@ -53,7 +70,8 @@ impl Pads {
             let vendor = devices.gamepad(event.id).vendor_id();
             if let EventType::ButtonPressed(button, _) = event.event {
                 // An Xbox pad on macOS is read through the system's framework above: gilrs hears nothing real of it.
-                if !native_pad::ignore_gilrs(vendor, native_count) {
+                if !native_pad::ignore_gilrs(vendor, native_count) && counts(event.time, self.since)
+                {
                     down.push(button);
                 }
             }
@@ -121,5 +139,17 @@ mod tests {
         // The first is unplugged: the second stays what it was.
         assert_eq!(fresh(&mut before, vec![holding(2, &[Button::South])]), []);
         assert_eq!(before.len(), 1);
+    }
+
+    #[test]
+    fn a_press_made_before_the_boundary_is_refused_even_if_it_arrives_after() {
+        use std::time::Duration;
+        let boundary = SystemTime::now();
+        let before = boundary - Duration::from_millis(5);
+        let after = boundary + Duration::from_millis(5);
+        assert!(!counts(before, Some(boundary)));
+        assert!(counts(boundary, Some(boundary)));
+        assert!(counts(after, Some(boundary)));
+        assert!(counts(before, None), "with no boundary everything counts");
     }
 }

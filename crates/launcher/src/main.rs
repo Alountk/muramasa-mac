@@ -137,7 +137,7 @@ impl App {
             Some(Hit::Bind(action)) => self.launcher.rebind(action, false),
             Some(Hit::BindPad(action)) => {
                 // What was pressed before the click is not the answer: only a press after it is.
-                let _ = self.pads.pressed();
+                self.pads.arm();
                 self.launcher.rebind(action, true);
             }
             Some(Hit::Restore) => self.launcher.restore_controls(),
