@@ -155,6 +155,17 @@ fn head(file: &Path) -> Option<[u8; 4]> {
 /// Set in the environment of the player by the launcher that starts it.
 pub const LAUNCHER_ENV: &str = "MURAMASA_LAUNCHER";
 
+/// The variables naming files a run records into: a second run would write over them. A player that starts again,
+/// and one the launcher starts again for it, run without them.
+pub const RECORDINGS: [&str; 6] = [
+    "MURAMASA_PAD_RECORD",
+    "MURAMASA_PLAYER_DUMP",
+    "MURAMASA_PLAYER_PCM",
+    "MURAMASA_PLAYER_SCENEINFO_TEX",
+    "MURAMASA_PLAYER_SHOT",
+    "MURAMASA_PLAYER_TIMELINE",
+];
+
 /// The exit status with which a player the launcher started asks to be started again (the menu's restart): the
 /// process ends, its window with it, and the launcher starts a new one. `sysexits.h`'s EX_TEMPFAIL.
 pub const RESTART_STATUS: i32 = 75;

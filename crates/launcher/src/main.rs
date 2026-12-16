@@ -162,11 +162,12 @@ impl App {
             }
             return;
         }
-        self.spawn_player();
+        self.spawn_player(false);
     }
 
-    /// Starts the player and waits for it on a thread of its own; the window hides while it runs.
-    fn spawn_player(&mut self) {
+    /// Starts the player and waits for it on a thread of its own; the window hides while it runs. A `restart` is the
+    /// menu's: the new player records nothing.
+    fn spawn_player(&mut self, restart: bool) {
         let exe = std::env::current_exe().unwrap_or_default();
         let Some(player) = play::player_exe(std::env::var_os("MURAMASA_PLAYER"), &exe) else {
             self.launcher.notice = Some("The player is missing next to the launcher".to_string());
@@ -180,7 +181,7 @@ impl App {
                 env!("CARGO_PKG_VERSION")
             ),
         );
-        let started = play::command(&player, &log).and_then(|mut command| command.spawn());
+        let started = play::command(&player, &log, restart).and_then(|mut command| command.spawn());
         match started {
             Ok(mut child) => {
                 self.launcher.playing = true;
@@ -275,7 +276,7 @@ impl ApplicationHandler<Event> for App {
                 "-- the player asked to start again",
             );
             self.launcher.playing = false;
-            self.spawn_player();
+            self.spawn_player(true);
             if !self.launcher.playing {
                 // It could not start: the window comes back with the reason spawning left in the notice.
                 if let Some(window) = &self.window {

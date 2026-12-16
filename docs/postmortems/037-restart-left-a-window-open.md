@@ -29,5 +29,10 @@ player cannot start, the launcher window comes back with the reason.
   status 75 is the restart (0 and any other status are not).
 - The test that no variable is set for the player (postmortem 036) allows this one and nothing else.
 
-Not checked: a restart in the real window. Whoever tries the menu's restart should see the old window go and the new one
-open, with one `-- the player asked to start again` line in `launcher.log`.
+- A restart the launcher starts runs without the variables naming files a run records into (`gamedir::RECORDINGS`,
+  the same list the player's own restart uses), as the in-place restart always did. CodeRabbit found that the first
+  version of the fix handed them on, so a developer's timeline or PCM file was written over by the restart. A test pins
+  both commands: the first start keeps them, the restart removes them and nothing else.
+
+Checked in the real window afterwards: the old window goes and the new one opens, with one
+`-- the player asked to start again` line in `launcher.log`.

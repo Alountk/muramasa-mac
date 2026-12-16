@@ -49,6 +49,8 @@ const TRANSLATE_AT: Rect = Rect::new(324.0, 510.0, 240.0, 44.0);
 /// The rows of hints under the buttons start here and are this far apart.
 const HINTS_TOP: f32 = 584.0;
 const HINT_STEP: f32 = 22.0;
+/// How far the 16-point hint text rises above its baseline, which is what the rows are measured from.
+const HINT_RISE: f32 = 16.0;
 const LINK: [u8; 4] = [0x7A, 0xB0, 0xF0, 255];
 const REPORT_AT: Rect = Rect::new(68.0, 690.0, 220.0, 36.0);
 
@@ -86,7 +88,12 @@ fn page_at(launcher: &Launcher) -> Option<Rect> {
     }
     let after_hint = launcher.can_decrypt() || launcher.missing_tool() || launcher.can_move();
     let row = usize::from(after_hint) as f32;
-    Some(Rect::new(68.0, HINTS_TOP + HINT_STEP * row - 4.0, 760.0, HINT_STEP))
+    Some(Rect::new(
+        68.0,
+        HINTS_TOP + HINT_STEP * row - HINT_RISE,
+        760.0,
+        HINT_STEP,
+    ))
 }
 
 /// What is at the point (`x`, `y`) of the window, in logical points.
@@ -294,7 +301,14 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
         hints.push((GOOD, provision::translation::CREDIT_SHORT.to_string()));
     }
     for (i, (colour, text)) in hints.iter().enumerate() {
-        pen.line(68.0, HINTS_TOP + HINT_STEP * i as f32, 16.0, 692.0, *colour, text);
+        pen.line(
+            68.0,
+            HINTS_TOP + HINT_STEP * i as f32,
+            16.0,
+            692.0,
+            *colour,
+            text,
+        );
     }
 
     if let Some(notice) = &launcher.notice {
@@ -463,8 +477,22 @@ mod tests {
         assert_eq!(hit(&launcher, x, y), Some(Hit::Translate));
         // The patch's page is a link: on the second row, under the move's hint.
         let page = page_at(&launcher).expect("the line is there to translate");
-        assert_eq!(hit(&launcher, page.x + 10.0, page.y + 10.0), Some(Hit::Page));
-        assert!(page.y > HINTS_TOP + HINT_STEP - 6.0, "the move's hint is above it");
+        // The second row's baseline is HINTS_TOP + HINT_STEP; the text stands on it, so its middle is a little above.
+        let baseline = HINTS_TOP + HINT_STEP;
+        for y in [baseline - 12.0, baseline - 6.0, baseline + 2.0] {
+            assert_eq!(hit(&launcher, 90.0, y), Some(Hit::Page), "y = {y}");
+        }
+        assert_ne!(
+            hit(&launcher, 90.0, baseline - 20.0),
+            Some(Hit::Page),
+            "the move's hint above"
+        );
+        assert_ne!(
+            hit(&launcher, 90.0, baseline + 12.0),
+            Some(Hit::Page),
+            "nothing below"
+        );
+        assert!(page.y > HINTS_TOP - 1.0, "under the first hint's baseline");
         // While it runs, none of them is there to press.
         launcher.working = Some(crate::state::Work::Moving);
         let (x, y) = at(DO_AT);
