@@ -46,3 +46,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [037 Restart left a window open](037-restart-left-a-window-open.md) | The menu's restart replaced the player's process in place; under the launcher the old window stayed and a second game opened |
 | [038 Output arrow stuck, screens not told apart](038-output-arrow-stuck-and-screens-not-told-apart.md) | Two sound outputs with one name made the right arrow loop on the first; screens were listed by name alone, which does not say which is which |
 | [039 A replacement texture could break the scene](039-a-replacement-texture-could-break-the-scene.md) | The size in a replacement file's name was trusted: empty or huge ones broke rendering, and the read had no bound |
+| [040 The menus' brush font was redrawn in Times](040-the-menus-brush-font-was-redrawn-in-times.md) | The brush font has the serif atlas's layout, so it was taken for the serif and drawn in Times New Roman |

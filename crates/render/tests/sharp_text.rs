@@ -1,6 +1,6 @@
 //! The game's serif font atlas is recognised by its layout and redrawn at four times its size.
 
-use render::{is_font_atlas, redraw_font_atlas, Texture};
+use render::{is_brush_atlas, is_font_atlas, redraw_brush_atlas, redraw_font_atlas, Texture};
 
 const SIDE: usize = 1024;
 
@@ -162,4 +162,49 @@ fn a_symbol_cell_holding_the_picture_of_an_accented_letter_is_redrawn_as_the_let
 #[test]
 fn bytes_that_are_no_font_are_refused() {
     assert!(render::Font::new(vec![0; 64]).is_none());
+}
+
+/// The serif's atlas: the same layout with a dark rim round a glyph.
+fn rimmed_atlas() -> Vec<u8> {
+    let mut rgba = atlas();
+    for y in 0..7 {
+        for x in 13..19 {
+            let at = ((32 + y) * SIDE + 9 * 32 + x) * 4;
+            rgba[at..at + 4].copy_from_slice(&[0, 0, 0, 255]);
+        }
+    }
+    rgba
+}
+
+#[test]
+fn a_font_atlas_with_no_dark_rim_is_the_brush_font() {
+    assert!(is_brush_atlas(&texture(atlas(), SIDE)));
+    assert!(!is_brush_atlas(&texture(rimmed_atlas(), SIDE)), "the serif");
+    assert!(is_font_atlas(&texture(rimmed_atlas(), SIDE)));
+    assert!(!is_brush_atlas(&texture(vec![0; SIDE * SIDE * 4], SIDE)));
+}
+
+#[test]
+fn a_brush_glyph_fills_the_old_box_in_white_with_no_rim() {
+    let font = render::Font::new(include_bytes!("../../player/assets/YujiBoku-latin.ttf").to_vec())
+        .expect("a font");
+    let big = redraw_brush_atlas(&texture(atlas(), SIDE), Some(&font));
+    assert_eq!((big.width, big.height), (4096, 4096));
+    near(
+        bounds(&big, 9 * 128, 128, 128).unwrap(),
+        [52, 32, 76, 100],
+        3,
+    );
+    // The game draws the shadow itself.
+    assert!(big
+        .rgba
+        .chunks_exact(4)
+        .all(|p| p[3] == 0 || p[..3] == [255; 3]));
+    // Drawn by the font: the block that stood for the M has gaps now.
+    let m = 13 * 128;
+    let gaps = (32..100)
+        .flat_map(|y| (m + 28..m + 104).map(move |x| ((128 + y) * 4096 + x) * 4 + 3))
+        .filter(|&at| big.rgba[at] < 128)
+        .count();
+    assert!(gaps > 500, "{gaps}");
 }

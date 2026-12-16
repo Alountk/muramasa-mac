@@ -3,6 +3,11 @@
 All notable changes, newest first, grouped by the day they were merged. The project has no versioned releases yet;
 each entry names the pull request. The commit history (`git log`) has the rest.
 
+## 2026-12-17
+
+- Fix: the brush font of the menus is no longer redrawn with Times New Roman; it is drawn with Yuji Boku, a brush
+  font that ships with the player (SIL Open Font License) (postmortem 040).
+
 ## 2026-12-16
 
 - Player: textures can be replaced by larger versions of the player's own, read from a `textures/` folder beside the

@@ -171,6 +171,7 @@ fn main() {
     // The font is loaded even with enhanced text off, so the menu can switch it on.
     if let Some(file) = text_font(std::env::var_os("MURAMASA_FONT"), gpu_rx.is_none()) {
         sharpen_text(&file);
+        sharpen_brush();
     }
 
     // The player's own larger versions of the game's textures, when the folder beside the settings has any.
@@ -474,6 +475,16 @@ fn text_font(font: Option<std::ffi::OsString>, on_cpu: bool) -> Option<PathBuf> 
         return None;
     }
     Some(font.map_or_else(|| PathBuf::from(SYSTEM_SERIF), PathBuf::from))
+}
+
+/// Yuji Boku (SIL Open Font License, `assets/YujiBoku-OFL.txt`), cut down to its Latin characters: the menus' brush
+/// font is redrawn with it.
+const BRUSH_FONT: &[u8] = include_bytes!("../assets/YujiBoku-latin.ttf");
+
+fn sharpen_brush() {
+    if let Some(font) = render::Font::new(BRUSH_FONT.to_vec()) {
+        render::sharpen_brush_with(font);
+    }
 }
 
 /// Hands the font to the renderer. Without it the game runs with its own text.
