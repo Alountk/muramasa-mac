@@ -3,7 +3,7 @@
 use crate::prefs::Setting;
 use crate::state::{Launcher, Tab};
 use ab_glyph::FontVec;
-use paint::{fit, width, Art, Canvas};
+use paint::{fit, marquee_offset, width, Art, Canvas};
 
 pub const WIDTH: f32 = 1180.0;
 pub const HEIGHT: f32 = 760.0;
@@ -218,6 +218,8 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
 }
 
 struct Pen<'a> {
+    clock: u64,
+    scrolling: &'a std::cell::Cell<bool>,
     canvas: &'a mut Canvas,
     font: &'a FontVec,
     unit: f32,
@@ -260,6 +262,29 @@ impl Pen<'_> {
         self.text(x, baseline, size, colour, &shown);
     }
 
+    /// `text` centred in `r` when it fits with `margin` points to spare on each side; otherwise it runs back and forth
+    /// behind the box's edges like a marquee, so that all of it can be read.
+    fn marquee(&mut self, r: Rect, margin: f32, size: f32, colour: [u8; 4], text: &str) {
+        let (px_size, room) = (size * self.unit, (r.w - 2.0 * margin) * self.unit);
+        let overflow = width(self.font, px_size, text) - room;
+        if overflow <= 0.0 {
+            self.centred(r, size, colour, text);
+            return;
+        }
+        self.scrolling.set(true);
+        let left = (r.x + margin) * self.unit;
+        let moved = marquee_offset(overflow, self.clock);
+        self.canvas.write_within(
+            self.font,
+            px_size,
+            left - moved,
+            (r.y + r.h / 2.0 + size * 0.32) * self.unit,
+            colour,
+            text,
+            (left, left + room),
+        );
+    }
+
     fn centred(&mut self, r: Rect, size: f32, colour: [u8; 4], text: &str) {
         let wide = width(self.font, size * self.unit, text) / self.unit;
         self.text(
@@ -278,7 +303,10 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
     let mut canvas = Canvas::new(size(WIDTH), size(HEIGHT), PAPER);
     let logo = logo.resized(size(380.0));
     canvas.lay(&logo, size(20.0), size(10.0));
+    launcher.scrolling.set(false);
     let mut pen = Pen {
+        clock: launcher.clock,
+        scrolling: &launcher.scrolling,
         canvas: &mut canvas,
         font,
         unit,
@@ -498,9 +526,7 @@ fn controls_page(pen: &mut Pen, launcher: &Launcher) {
             };
             pen.frame(at, 1.0, edge);
             let text = if on { "Press it".to_string() } else { shown };
-            let room = at.w - 8.0;
-            let text = fit(pen.font, 16.0 * pen.unit, room * pen.unit, &text);
-            pen.centred(at, 16.0, IVORY, &text);
+            pen.marquee(at, 4.0, 16.0, IVORY, &text);
         }
     }
     controller_drawing(pen, launcher);
@@ -604,8 +630,7 @@ fn rows_page(pen: &mut Pen, launcher: &Launcher, title: &str) {
         pen.fill(value_at(i), FIELD);
         pen.frame(value_at(i), 1.0, [0x3A, 0x3A, 0x3A, 255]);
         let text = value_text(*setting, settings, &launcher.monitors, &launcher.outputs);
-        let shown = fit(pen.font, 20.0 * pen.unit, 228.0 * pen.unit, &text);
-        pen.centred(value_at(i), 20.0, IVORY, &shown);
+        pen.marquee(value_at(i), 8.0, 20.0, IVORY, &text);
         if let Some(hint) = hint(*setting, launcher) {
             pen.line(420.0, top + 62.0, 15.0, 700.0, GREY, &hint);
         }
@@ -1016,5 +1041,31 @@ mod tests {
             value_text(Setting::AudioDevice, &s, &[], &there),
             "USB DAC (not connected)"
         );
+    }
+
+    #[test]
+    fn a_name_too_long_for_its_box_moves_and_a_short_one_stays() {
+        let Some(font) = font() else {
+            eprintln!("skipped: no system font");
+            return;
+        };
+        let data = scratch("marquee");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.tab = Tab::Display;
+        launcher.monitors = vec!["LG".to_string()];
+        let picture = |l: &Launcher| draw(l, &font, &logo(), 1.0).rgba;
+        let still = picture(&launcher);
+        assert!(!launcher.scrolling.get(), "short names do not scroll");
+        launcher.monitors =
+            vec!["A display with a very long name indeed (1920x1080, right of main)".to_string()];
+        launcher.prefs.settings.monitor = launcher.monitors.first().cloned();
+        launcher.clock = 0;
+        let at_start = picture(&launcher);
+        assert!(launcher.scrolling.get(), "a long name scrolls");
+        launcher.clock = 1200 + 1500;
+        let later = picture(&launcher);
+        assert_ne!(at_start, later, "the name has moved");
+        assert_ne!(still, at_start);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

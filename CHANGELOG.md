@@ -5,6 +5,9 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Launcher: screens with a name of their own are listed by the name alone; only screens called the same say where they
+  are ("LG FULL HD (left of main)"). A value too long for its box (selectors, key and button boxes) now runs back and
+  forth like a marquee so all of it can be read.
 - Fix: screens are listed with the name System Settings shows ("LG Ultra HD"), not winit's "Monitor #23304"; a new
   `displays` crate asks AppKit for it (postmortem 038).
 - Fix: on the Audio page the right arrow no longer stops at an output whose name appears twice, and the Display page

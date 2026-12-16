@@ -12,9 +12,10 @@ pub fn pick(screens: &[(u32, String)], id: u32) -> Option<String> {
 
 /// The name of the display `id` (winit's `native_id` of a monitor). It must be called from the main thread, which is
 /// where a window's events are handled; from any other it finds nothing.
-/// How a screen is listed: the system's name for it (winit's own where the system gives none), its size and its place.
-/// The player and the launcher both list screens with this, so that what is chosen in one is found by the other.
-pub fn describe(monitor: &winit::monitor::MonitorHandle) -> String {
+/// What a screen is listed by: the system's name for it (winit's own where the system gives none) and where it is. The
+/// player and the launcher both list screens from this through `settings::label_screens`, so that what is chosen in one
+/// is found by the other.
+pub fn info(monitor: &winit::monitor::MonitorHandle) -> (Option<String>, (i32, i32)) {
     #[cfg(target_os = "macos")]
     let named = {
         use winit::platform::macos::MonitorHandleExtMacOS;
@@ -22,12 +23,8 @@ pub fn describe(monitor: &winit::monitor::MonitorHandle) -> String {
     };
     #[cfg(not(target_os = "macos"))]
     let named = None;
-    let (size, at) = (monitor.size(), monitor.position());
-    settings::describe_screen(
-        named.or_else(|| monitor.name()),
-        (size.width, size.height),
-        (at.x, at.y),
-    )
+    let at = monitor.position();
+    (named.or_else(|| monitor.name()), (at.x, at.y))
 }
 
 #[cfg(target_os = "macos")]

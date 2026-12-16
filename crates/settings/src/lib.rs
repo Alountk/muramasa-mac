@@ -75,15 +75,11 @@ pub fn pick_named<T>(
         .map(|(_, item)| item)
 }
 
-/// The names screens are told apart by: what the system calls them, a number for one it gives no name, and a count
-/// after the second of two called the same. The player and the launcher both name the screens with this, so that a
-/// name chosen in one is found in the other.
-pub fn label_monitors(names: Vec<Option<String>>) -> Vec<String> {
+/// The names of a list of things told apart: a count after the second of two called the same, so that each can be
+/// chosen (the sound outputs of a Mac list the same name twice when one is on a display and its twin).
+pub fn label_unique(names: Vec<String>) -> Vec<String> {
     let mut labels: Vec<String> = Vec::new();
-    for (at, name) in names.into_iter().enumerate() {
-        let base = name
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| format!("Display {}", at + 1));
+    for base in names {
         // The first of a name keeps it; a later one gets the first count that no label has yet.
         let mut label = base.clone();
         let mut count = 1;
@@ -96,44 +92,63 @@ pub fn label_monitors(names: Vec<Option<String>>) -> Vec<String> {
     labels
 }
 
-/// The names of a list of things told apart: a count after the second of two called the same, so that each can be
-/// chosen (the sound outputs of a Mac list the same name twice when one is on a display and its twin).
-pub fn label_unique(names: Vec<String>) -> Vec<String> {
-    label_monitors(names.into_iter().map(Some).collect())
+/// Where a screen is from the main one, whose top left corner is the origin the system counts from.
+pub fn place_of(position: (i32, i32)) -> String {
+    let mut parts = Vec::new();
+    match position.0.signum() {
+        1 => parts.push("right of main"),
+        -1 => parts.push("left of main"),
+        _ => {}
+    }
+    match position.1.signum() {
+        1 => parts.push("below main"),
+        -1 => parts.push("above main"),
+        _ => {}
+    }
+    if parts.is_empty() {
+        "main".to_string()
+    } else {
+        parts.join(", ")
+    }
 }
 
-/// What tells a screen apart in a list: its name, its size in pixels and where it is from the main screen (whose top
-/// left corner is the origin the system counts from).
-pub fn describe_screen(name: Option<String>, size: (u32, u32), position: (i32, i32)) -> String {
-    let name = name
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "Display".to_string());
-    let (x, y) = position;
-    let place = match (x.signum(), y.signum()) {
-        (0, 0) => "main".to_string(),
-        (h, v) => {
-            let mut parts = Vec::new();
-            match h {
-                1 => parts.push("right of main"),
-                -1 => parts.push("left of main"),
-                _ => {}
+/// The names screens are chosen by: what the system calls them, and only for those called the same, where each is
+/// ("LG FULL HD (left of main)"). A screen the system gives no name is "Display". The player and the launcher both
+/// name the screens with this, so that a name chosen in one is found in the other.
+pub fn label_screens(screens: Vec<(Option<String>, (i32, i32))>) -> Vec<String> {
+    let bases: Vec<String> = screens
+        .iter()
+        .map(|(name, _)| {
+            name.clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "Display".to_string())
+        })
+        .collect();
+    let told: Vec<String> = bases
+        .iter()
+        .zip(&screens)
+        .map(|(base, (_, at))| {
+            if bases.iter().filter(|other| *other == base).count() > 1 {
+                format!("{base} ({})", place_of(*at))
+            } else {
+                base.clone()
             }
-            match v {
-                1 => parts.push("below main"),
-                -1 => parts.push("above main"),
-                _ => {}
-            }
-            parts.join(", ")
-        }
-    };
-    format!("{name} ({}x{}, {place})", size.0, size.1)
+        })
+        .collect();
+    label_unique(told)
 }
 
-/// The screen called `wanted` among `screens` (each with the name the system gives it, if any), told apart as
-/// [`label_monitors`] does.
-pub fn pick_screen<T>(screens: Vec<(Option<String>, T)>, wanted: Option<&str>) -> Option<T> {
-    let (names, items): (Vec<_>, Vec<_>) = screens.into_iter().unzip();
-    pick_named(label_monitors(names).into_iter().zip(items), wanted)
+/// The screen called `wanted` among `screens` (each with the name the system gives it, if any, and where it is),
+/// named as [`label_screens`] does.
+pub fn pick_screen<T>(
+    screens: Vec<(Option<String>, (i32, i32), T)>,
+    wanted: Option<&str>,
+) -> Option<T> {
+    let (infos, items): (Vec<_>, Vec<_>) = screens
+        .into_iter()
+        .map(|(name, at, item)| ((name, at), item))
+        .unzip();
+    pick_named(label_screens(infos).into_iter().zip(items), wanted)
 }
 
 /// The choice after (`up`) or before `current` in the list `options`, going round: none (the system's own) comes
@@ -492,21 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn screens_are_named_apart_even_when_the_system_names_them_alike_or_not_at_all() {
-        assert_eq!(
-            label_monitors(vec![
-                Some("DELL".into()),
-                None,
-                Some("DELL".into()),
-                Some("DELL".into())
-            ]),
-            ["DELL", "Display 2", "DELL (2)", "DELL (3)"]
-        );
-        assert_eq!(label_monitors(vec![Some(String::new())]), ["Display 1"]);
-        assert!(label_monitors(vec![]).is_empty());
-    }
-
-    #[test]
     fn a_choice_steps_round_the_list_with_the_systems_own_before_the_first() {
         let list = names(&["A", "B"]);
         assert_eq!(step_choice(&None, &list, true).as_deref(), Some("A"));
@@ -532,47 +532,9 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_wanted_is_found_by_the_name_it_was_listed_with() {
-        let screens = || {
-            vec![
-                (Some("DELL".to_string()), 'a'),
-                (None, 'b'),
-                (Some("DELL".to_string()), 'c'),
-            ]
-        };
-        assert_eq!(pick_screen(screens(), Some("DELL")), Some('a'));
-        assert_eq!(pick_screen(screens(), Some("DELL (2)")), Some('c'));
-        assert_eq!(pick_screen(screens(), Some("Display 2")), Some('b'));
-        assert_eq!(pick_screen(screens(), Some("gone")), None);
-        assert_eq!(pick_screen(screens(), None), None);
-    }
-
-    #[test]
     fn two_things_called_the_same_are_told_apart() {
         let names = ["LG", "Mac", "LG"].map(String::from).to_vec();
         assert_eq!(label_unique(names), ["LG", "Mac", "LG (2)"]);
-    }
-
-    #[test]
-    fn a_screen_is_described_by_its_name_size_and_place() {
-        let d = |name: Option<&str>, size, at| describe_screen(name.map(String::from), size, at);
-        assert_eq!(
-            d(Some("LG FULL HD"), (1920, 1080), (0, 0)),
-            "LG FULL HD (1920x1080, main)"
-        );
-        assert_eq!(
-            d(Some("LG FULL HD"), (1920, 1080), (3008, 0)),
-            "LG FULL HD (1920x1080, right of main)"
-        );
-        assert_eq!(
-            d(Some("LG Ultra HD"), (3840, 2160), (-3840, -100)),
-            "LG Ultra HD (3840x2160, left of main, above main)"
-        );
-        assert_eq!(
-            d(None, (1280, 720), (0, 1080)),
-            "Display (1280x720, below main)"
-        );
-        assert_eq!(d(Some(""), (1280, 720), (0, 0)), "Display (1280x720, main)");
     }
 
     #[test]
@@ -614,5 +576,85 @@ mod tests {
         let crlf = Settings::parse("monitor=Studio\r\naudio_device=\r\n");
         assert_eq!(crlf.monitor.as_deref(), Some("Studio"));
         assert_eq!(crlf.audio_device, None);
+    }
+
+    #[test]
+    fn a_screen_with_a_name_of_its_own_is_listed_by_the_name_alone() {
+        let screens = vec![
+            (Some("LG Ultra HD".to_string()), (0, 0)),
+            (Some("Built-in".to_string()), (5120, 0)),
+        ];
+        assert_eq!(label_screens(screens), ["LG Ultra HD", "Built-in"]);
+    }
+
+    #[test]
+    fn screens_called_the_same_say_where_they_are_and_only_those() {
+        let screens = vec![
+            (Some("LG Ultra HD".to_string()), (0, 0)),
+            (Some("LG FULL HD".to_string()), (5120, 0)),
+            (Some("LG FULL HD".to_string()), (-1920, 0)),
+        ];
+        assert_eq!(
+            label_screens(screens),
+            [
+                "LG Ultra HD",
+                "LG FULL HD (right of main)",
+                "LG FULL HD (left of main)"
+            ]
+        );
+        // Alike and one of them the main one.
+        let two = vec![
+            (Some("Dell".to_string()), (0, 0)),
+            (Some("Dell".to_string()), (0, -1080)),
+        ];
+        assert_eq!(label_screens(two), ["Dell (main)", "Dell (above main)"]);
+    }
+
+    #[test]
+    fn a_screen_with_no_name_is_a_display_and_one_alike_in_the_same_place_gets_a_count() {
+        let screens = vec![
+            (None, (0, 0)),
+            (Some(String::new()), (1, 1)),
+            (None, (1, 1)),
+        ];
+        assert_eq!(
+            label_screens(screens),
+            [
+                "Display (main)",
+                "Display (right of main, below main)",
+                "Display (right of main, below main) (2)"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_screen_wanted_is_found_by_the_label_it_was_listed_with() {
+        let screens = || {
+            vec![
+                (Some("DELL".to_string()), (0, 0), 'a'),
+                (Some("Mac".to_string()), (1, 0), 'b'),
+                (Some("DELL".to_string()), (-1, 0), 'c'),
+            ]
+        };
+        assert_eq!(pick_screen(screens(), Some("DELL (main)")), Some('a'));
+        assert_eq!(
+            pick_screen(screens(), Some("DELL (left of main)")),
+            Some('c')
+        );
+        assert_eq!(pick_screen(screens(), Some("Mac")), Some('b'));
+        assert_eq!(
+            pick_screen(screens(), Some("DELL")),
+            None,
+            "alike ones are not told by the bare name"
+        );
+        assert_eq!(pick_screen(screens(), None), None);
+    }
+
+    #[test]
+    fn where_a_screen_is_is_said_from_the_main_one() {
+        assert_eq!(place_of((0, 0)), "main");
+        assert_eq!(place_of((3008, 0)), "right of main");
+        assert_eq!(place_of((-3840, -100)), "left of main, above main");
+        assert_eq!(place_of((0, 1080)), "below main");
     }
 }

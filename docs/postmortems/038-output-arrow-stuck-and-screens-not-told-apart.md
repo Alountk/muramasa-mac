@@ -26,6 +26,9 @@ nothing about which is where.
   programs list screens through `displays::describe`. Checked on this Mac: the log now reads "LG Ultra HD (5120x2880,
   main)", "LG FULL HD (1) (1920x1080, right of main)", "LG FULL HD (2) (1920x1080, left of main)".
 
+- Listing every screen with its size and place made the names long; now only screens called the same add where they
+  are (`settings::label_screens`), and a name that still does not fit scrolls (`paint::marquee_offset`).
+
 ## So that it does not happen again
 
 - A test steps the right arrow through a list with a repeated name and expects every output once, then the system's

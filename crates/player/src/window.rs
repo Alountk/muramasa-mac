@@ -903,7 +903,12 @@ fn chosen_screen(
     all: impl Iterator<Item = winit::monitor::MonitorHandle>,
     wanted: Option<&str>,
 ) -> Option<winit::monitor::MonitorHandle> {
-    let screens = all.map(|m| (Some(displays::describe(&m)), m)).collect();
+    let screens = all
+        .map(|m| {
+            let (name, at) = displays::info(&m);
+            (name, at, m)
+        })
+        .collect();
     settings::pick_screen(screens, wanted)
 }
 
