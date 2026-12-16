@@ -22,6 +22,8 @@ app="$stage"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/player "$app/Contents/MacOS/player"
 cp target/release/launcher "$app/Contents/MacOS/launcher"
+# The licence of the brush font built into the player goes with every copy of it.
+cp crates/player/assets/YujiBoku-OFL.txt "$app/Contents/Resources/"
 
 # The icon (made by scripts/make-app-icon.swift from the logo): the project's own picture, at the sizes macOS asks for.
 icons="$(mktemp -d)/MuramasaMac.iconset"

@@ -32,6 +32,13 @@ fn memory_with_atlas() -> Memory {
             }
         }
     }
+    // The dark rim of the serif; the brush font has none.
+    for y in 0..7 {
+        for x in 13..19 {
+            let at = ((32 + y) * 1024 + 9 * 32 + x) * 4;
+            rgba[at..at + 4].copy_from_slice(&[0, 0, 0, 255]);
+        }
+    }
     let mut memory = Memory::default();
     memory.map(ADDRESS, 4 << 20).unwrap();
     memory.write(ADDRESS, &rgba).unwrap();

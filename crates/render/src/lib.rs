@@ -16,10 +16,10 @@ mod sharp;
 mod texture;
 
 #[doc(hidden)]
-pub use font::{is_font_atlas, redraw_font_atlas, Font};
+pub use font::{is_brush_atlas, is_font_atlas, redraw_brush_atlas, redraw_font_atlas, Font};
 pub use lettering::{is_lettering, redraw_lettering};
 pub use pack::replace_textures_from;
-pub use sharp::{sharpen_text_with, show_sharp_text};
+pub use sharp::{sharpen_brush_with, sharpen_text_with, show_sharp_text};
 
 /// Calls `draw(n, strip)` for every `size`-byte strip of `pixels` (the last may be shorter), sharing the strips among
 /// the processor's cores.

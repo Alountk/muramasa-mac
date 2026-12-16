@@ -4,10 +4,15 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::{is_font_atlas, is_lettering, redraw_font_atlas, redraw_lettering, Font, Texture};
+use crate::{
+    is_brush_atlas, is_font_atlas, is_lettering, redraw_brush_atlas, redraw_font_atlas,
+    redraw_lettering, Font, Texture,
+};
 
 /// The font installed with [`sharpen_text_with`].
 static FONT: OnceLock<Font> = OnceLock::new();
+/// The font installed with [`sharpen_brush_with`].
+static BRUSH: OnceLock<Font> = OnceLock::new();
 /// Whether the installed font is in use ([`show_sharp_text`]), and how many times that has changed.
 static SHOWN: AtomicBool = AtomicBool::new(true);
 static CHANGES: AtomicU64 = AtomicU64::new(0);
@@ -26,6 +31,12 @@ type Key = (u64, usize, usize);
 /// The first call wins.
 pub fn sharpen_text_with(font: Font) {
     let _ = FONT.set(font);
+}
+
+/// The game's brush font is drawn with `font`. Without one it is only enlarged. As [`sharpen_text_with`], which
+/// switches the redrawing on; the first call wins.
+pub fn sharpen_brush_with(font: Font) {
+    let _ = BRUSH.set(font);
 }
 
 /// Switches the redrawn text on or off while the game runs (it is on once a font is installed). Textures decoded
@@ -51,8 +62,9 @@ pub(crate) fn sharpened(texture: Texture) -> Texture {
     let Some(font) = FONT.get().filter(|_| is_on()) else {
         return texture;
     };
-    let serif = is_font_atlas(&texture);
-    if !serif && !is_lettering(&texture) {
+    let brush = is_brush_atlas(&texture);
+    let serif = !brush && is_font_atlas(&texture);
+    if !brush && !serif && !is_lettering(&texture) {
         return texture;
     }
     let pixels = crate::texture::fingerprint(&texture.rgba);
@@ -65,7 +77,9 @@ pub(crate) fn sharpened(texture: Texture) -> Texture {
             ..big.clone()
         };
     }
-    let big = if serif {
+    let big = if brush {
+        redraw_brush_atlas(&texture, BRUSH.get())
+    } else if serif {
         redraw_font_atlas(&texture, Some(font))
     } else {
         redraw_lettering(&texture)

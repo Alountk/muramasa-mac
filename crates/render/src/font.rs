@@ -1,4 +1,4 @@
-//! The game's serif font, redrawn.
+//! The game's fonts, redrawn.
 //!
 //! Descriptions, statistics and dialogue are drawn one quad per character from a 1024 x 1024 atlas of 32 x 32 texel
 //! cells, 32 to a row; the Latin characters come in blocks of seven rows (codes 32 to 255) at the top, twice. A
@@ -6,6 +6,9 @@
 //! coordinates as fractions, so an atlas four times the size drops in without touching them: the Latin cells are drawn
 //! again from a font of the user's system, each glyph fitted to the box the original filled (so the game's spacing
 //! stays right), and every other cell is enlarged from its own texels.
+//!
+//! The brush font of the menus is laid out the same way, but has no dark rim (the game draws its shadow). Its Latin
+//! cells are drawn from a brush font in white, and the rest as brush lettering ([`crate::lettering`]).
 
 use std::sync::OnceLock;
 
@@ -27,6 +30,9 @@ const INK: u32 = 115 * 255;
 /// The dark rim of a redrawn glyph, in texels of the big atlas: solid this far out, then fading over `GLOW`.
 const RIM: f32 = 3.0;
 const GLOW: f32 = 8.0;
+
+/// How far a brush glyph is thickened on every side, in texels of the big atlas: the game's strokes are heavy.
+const BOLD: isize = 3;
 
 /// A font the Latin cells are drawn with.
 pub struct Font(FontVec);
@@ -109,6 +115,21 @@ pub fn is_font_atlas(texture: &Texture) -> bool {
         && m.height() >= 12
         && underscore.height() <= 6
         && underscore.top >= 18
+}
+
+/// Whether the texture is the brush font's atlas: laid out as [`is_font_atlas`] says, with nothing dark in it.
+pub fn is_brush_atlas(texture: &Texture) -> bool {
+    if !is_font_atlas(texture) {
+        return false;
+    }
+    let (mut visible, mut dark) = (0usize, 0usize);
+    for p in texture.rgba.chunks_exact(4) {
+        if p[3] > 16 {
+            visible += 1;
+            dark += usize::from(p[..3].iter().all(|&c| c < 60));
+        }
+    }
+    dark * 50 < visible
 }
 
 /// The character a cell of a Latin block holds: codes 32 to 255, with Windows-1252 in 128 to 159.
@@ -320,6 +341,57 @@ fn redraw_row(texture: &Texture, font: Option<&Font>, row: usize, strip: &mut [u
             strip[at..at + BIG_CELL * 4].copy_from_slice(line.as_flattened());
         }
     }
+}
+
+/// The brush atlas at four times its size. `texture` must be one [`is_brush_atlas`] accepts. Without a font (or for
+/// a character it lacks) a cell is brush lettering like the rest of the atlas.
+pub fn redraw_brush_atlas(texture: &Texture, font: Option<&Font>) -> Texture {
+    let big = crate::redraw_lettering(texture);
+    let Some(font) = font else {
+        return big;
+    };
+    let mut rgba = big.rgba.to_vec();
+    crate::parallel_strips(&mut rgba, big.width * BIG_CELL * 4, |row, strip| {
+        for column in 0..COLUMNS {
+            let Some(cover) = ink_box(texture, column, row).and_then(|ink| {
+                let c = shown_character(texture, column, row, ink)?;
+                Some(thickened(&glyph(font, c, ink)?))
+            }) else {
+                continue;
+            };
+            for (y, line) in cover.chunks_exact(BIG_CELL).enumerate() {
+                let at = (y * big.width + column * BIG_CELL) * 4;
+                for (out, &c) in strip[at..at + BIG_CELL * 4].chunks_exact_mut(4).zip(line) {
+                    out.copy_from_slice(&[255, 255, 255, (c * 255.0).round() as u8]);
+                }
+            }
+        }
+    });
+    Texture {
+        rgba: rgba.into(),
+        ..big
+    }
+}
+
+/// A big cell's coverage with every stroke [`BOLD`] thicker.
+fn thickened(cover: &[f32]) -> Vec<f32> {
+    let side = BIG_CELL as isize;
+    (0..side * side)
+        .map(|at| {
+            let (x, y) = (at % side, at / side);
+            let mut most = 0.0f32;
+            for dy in -BOLD..=BOLD {
+                for dx in -BOLD..=BOLD {
+                    let (nx, ny) = (x + dx, y + dy);
+                    let near = dx * dx + dy * dy <= BOLD * BOLD;
+                    if near && nx >= 0 && ny >= 0 && nx < side && ny < side {
+                        most = most.max(cover[(ny * side + nx) as usize]);
+                    }
+                }
+            }
+            most
+        })
+        .collect()
 }
 
 /// The atlas at four times its size. `texture` must be one [`is_font_atlas`] accepts. Without a font (or for a
