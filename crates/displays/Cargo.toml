@@ -1,0 +1,16 @@
+[package]
+name = "displays"
+version = "0.0.1"
+description = "The names the system gives the screens (what System Settings shows), which winit does not give on macOS"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+winit = "0.30"
+settings = { path = "../settings" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSScreen"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSDictionary", "NSValue", "NSObject"] }

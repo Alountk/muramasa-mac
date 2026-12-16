@@ -5,6 +5,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Fix: screens are listed with the name System Settings shows ("LG Ultra HD"), not winit's "Monitor #23304"; a new
+  `displays` crate asks AppKit for it (postmortem 038).
 - Fix: on the Audio page the right arrow no longer stops at an output whose name appears twice, and the Display page
   lists screens with their size and place ("LG FULL HD (1920x1080, right of main)") so they can be told apart
   (postmortem 038).
