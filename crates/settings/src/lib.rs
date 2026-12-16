@@ -97,6 +97,39 @@ pub fn label_monitors(names: Vec<Option<String>>) -> Vec<String> {
     labels
 }
 
+/// The names of a list of things told apart: a count after the second of two called the same, so that each can be
+/// chosen (the sound outputs of a Mac list the same name twice when one is on a display and its twin).
+pub fn label_unique(names: Vec<String>) -> Vec<String> {
+    label_monitors(names.into_iter().map(Some).collect())
+}
+
+/// What tells a screen apart in a list: its name, its size in pixels and where it is from the main screen (whose top
+/// left corner is the origin the system counts from).
+pub fn describe_screen(name: Option<String>, size: (u32, u32), position: (i32, i32)) -> String {
+    let name = name
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Display".to_string());
+    let (x, y) = position;
+    let place = match (x.signum(), y.signum()) {
+        (0, 0) => "main".to_string(),
+        (h, v) => {
+            let mut parts = Vec::new();
+            match h {
+                1 => parts.push("right of main"),
+                -1 => parts.push("left of main"),
+                _ => {}
+            }
+            match v {
+                1 => parts.push("below main"),
+                -1 => parts.push("above main"),
+                _ => {}
+            }
+            parts.join(", ")
+        }
+    };
+    format!("{name} ({}x{}, {place})", size.0, size.1)
+}
+
 /// The screen called `wanted` among `screens` (each with the name the system gives it, if any), told apart as
 /// [`label_monitors`] does.
 pub fn pick_screen<T>(screens: Vec<(Option<String>, T)>, wanted: Option<&str>) -> Option<T> {
@@ -505,5 +538,47 @@ mod tests {
         assert_eq!(pick_screen(screens(), Some("Display 2")), Some('b'));
         assert_eq!(pick_screen(screens(), Some("gone")), None);
         assert_eq!(pick_screen(screens(), None), None);
+    }
+
+    #[test]
+    fn two_things_called_the_same_are_told_apart() {
+        let names = ["LG", "Mac", "LG"].map(String::from).to_vec();
+        assert_eq!(label_unique(names), ["LG", "Mac", "LG (2)"]);
+    }
+
+    #[test]
+    fn a_screen_is_described_by_its_name_size_and_place() {
+        let d = |name: Option<&str>, size, at| describe_screen(name.map(String::from), size, at);
+        assert_eq!(
+            d(Some("LG FULL HD"), (1920, 1080), (0, 0)),
+            "LG FULL HD (1920x1080, main)"
+        );
+        assert_eq!(
+            d(Some("LG FULL HD"), (1920, 1080), (3008, 0)),
+            "LG FULL HD (1920x1080, right of main)"
+        );
+        assert_eq!(
+            d(Some("LG Ultra HD"), (3840, 2160), (-3840, -100)),
+            "LG Ultra HD (3840x2160, left of main, above main)"
+        );
+        assert_eq!(
+            d(None, (1280, 720), (0, 1080)),
+            "Display (1280x720, below main)"
+        );
+        assert_eq!(d(Some(""), (1280, 720), (0, 0)), "Display (1280x720, main)");
+    }
+
+    #[test]
+    fn stepping_up_visits_every_output_even_when_two_are_called_the_same() {
+        // The right arrow once stopped at the first of two "LG FULL HD" outputs.
+        let list = label_unique(["A", "LG", "LG", "B"].map(String::from).to_vec());
+        let mut at: Option<String> = None;
+        let mut seen = Vec::new();
+        for _ in 0..list.len() + 1 {
+            at = step_choice(&at, &list, true);
+            seen.push(at.clone());
+        }
+        let wanted: Vec<Option<String>> = list.iter().cloned().map(Some).chain([None]).collect();
+        assert_eq!(seen, wanted);
     }
 }

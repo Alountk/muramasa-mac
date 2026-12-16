@@ -53,8 +53,21 @@ impl App {
     /// The screens connected, named as the player names them.
     fn refresh_monitors(&mut self) {
         if let Some(window) = &self.window {
-            self.launcher.monitors =
-                settings::label_monitors(window.available_monitors().map(|m| m.name()).collect());
+            let described = window
+                .available_monitors()
+                .map(|m| {
+                    let (size, at) = (m.size(), m.position());
+                    Some(settings::describe_screen(
+                        m.name(),
+                        (size.width, size.height),
+                        (at.x, at.y),
+                    ))
+                })
+                .collect();
+            self.launcher.monitors = settings::label_monitors(described);
+            // The log says what the player will be told to choose from, for whoever cannot find a screen.
+            let log = self.launcher.settings_file().with_file_name("launcher.log");
+            play::note(&log, &format!("-- screens: {:?}", self.launcher.monitors));
         }
     }
 

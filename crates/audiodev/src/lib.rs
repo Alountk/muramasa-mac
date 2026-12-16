@@ -6,32 +6,34 @@ fn name_of(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| d.name().to_string())
 }
 
-/// The names of the outputs there are, the system's default first. An output whose name cannot be read is left out.
-pub fn names() -> Vec<String> {
+/// The outputs there are, each with the name it is chosen by: what the system calls it, with a count after the second
+/// of two called the same. An output whose name cannot be read is left out.
+fn outputs() -> Vec<(String, cpal::Device)> {
     let host = cpal::default_host();
-    let mut names: Vec<String> = host
+    let all: Vec<(String, cpal::Device)> = host
         .output_devices()
-        .map(|all| all.filter_map(|d| name_of(&d)).collect())
+        .map(|all| all.filter_map(|d| Some((name_of(&d)?, d))).collect())
         .unwrap_or_default();
-    if let Some(default) = host.default_output_device().and_then(|d| name_of(&d)) {
-        if let Some(at) = names.iter().position(|n| *n == default) {
-            names.swap(0, at);
-        }
-    }
-    names
+    let (names, devices): (Vec<_>, Vec<_>) = all.into_iter().unzip();
+    settings::label_unique(names)
+        .into_iter()
+        .zip(devices)
+        .collect()
+}
+
+/// The names of the outputs there are, told apart.
+pub fn names() -> Vec<String> {
+    outputs().into_iter().map(|(name, _)| name).collect()
 }
 
 /// The output called `wanted`, or the system's default when nothing is wanted. The flag is false when something was
 /// wanted and there is no such output, so that the default is what came instead.
 pub fn open(wanted: Option<&str>) -> Option<(cpal::Device, bool)> {
-    let host = cpal::default_host();
-    let chosen = host
-        .output_devices()
-        .ok()
-        .and_then(|all| settings::pick_named(all.filter_map(|d| Some((name_of(&d)?, d))), wanted));
-    match chosen {
+    match settings::pick_named(outputs(), wanted) {
         Some(device) => Some((device, true)),
-        None => host.default_output_device().map(|d| (d, wanted.is_none())),
+        None => cpal::default_host()
+            .default_output_device()
+            .map(|d| (d, wanted.is_none())),
     }
 }
 
@@ -49,6 +51,15 @@ mod tests {
         if let Some((_, found)) = open(None) {
             assert!(found, "no output wanted: the default is what is wanted");
         }
+    }
+
+    #[test]
+    fn no_two_outputs_listed_share_a_name() {
+        let names = names();
+        let mut sorted = names.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "{names:?}");
     }
 
     #[test]
