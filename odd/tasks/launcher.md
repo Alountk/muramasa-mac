@@ -19,8 +19,8 @@ Engram mirror (`odd/launcher/tasks`): pending (Engram write is ambiguous_project
 
 - T1 (S1, S2, S3): `launcher` crate: window, top tabs (layout B) and a Game page that chooses and checks the folder (`install::inspect`) and starts the player on Play. Inline. Done (#161). Also done after it: the add-on content (found in the game folder or chosen with Add-ons, #163), the lag alarm and the JIT by default (#162, #164) and "Report a problem" (#165), which was not in the first plan.
 - T2 (S2, S4): move the decrypt tool, M (move into the app) and T (translation) out of the player into the Game page. The player loses `setup`, `decrypt`, `moving`, `translation` and the `zip`/`oxidelta` dependencies. Inline. In slices: (a) `provision` crate holds `decrypt`, `moving`, `translation`, shared with the player for now (refactor/provision-crate); (b) the Game page runs them with buttons Decrypt, Move into the app and Add Spanish (feat/launcher-prepare-the-game); (c) the player drops its first-run screen, `setup` and the dependencies (feat/player-drops-first-run). Done.
-- T3 (S1): Display, Audio and Controls pages that read and write the settings file the in-game menu uses; the in-game menu is untouched. Inline. Done (feat/launcher-in-the-app).
-- T4 (S1): Save folder page. Inline. Done (feat/launcher-in-the-app).
+- T3 (S1): Display, Audio and Controls pages that read and write the settings file the in-game menu uses; the in-game menu is untouched. Inline. Pending: needs `menu::Settings` and `bindings` in a shared crate first.
+- T4 (S1): Save folder page. Inline. Pending.
 - T5 (S3): `scripts/bundle.sh` builds both executables, the launcher is `CFBundleExecutable`, the game still travels in `Contents/Resources/game`. Inline. Done (feat/launcher-in-the-app).
 
 ## Log
