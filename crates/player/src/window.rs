@@ -1100,7 +1100,7 @@ mod tests {
 
     /// The console's button a key stands for, with the keys as they come.
     fn button_for(key: KeyCode) -> u32 {
-        crate::bindings::Bindings::default().key(key)
+        settings::bindings::Bindings::default().key(key)
     }
 
     fn opens(key: KeyCode, held: u32) -> bool {
@@ -1381,7 +1381,7 @@ mod tests {
             return;
         };
         showing_a_picture(&mut app);
-        let start = crate::bindings::ACTIONS
+        let start = settings::bindings::ACTIONS
             .iter()
             .position(|(_, name, _)| *name == "start")
             .unwrap();

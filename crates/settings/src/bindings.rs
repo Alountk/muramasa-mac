@@ -1,8 +1,7 @@
 //! Which key and which button of a controller press each button of the console, as the user has set them. The
 //! settings menu has its own fixed keys, so no mapping can lock anybody out of it.
-use crate::drawing::Controller;
+use crate::{button, Controller};
 use gilrs::Button;
-use kernel::button;
 use winit::keyboard::KeyCode;
 
 /// What can be mapped: the console's button, its name in the settings file and on screen.
@@ -394,12 +393,12 @@ mod tests {
 
     #[test]
     fn a_file_giving_two_actions_one_key_gets_the_default_keys() {
-        let read = crate::menu::Settings::parse("key.cross=KeyZ\npad.l3=cross\n").bindings;
+        let read = crate::Settings::parse("key.cross=KeyZ\npad.l3=cross\n").bindings;
         assert_eq!(read.key(KeyCode::KeyZ), button::CIRCLE);
         assert_eq!(read.key(KeyCode::KeyX), button::CROSS);
         assert_eq!(read.pad(Button::LeftThumb), button::CROSS);
         // A swap, which reads as a clash until its second line, stays.
-        let swapped = crate::menu::Settings::parse("key.cross=KeyZ\nkey.circle=KeyX\n").bindings;
+        let swapped = crate::Settings::parse("key.cross=KeyZ\nkey.circle=KeyX\n").bindings;
         assert_eq!(swapped.key(KeyCode::KeyZ), button::CROSS);
     }
 
