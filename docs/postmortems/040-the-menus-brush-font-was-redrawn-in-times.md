@@ -13,3 +13,7 @@ Latin cells are drawn with Yuji Boku, shipped with the player, and the rest as b
 the serif.
 
 **Test:** `a_font_atlas_with_no_dark_rim_is_the_brush_font`, `the_brush_font_is_not_drawn_with_the_serif`.
+
+**Also found in review:** the app bundle did not carry the font's licence, which every copy of the font must. The
+bundle script copies it into `Contents/Resources`
+(`the_app_bundle_carries_the_brush_fonts_licence`).
