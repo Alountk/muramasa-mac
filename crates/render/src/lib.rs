@@ -10,6 +10,7 @@
 //! "texture times vertex colour times tint, alpha blended", because the GXP instruction encoding is not decoded.
 mod font;
 mod lettering;
+mod pack;
 mod png;
 mod sharp;
 mod texture;
@@ -17,6 +18,7 @@ mod texture;
 #[doc(hidden)]
 pub use font::{is_font_atlas, redraw_font_atlas, Font};
 pub use lettering::{is_lettering, redraw_lettering};
+pub use pack::replace_textures_from;
 pub use sharp::{sharpen_text_with, show_sharp_text};
 
 /// Calls `draw(n, strip)` for every `size`-byte strip of `pixels` (the last may be shorter), sharing the strips among

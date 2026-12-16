@@ -173,6 +173,11 @@ fn main() {
         sharpen_text(&file);
     }
 
+    // The player's own larger versions of the game's textures, when the folder beside the settings has any.
+    if let Some(file) = &settings_file {
+        render::replace_textures_from(&file.with_file_name("textures"));
+    }
+
     let worker = launch.map(|launch| {
         let (controls, quit, mailbox) = (controls.clone(), quit.clone(), mailbox.clone());
         let render = gpu_rx;
