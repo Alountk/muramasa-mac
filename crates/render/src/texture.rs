@@ -292,7 +292,8 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
         }
         let mark = memory.mark();
         let fingerprint = known.unwrap_or_else(|| fingerprint(data));
-        let texture = crate::sharp::sharpened(decode_uncached(words, memory)?);
+        let texture = replaced(words, fingerprint)
+            .or_else(|| Some(crate::sharp::sharpened(decode_uncached(words, memory)?)))?;
         let bytes = texture.rgba.len();
         if cache.bytes + bytes > cache_limit(crate::sharp::is_on()) {
             cache.entries.clear();
@@ -311,6 +312,18 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
             cache.bytes -= old.texture.rgba.len();
         }
         Some(texture)
+    })
+}
+
+/// The player's own version of the texture, when one is installed ([`crate::pack`]).
+fn replaced(words: [u32; 4], hash: u64) -> Option<Texture> {
+    let (w, h) = dimensions(words)?;
+    let (rgba, width, height) = crate::pack::replacement(hash, w, h)?;
+    Some(Texture {
+        width,
+        height,
+        rgba: rgba.into(),
+        linear: is_linear(words),
     })
 }
 
