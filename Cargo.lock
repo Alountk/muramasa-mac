@@ -1848,6 +1848,7 @@ version = "0.0.1"
 dependencies = [
  "gilrs",
  "objc2-game-controller",
+ "paint",
  "settings",
 ]
 
