@@ -5,6 +5,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Player: the names of blades, abilities and items, white letters with a black outline, are now enlarged with sharp
+  edges like the rest of the brush lettering.
 - Player: textures can be replaced by larger versions of the player's own, read from a `textures/` folder beside the
   settings (raw RGBA named by the hash of the game's bytes and both sizes). Nothing of the game is in the repository.
 - Launcher: once Spanish is installed, the Game page shows the translators' page under their names, as a link.

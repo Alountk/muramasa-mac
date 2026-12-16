@@ -1,7 +1,8 @@
 //! The game's brush lettering, enlarged.
 //!
 //! Titles, menu entries and the large kanji are pictures: white shapes whose outline lives in the alpha channel,
-//! packed into atlases made for a 960 x 544 screen. In a window several times that, plain filtering blurs them. So the
+//! some with a black line drawn round them (the names of blades and abilities), packed into atlases made for a
+//! 960 x 544 screen. In a window several times that, plain filtering blurs them. So the
 //! alpha is enlarged four times (Catmull-Rom) and its edge made steeper. It is not smoothed and cut at a level: that
 //! looks cleaner on the large kanji but erases the thin strokes of the small words. Where the original has no hard
 //! edge (a glow, a fade) the plain enlargement is kept.
@@ -15,29 +16,41 @@ const SIDES: std::ops::RangeInclusive<usize> = 256..=1024;
 /// strokes gain weight and do not lose it.
 const STEEPER: f32 = 1.7;
 const HALF: f32 = 0.45;
+/// How much steeper the line between a letter and its black outline is made.
+const CONTRAST: f32 = 2.0;
 /// A tile is the unit of work, in texels of the original.
 const TILE: usize = 32;
 
-/// Whether the texture is brush lettering: of a fair size, partly empty, all but white where it is not, and mostly
-/// solid there (a glow is faint nearly everywhere).
+/// Whether the texture is brush lettering: of a fair size, partly empty and, where it is not, either all but white and
+/// mostly solid (a glow is faint nearly everywhere), or white with black round it.
 pub fn is_lettering(texture: &Texture) -> bool {
     let (w, h) = (texture.width, texture.height);
     if !SIDES.contains(&w) || !SIDES.contains(&h) || texture.rgba.len() != w * h * 4 {
         return false;
     }
-    let (mut visible, mut white, mut solid) = (0usize, 0usize, 0usize);
+    let (mut visible, mut white, mut black, mut grey, mut solid) = (0usize, 0, 0, 0, 0);
     for p in texture.rgba.chunks_exact(4) {
         if p[3] > 16 {
             visible += 1;
             white += usize::from(p[..3].iter().all(|&c| c > 230));
+            black += usize::from(p[..3].iter().all(|&c| c < 60));
+            grey += usize::from(is_grey(p));
             solid += usize::from(p[3] > 200);
         }
     }
     let all = w * h;
-    visible * 20 >= all
-        && visible * 10 <= all * 9
-        && white * 100 >= visible * 98
-        && solid * 100 >= visible * 45
+    let plain = white * 100 >= visible * 98 && solid * 100 >= visible * 45;
+    // Much of the in-between is the softening of the line between the two.
+    let outlined = grey * 100 >= visible * 98
+        && white * 100 >= visible * 15
+        && black * 100 >= visible * 15
+        && (white + black) * 100 >= visible * 50
+        && solid * 100 >= visible * 70;
+    visible * 20 >= all && visible * 10 <= all * 9 && (plain || outlined)
+}
+
+fn is_grey(p: &[u8]) -> bool {
+    p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) <= 16
 }
 
 /// The Catmull-Rom weights of the four texels around a point `t` of the way from the second to the third.
@@ -113,7 +126,7 @@ fn hardness(texture: &Texture, x: isize, y: isize) -> f32 {
 }
 
 /// The colour at a pixel of the result: that of the texels around, each counting as much as it shows (white where
-/// none does).
+/// none does). Between white and black the change is made steeper, as the edge is.
 fn colour(texture: &Texture, x: usize, y: usize) -> [u8; 3] {
     let (ix, fx) = source(x as isize);
     let (iy, fy) = source(y as isize);
@@ -137,7 +150,12 @@ fn colour(texture: &Texture, x: usize, y: usize) -> [u8; 3] {
         }
     }
     if total > 0.0 {
-        sum.map(|c| (c / total).round() as u8)
+        let mixed = sum.map(|c| (c / total).round() as u8);
+        if is_grey(&mixed) {
+            mixed.map(|c| ((f32::from(c) - 127.5) * CONTRAST + 127.5).clamp(0.0, 255.0) as u8)
+        } else {
+            mixed
+        }
     } else {
         [255; 3]
     }
