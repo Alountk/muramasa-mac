@@ -1,0 +1,14 @@
+[package]
+name = "pads"
+version = "0.0.1"
+description = "Game controllers: what is pressed on them, read through gilrs and, for an Xbox pad on macOS, the system's own framework. Shared by the player and the launcher"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+gilrs = "0.11"
+settings = { path = "../settings" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-game-controller = "0.3"

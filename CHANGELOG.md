@@ -5,6 +5,9 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-16
 
+- Launcher: the Controls page shows the controller's buttons beside each key, with the names of the controller connected
+  (PlayStation or Xbox), and rebinds them: click the box, press the button. Reading the controllers (gilrs, and the
+  system's framework for an Xbox pad on macOS) moved to a `pads` crate shared with the player.
 - Launcher: the Controls page rebinds the keyboard keys (click a key, press the new one; Esc cancels; Restore
   defaults), and the Save Folder page shows where the saves are, what they hold and opens the folder in Finder. The save
   folder rule (`MURAMASA_SAVEDATA`, else `~/.muramasa-rust/savedata`) is now one function shared by the player and the

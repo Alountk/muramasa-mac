@@ -68,6 +68,16 @@ impl Prefs {
         bound
     }
 
+    /// Makes `pad` the controller's button for the action `action` and saves. False for a button that cannot be
+    /// mapped, or that is another action's only one.
+    pub fn bind_pad(&mut self, action: usize, pad: gilrs::Button) -> bool {
+        let bound = self.settings.bindings.bind_pad(action, pad);
+        if bound {
+            self.save();
+        }
+        bound
+    }
+
     /// Puts the keys and buttons back to what they were at the start, and saves.
     pub fn restore_controls(&mut self) {
         self.settings.bindings = settings::bindings::Bindings::default();
@@ -242,6 +252,25 @@ mod tests {
         let on_disk = saved(&file);
         assert_eq!(on_disk.bindings, Settings::default().bindings);
         assert_eq!(on_disk.volume, FULL_VOLUME - 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_controller_button_given_to_an_action_is_saved_and_one_that_cannot_be_is_not() {
+        use settings::bindings::ACTIONS;
+        use settings::button;
+        let dir = scratch("bind-pad");
+        let file = dir.join("settings.txt");
+        let mut prefs = Prefs::load(file.clone());
+        let action = |name: &str| ACTIONS.iter().position(|(_, n, _)| *n == name).unwrap();
+        assert!(prefs.bind_pad(action("square"), gilrs::Button::South));
+        let on_disk = saved(&file).bindings;
+        assert_eq!(on_disk.pad(gilrs::Button::South), button::SQUARE);
+        // What South pressed goes to the button square had.
+        assert_eq!(on_disk.pad(gilrs::Button::West), button::CROSS);
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(!prefs.bind_pad(action("square"), gilrs::Button::Mode));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

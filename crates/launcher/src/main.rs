@@ -19,7 +19,7 @@ use view::Hit;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
@@ -39,6 +39,8 @@ struct App {
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     cursor: PhysicalPosition<f64>,
+    /// The controllers, looked at while the Controls page is shown.
+    pads: pads::Pads,
 }
 
 impl App {
@@ -82,7 +84,7 @@ impl App {
         let (x, y) = ((self.cursor.x / unit) as f32, (self.cursor.y / unit) as f32);
         let hit = view::hit(&self.launcher, x, y);
         // A click anywhere but on a key box gives up the wait for a key.
-        if !matches!(hit, Some(Hit::Bind(_))) {
+        if !matches!(hit, Some(Hit::Bind(_) | Hit::BindPad(_))) {
             self.launcher.rebinding = None;
         }
         match hit {
@@ -132,7 +134,14 @@ impl App {
                 }
             }
             Some(Hit::Adjust(setting, up)) => self.launcher.adjust(setting, up),
-            Some(Hit::Bind(action)) => self.launcher.rebind(action),
+            Some(Hit::Bind(action)) => self.launcher.rebind(action, false),
+            Some(Hit::BindPad(action)) => {
+                // What was pressed before the click is not the answer: only a press after it is.
+                self.pads.arm();
+                // Arming may have found a controller that connected since the last poll.
+                self.launcher.controller = self.pads.controller();
+                self.launcher.rebind(action, true);
+            }
             Some(Hit::Restore) => self.launcher.restore_controls(),
             Some(Hit::OpenSaves) => {
                 if let Some(folder) = self.launcher.savedata_to_open() {
@@ -217,6 +226,32 @@ impl App {
 }
 
 impl ApplicationHandler<Event> for App {
+    /// On the Controls page the controllers are looked at a few times a second: for which one is connected, and for
+    /// the button an action waits for. Anywhere else the window sleeps until something happens.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.launcher.tab != state::Tab::Controls || self.launcher.playing {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        let mut changed = false;
+        for button in self.pads.pressed() {
+            let waiting = self.launcher.rebinding.is_some();
+            self.launcher.capture_pad(button);
+            changed |= waiting;
+        }
+        let connected = self.pads.controller();
+        if connected != self.launcher.controller {
+            self.launcher.controller = connected;
+            changed = true;
+        }
+        if changed {
+            self.redraw();
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            std::time::Instant::now() + std::time::Duration::from_millis(40),
+        ));
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -269,6 +304,10 @@ impl ApplicationHandler<Event> for App {
                     && matches!(event.logical_key, Key::Named(NamedKey::Enter)) =>
             {
                 self.play();
+                self.redraw();
+            }
+            WindowEvent::Focused(false) => {
+                self.launcher.lose_focus();
                 self.redraw();
             }
             WindowEvent::CursorMoved { position, .. } => self.cursor = position,
@@ -404,6 +443,7 @@ fn main() {
         window: None,
         surface: None,
         cursor: PhysicalPosition::new(0.0, 0.0),
+        pads: pads::Pads::open(),
     };
     event_loop.run_app(&mut app).expect("the event loop");
 }

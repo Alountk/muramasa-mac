@@ -2,12 +2,12 @@
 //! The emulator thread prepares scenes and leaves the newest in a mailbox; nothing here waits for it.
 use crate::drawing::{self, Controller};
 use crate::menu::{Menu, Outcome, Press, Settings, MATCH_WINDOW};
-use crate::native_pad::{self, Snapshot};
 use crate::pad;
 use crate::Controls;
 use gilrs::{Axis, Button, EventType};
 use gpu::Gpu;
 use kernel::button;
+use pads::native_pad::{self, Snapshot};
 use render::{PreparedScene, HEIGHT, WIDTH};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};

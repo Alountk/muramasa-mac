@@ -13,6 +13,7 @@ render = { path = "../render" }
 sce = { path = "../sce" }
 gamedir = { path = "../gamedir" }
 settings = { path = "../settings" }
+pads = { path = "../pads" }
 paint = { path = "../paint" }
 gpu = { path = "../gpu" }
 wgpu = "30"
