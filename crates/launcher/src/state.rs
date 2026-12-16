@@ -349,7 +349,7 @@ impl Launcher {
         let Some(action) = action else {
             return false;
         };
-        std::mem::replace(&mut self.focus, Some(action)) != Some(action)
+        self.focus.replace(action) != Some(action)
     }
 
     /// The keys and buttons back to the defaults.
