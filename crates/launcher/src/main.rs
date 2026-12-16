@@ -20,7 +20,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 const SYSTEM_SERIF: &str = "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf";
@@ -80,7 +80,12 @@ impl App {
     fn click(&mut self) {
         let unit = f64::from(self.unit());
         let (x, y) = ((self.cursor.x / unit) as f32, (self.cursor.y / unit) as f32);
-        match view::hit(&self.launcher, x, y) {
+        let hit = view::hit(&self.launcher, x, y);
+        // A click anywhere but on a key box gives up the wait for a key.
+        if !matches!(hit, Some(Hit::Bind(_))) {
+            self.launcher.rebinding = None;
+        }
+        match hit {
             Some(Hit::Browse) => {
                 if self.launcher.working.is_some() {
                     return;
@@ -127,6 +132,8 @@ impl App {
                 }
             }
             Some(Hit::Adjust(setting, up)) => self.launcher.adjust(setting, up),
+            Some(Hit::Bind(action)) => self.launcher.rebind(action),
+            Some(Hit::Restore) => self.launcher.restore_controls(),
             Some(Hit::Tab(tab)) => self.launcher.tab = tab,
             None => {}
         }
@@ -235,6 +242,17 @@ impl ApplicationHandler<Event> for App {
             WindowEvent::RedrawRequested
             | WindowEvent::Resized(_)
             | WindowEvent::ScaleFactorChanged { .. } => {
+                self.redraw();
+            }
+            // An action of the Controls page waits for a key: whichever is pressed is its, Enter included.
+            WindowEvent::KeyboardInput { event, .. }
+                if self.launcher.rebinding.is_some()
+                    && event.state == ElementState::Pressed
+                    && !event.repeat =>
+            {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    self.launcher.capture_key(code);
+                }
                 self.redraw();
             }
             // Enter plays too, so that a short screen that cuts the window off still can.
