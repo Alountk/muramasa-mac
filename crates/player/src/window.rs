@@ -178,9 +178,7 @@ impl Graphics {
             config.format = plain;
         }
         config.present_mode = wgpu::PresentMode::Fifo;
-        if shot.is_some() {
-            config.usage |= wgpu::TextureUsages::COPY_SRC;
-        }
+        config.usage = surface_usage();
         surface.configure(&device, &config);
         let gpu = Arc::new(Gpu::new(device, queue, config.format));
         Ok(Graphics {
@@ -325,6 +323,11 @@ impl Graphics {
         ));
         self.window.request_redraw();
     }
+}
+
+/// How the window's picture is used: drawn on, and copied from so that a screenshot (F12) can read it back.
+fn surface_usage() -> wgpu::TextureUsages {
+    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
 }
 
 /// The file for a screenshot taken `secs` seconds after the epoch in `folder`: `screenshot-<secs>.png`, and with a
@@ -1719,6 +1722,13 @@ mod tests {
         assert_eq!(window_origin((2880, 100), 2.0), (1520.0, 130.0));
         assert_eq!(window_origin((0, 0), 2.0), (80.0, 80.0));
         assert_eq!(window_origin((-1920, 0), 1.0), (-1840.0, 80.0));
+    }
+
+    #[test]
+    fn the_window_picture_can_always_be_copied_for_a_screenshot() {
+        // F12 reads the surface back; without COPY_SRC wgpu panics and the game closes.
+        assert!(surface_usage().contains(wgpu::TextureUsages::COPY_SRC));
+        assert!(surface_usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT));
     }
 
     #[test]
