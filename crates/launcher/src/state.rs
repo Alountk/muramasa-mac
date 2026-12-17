@@ -1557,7 +1557,13 @@ mod tests {
 
     /// A pack `name` of one picture in the packs folder beside `settings`.
     fn make_pack(settings: &Path, name: &str) {
-        let from = scratch(&format!("pack-src-{name}"));
+        // Beside the settings, so that no two tests share the folder the pack is made from.
+        let from = settings
+            .parent()
+            .expect("a settings file has a folder")
+            .join(format!("pack-src-{name}"));
+        let _ = std::fs::remove_dir_all(&from);
+        std::fs::create_dir_all(&from).unwrap();
         std::fs::write(from.join("00000000000000ab_1x1_1x1.rgba"), [3u8; 4]).unwrap();
         let out = provision::texpack::folder(settings)
             .join(format!("{name}.{}", provision::texpack::EXTENSION));
