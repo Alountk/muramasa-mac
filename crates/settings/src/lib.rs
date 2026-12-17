@@ -206,6 +206,8 @@ pub struct Settings {
     pub sharp_text: bool,
     /// Takes effect at the next start.
     pub language: Language,
+    /// Whether the launcher asks GitHub for a newer version when it opens.
+    pub check_updates: bool,
     /// The keys and controller buttons of the console's.
     pub bindings: Bindings,
     /// The screen the game opens on, by its name; none is the system's choice.
@@ -238,6 +240,7 @@ impl Default for Settings {
             fullscreen: false,
             resolution: MATCH_WINDOW,
             sharp_text: true,
+            check_updates: true,
             language: Language::English,
             bindings: Bindings::default(),
             monitor: None,
@@ -282,6 +285,11 @@ impl Settings {
                         settings.sharp_text = v;
                     }
                 }
+                ("check_updates", v) => {
+                    if let Ok(v) = v.parse() {
+                        settings.check_updates = v;
+                    }
+                }
                 ("language", "en") => settings.language = Language::English,
                 ("language", "es") => settings.language = Language::Spanish,
                 // Names of devices are kept exactly as written (a name may begin or end with a space).
@@ -312,6 +320,7 @@ impl Settings {
             resolution,
             sharp_text,
             language,
+            check_updates,
             bindings,
             monitor,
             audio_device,
@@ -331,6 +340,9 @@ impl Settings {
         }
         if language != before.language {
             self.language = language;
+        }
+        if check_updates != before.check_updates {
+            self.check_updates = check_updates;
         }
         if bindings != before.bindings {
             self.bindings = bindings;
@@ -387,11 +399,12 @@ impl Settings {
                 .map_or(String::new(), |v| format!("{name}={v}\n"))
         };
         format!(
-            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\n{}{}{}{}",
+            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\ncheck_updates={}\n{}{}{}{}",
             self.volume,
             self.fullscreen,
             self.resolution,
             self.sharp_text,
+            self.check_updates,
             named("monitor", &self.monitor),
             named("audio_device", &self.audio_device),
             named("texture_pack", &self.texture_pack),
@@ -723,6 +736,28 @@ mod tests {
             (Some("Mac".to_string()), (1, 0)),
         ];
         assert_eq!(label_screens(one), ["Monitor (HDR)", "Mac"]);
+    }
+
+    #[test]
+    fn the_check_for_updates_is_on_until_the_player_turns_it_off() {
+        assert!(Settings::default().check_updates);
+        assert!(
+            Settings::parse("volume=5\n").check_updates,
+            "a file from before it keeps it on"
+        );
+        let off = Settings {
+            check_updates: false,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&off.to_text()), off);
+        assert!(!Settings::parse("check_updates=false\n").check_updates);
+        assert!(Settings::parse("check_updates=maybe\n").check_updates);
+        // One turned off in a session is saved; one left alone is not taken from the session.
+        let mut saved = Settings::default();
+        saved.take_changes(&Settings::default(), &off);
+        assert!(!saved.check_updates);
+        saved.take_changes(&off, &off);
+        assert!(!saved.check_updates);
     }
 
     #[test]

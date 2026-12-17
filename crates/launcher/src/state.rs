@@ -14,16 +14,18 @@ pub enum Tab {
     Display,
     Audio,
     Graphics,
+    Update,
     SaveFolder,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 7] = [
         Tab::Game,
         Tab::Controls,
         Tab::Display,
         Tab::Audio,
         Tab::Graphics,
+        Tab::Update,
         Tab::SaveFolder,
     ];
 
@@ -34,6 +36,7 @@ impl Tab {
             Tab::Display => "Display",
             Tab::Audio => "Audio",
             Tab::Graphics => "Graphics",
+            Tab::Update => "Update",
             Tab::SaveFolder => "Save Folder",
         }
     }
@@ -62,6 +65,19 @@ pub enum Work {
     Moving,
     Translating,
     Textures,
+    Updating,
+}
+
+/// What the launcher knows of newer versions of the application.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum News {
+    /// Nobody has asked yet.
+    Unknown,
+    Checking,
+    /// The version running is the newest.
+    Latest,
+    Newer(provision::update::Release),
+    Failed(String),
 }
 
 /// A piece of work for a thread: everything it needs, so that it touches no state of the launcher.
@@ -85,6 +101,11 @@ pub enum Job {
         source: PathBuf,
         destination: PathBuf,
         game: PathBuf,
+    },
+    /// Downloads the release and puts it in place of the application at `app`.
+    Install {
+        app: PathBuf,
+        release: provision::update::Release,
     },
     /// Takes the unpacked textures of the packs that are not chosen away (a pack's file keeps them) and unpacks the
     /// chosen one, `(pack file, folder)`, when its folder is not there.
@@ -154,6 +175,14 @@ pub struct Launcher {
     pub outputs: Vec<String>,
     /// The names of the texture packs, as the Graphics page last listed them.
     pub packs: Vec<String>,
+    /// What is known of newer versions.
+    pub news: News,
+    /// The version running.
+    pub version: String,
+    /// The application the launcher runs from, when it is a `.app`: the one an update replaces.
+    app: Option<PathBuf>,
+    /// Set when an update was installed: the application to open again before this one ends.
+    pub relaunch: Option<PathBuf>,
 }
 
 impl Launcher {
@@ -187,6 +216,12 @@ impl Launcher {
             monitors: Vec::new(),
             outputs: Vec::new(),
             packs: Vec::new(),
+            news: News::Unknown,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            app: std::env::current_exe()
+                .ok()
+                .and_then(|exe| provision::update::bundle_of(&exe)),
+            relaunch: None,
             settings_file,
         };
         if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
@@ -312,6 +347,65 @@ impl Launcher {
         (what == Setting::TexturePack)
             .then(|| self.textures_job(None))
             .flatten()
+    }
+
+    /// Whether the launcher looks for a newer version when it opens.
+    pub fn check_at_start(&self) -> bool {
+        self.prefs.settings.check_updates
+    }
+
+    /// Starts a look for a newer version; false when one is already under way.
+    pub fn begin_check(&mut self) -> bool {
+        if self.news == News::Checking {
+            return false;
+        }
+        self.news = News::Checking;
+        true
+    }
+
+    /// Takes what GitHub said of the newest release.
+    pub fn checked(&mut self, newest: Result<provision::update::Release, String>) {
+        self.news = match newest {
+            Ok(release) if provision::update::is_newer(&self.version, &release.version) => {
+                News::Newer(release)
+            }
+            Ok(_) => News::Latest,
+            Err(why) => News::Failed(why),
+        };
+    }
+
+    /// The newer release there is, when there is one.
+    pub fn newer(&self) -> Option<&provision::update::Release> {
+        match &self.news {
+            News::Newer(release) => Some(release),
+            _ => None,
+        }
+    }
+
+    /// The application the launcher runs from, when it is one that an update can replace.
+    pub fn app_path(&self) -> Option<&Path> {
+        self.app.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn set_app_for_test(&mut self, app: Option<PathBuf>) {
+        self.app = app;
+    }
+
+    /// Whether the newer release can be installed here: the program runs from a `.app` and nothing else is going on.
+    pub fn can_install(&self) -> bool {
+        self.newer().is_some() && self.app.is_some() && self.working.is_none() && !self.playing
+    }
+
+    /// The work of installing the newer release: it replaces the application, the game inside it goes along.
+    pub fn install_job(&mut self) -> Option<Job> {
+        if !self.can_install() {
+            return None;
+        }
+        let release = self.newer()?.clone();
+        let app = self.app.clone()?;
+        self.begin(Work::Updating, "Downloading the update…");
+        Some(Job::Install { app, release })
     }
 
     /// Lists the texture packs there are now.
@@ -684,6 +778,7 @@ impl Launcher {
                     Work::Moving => format!("Moving failed: {why}"),
                     Work::Translating => format!("The translation was not installed: {why}"),
                     Work::Textures => format!("The textures were not unpacked: {why}"),
+                    Work::Updating => format!("The update was not installed: {why}"),
                 });
             }
             (Work::Textures, Ok((_, note))) => {
@@ -691,6 +786,11 @@ impl Launcher {
                 // A choice that could not be saved is not applied when the game starts: that is what to say.
                 self.notice = self.prefs.failed.clone();
                 self.status = note.filter(|_| self.notice.is_none());
+            }
+            (Work::Updating, Ok((_, note))) => {
+                self.notice = None;
+                self.status = note;
+                self.relaunch = self.app.clone();
             }
             (Work::Translating, Ok(_)) => {
                 self.notice = None;
@@ -1735,5 +1835,118 @@ mod tests {
         assert!(done.result.is_ok());
         assert!(!stale.join("old.rgba").exists());
         assert!(stale.join("00000000000000ab_1x1_1x1.rgba").is_file());
+    }
+
+    fn release(version: &str) -> provision::update::Release {
+        provision::update::Release {
+            version: version.to_string(),
+            url: "https://github.com/x".to_string(),
+            size: 1,
+            sha256: "0".repeat(64),
+            page: provision::update::PAGE.to_string(),
+        }
+    }
+
+    #[test]
+    fn what_github_says_is_a_newer_version_only_when_it_is_newer_than_the_one_running() {
+        let mut launcher = Launcher::open(scratch("news").join("settings.txt"), None);
+        launcher.version = "0.1.0".to_string();
+        assert_eq!(launcher.news, News::Unknown);
+        assert!(launcher.begin_check());
+        assert!(!launcher.begin_check(), "one look at a time");
+        launcher.checked(Ok(release("0.1.0")));
+        assert_eq!(launcher.news, News::Latest);
+        launcher.checked(Ok(release("0.0.9")));
+        assert_eq!(
+            launcher.news,
+            News::Latest,
+            "an older release is not an update"
+        );
+        launcher.checked(Ok(release("0.2.0")));
+        assert_eq!(launcher.newer().map(|r| r.version.as_str()), Some("0.2.0"));
+        launcher.checked(Err("Could not reach GitHub".to_string()));
+        assert_eq!(
+            launcher.news,
+            News::Failed("Could not reach GitHub".to_string())
+        );
+        assert!(launcher.newer().is_none());
+    }
+
+    #[test]
+    fn an_update_installs_only_from_an_application_and_only_when_nothing_else_runs() {
+        let mut launcher = Launcher::open(scratch("install").join("settings.txt"), None);
+        launcher.version = "0.1.0".to_string();
+        launcher.checked(Ok(release("0.2.0")));
+        // Run from the source tree: there is no application to replace.
+        assert!(!launcher.can_install());
+        assert!(launcher.install_job().is_none());
+        let app = PathBuf::from("/Apps/Muramasa Mac.app");
+        launcher.set_app_for_test(Some(app.clone()));
+        launcher.working = Some(Work::Moving);
+        assert!(
+            launcher.install_job().is_none(),
+            "not while something else runs"
+        );
+        launcher.working = None;
+        launcher.playing = true;
+        assert!(launcher.install_job().is_none(), "not while the game runs");
+        launcher.playing = false;
+        let Some(Job::Install { app: at, release }) = launcher.install_job() else {
+            panic!("a job to install");
+        };
+        assert_eq!((at, release.version.as_str()), (app, "0.2.0"));
+        assert_eq!(launcher.working, Some(Work::Updating));
+        assert!(launcher
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("Downloading")));
+    }
+
+    #[test]
+    fn an_update_that_worked_opens_the_new_application_and_one_that_failed_says_why() {
+        let mut launcher = Launcher::open(scratch("updated").join("settings.txt"), None);
+        let app = PathBuf::from("/Apps/Muramasa Mac.app");
+        launcher.set_app_for_test(Some(app.clone()));
+        launcher.working = Some(Work::Updating);
+        launcher.finish(Done {
+            work: Work::Updating,
+            result: Err("The download failed: offline".to_string()),
+        });
+        assert_eq!(launcher.relaunch, None);
+        assert_eq!(launcher.working, None);
+        assert_eq!(
+            launcher.notice.as_deref(),
+            Some("The update was not installed: The download failed: offline")
+        );
+        launcher.working = Some(Work::Updating);
+        launcher.finish(Done {
+            work: Work::Updating,
+            result: Ok((
+                PathBuf::new(),
+                Some("Updated to 0.2.0. Opening it…".to_string()),
+            )),
+        });
+        assert_eq!(launcher.relaunch, Some(app));
+        assert_eq!(launcher.notice, None);
+    }
+
+    #[test]
+    fn the_look_for_updates_at_start_follows_the_setting() {
+        let data = scratch("check-start");
+        let settings = data.join("settings.txt");
+        let mut launcher = Launcher::open(settings.clone(), None);
+        assert!(launcher.check_at_start(), "on until it is turned off");
+        let changed = launcher
+            .prefs
+            .adjust(Setting::CheckUpdates, true, &Env::default());
+        assert!(changed);
+        assert!(!launcher.check_at_start());
+        assert!(std::fs::read_to_string(&settings)
+            .unwrap()
+            .contains("check_updates=false"));
+        assert!(
+            !Launcher::open(settings, None).check_at_start(),
+            "and it is kept"
+        );
     }
 }

@@ -12,6 +12,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 dest="${1:-dist}"
+# The launcher's version is the application's: the update page compares it with the releases'.
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/launcher/Cargo.toml | head -1)"
 app="$dest/Muramasa Mac.app"
 stage="$dest/.Muramasa Mac.app.new"
 cargo build --release -p player -p launcher
@@ -36,7 +38,7 @@ done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/MuramasaMac.icns"
 rm -rf "$(dirname "$icons")"
 
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -47,8 +49,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>launcher</string>
     <key>CFBundleIconFile</key><string>MuramasaMac</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>0.0.1</string>
-    <key>CFBundleShortVersionString</key><string>0.0.1</string>
+    <key>CFBundleVersion</key><string>${version}</string>
+    <key>CFBundleShortVersionString</key><string>${version}</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
