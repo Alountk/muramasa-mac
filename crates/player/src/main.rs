@@ -79,10 +79,9 @@ const MODULES: [&str; 5] = ["libc", "libfios2", "libult", "libface", "libsmart"]
 /// The exit code when the folder given with `--game=` does not hold a game the player can run.
 const NOT_A_GAME: i32 = 3;
 
-/// The folder an argument of the form `--game=<folder>` names.
+/// The folder an argument of the form `--game=<folder>` names; an empty one names no folder, which is no game.
 fn game_argument(arg: &str) -> Option<PathBuf> {
-    let folder = arg.strip_prefix("--game=")?;
-    (!folder.is_empty()).then(|| PathBuf::from(folder))
+    arg.strip_prefix("--game=").map(PathBuf::from)
 }
 
 fn main() {
@@ -1702,7 +1701,7 @@ mod tests {
             game_argument("--game=/Games/Muramasa Rebirth"),
             Some(PathBuf::from("/Games/Muramasa Rebirth"))
         );
-        assert_eq!(game_argument("--game="), None);
+        assert_eq!(game_argument("--game="), Some(PathBuf::new()));
         assert_eq!(game_argument("--game"), None);
         assert_eq!(game_argument("/path/to/eboot.elf"), None);
         assert_eq!(game_argument("--check"), None);
