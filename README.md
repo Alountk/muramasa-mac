@@ -7,6 +7,10 @@
 </p>
 
 <p align="center">
+  <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+</p>
+
+<p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Apple%20Silicon-3a5a8a">
   <img alt="Requires your own copy" src="https://img.shields.io/badge/requires-your%20own%20game%20copy-8a3a4a">
   <img alt="Status" src="https://img.shields.io/badge/status-pre--beta-c08a2a">
@@ -46,6 +50,7 @@
 - **Audio choices:** volume and the sound output.
 - **Saves, trophies and settings** kept in `~/.muramasa-rust/`, outside any game folder.
 - **As a Mac application:** `Muramasa Mac.app`, with the game movable inside it so that deleting the app deletes the program and the game (saves, trophies and settings stay in `~/.muramasa-rust/`).
+- **RecompLauncher:** every release carries `recomplauncher.json`, so [RecompLauncher](https://recomplauncher.com) can install it and start the game from your decrypted game folder (`docs/recomplauncher.md`).
 - **Spanish translation** from the Muramasa Team's patch, which you download yourself (see [Spanish](#spanish)).
 
 ## Screenshots
