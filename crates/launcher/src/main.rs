@@ -112,14 +112,23 @@ impl App {
                     self.launcher.choose(folder);
                 }
             }
-            Some(Hit::Addons) => {
+            Some(Hit::Dlc) => {
                 if self.launcher.working.is_some() {
                     return;
                 }
                 if let Some(folder) = choose_folder(
-                    "Choose the folder of the add-on content (the one holding OBOROMURAMASAPK1)",
+                    "Choose the folder of the DLC content (the one holding OBOROMURAMASAPK1)",
                 ) {
                     self.launcher.choose_addcont(folder);
+                }
+            }
+            Some(Hit::AddPack) => {
+                if self.launcher.working.is_some() {
+                    return;
+                }
+                if let Some(file) = choose_file("Choose the texture pack (a .muratex file)") {
+                    let job = self.launcher.add_pack(&file);
+                    self.start(job);
                 }
             }
             Some(Hit::Play) => self.play(),
@@ -149,7 +158,10 @@ impl App {
                     }
                 }
             }
-            Some(Hit::Adjust(setting, up)) => self.launcher.adjust(setting, up),
+            Some(Hit::Adjust(setting, up)) => {
+                let job = self.launcher.adjust(setting, up);
+                self.start(job);
+            }
             Some(Hit::Bind(action)) => self.launcher.rebind(action, false),
             Some(Hit::BindPad(action)) => {
                 // What was pressed before the click is not the answer: only a press after it is.
@@ -172,6 +184,7 @@ impl App {
                 match tab {
                     state::Tab::Display => self.refresh_monitors(),
                     state::Tab::Audio => self.launcher.outputs = audiodev::names(),
+                    state::Tab::Graphics => self.launcher.refresh_packs(),
                     _ => {}
                 }
             }

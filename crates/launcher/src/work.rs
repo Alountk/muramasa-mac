@@ -38,6 +38,46 @@ pub fn run(job: Job) -> Done {
                 (game, None)
             }),
         },
+        Job::Textures {
+            unpack,
+            remove,
+            adopt,
+            says,
+        } => Done {
+            work: Work::Textures,
+            result: textures(unpack, &remove, adopt)
+                .map(|()| (std::path::PathBuf::new(), Some(says))),
+        },
+    }
+}
+
+/// Takes the folders away (each only while its pack file is there to unpack it again), then unpacks the pack into its
+/// folder. A pack just added waits under another name until it has unpacked: then it takes its place among the packs,
+/// and if it did not unpack, what was there before is untouched.
+fn textures(
+    unpack: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    remove: &[(std::path::PathBuf, std::path::PathBuf)],
+    adopt: Option<(std::path::PathBuf, std::path::PathBuf)>,
+) -> Result<(), String> {
+    for (dir, pack) in remove {
+        if !pack.is_file() {
+            continue;
+        }
+        std::fs::remove_dir_all(dir)
+            .map_err(|e| format!("Could not remove {}: {e}", dir.display()))?;
+    }
+    let unpacked = match unpack {
+        Some((pack, folder)) => provision::texpack::unpack(&pack, &folder).map(|_| ()),
+        None => Ok(()),
+    };
+    match (unpacked, adopt) {
+        (Ok(()), Some((staged, pack))) => std::fs::rename(&staged, &pack)
+            .map_err(|e| format!("Could not keep the pack {}: {e}", pack.display())),
+        (Err(e), Some((staged, _))) => {
+            let _ = std::fs::remove_file(&staged);
+            Err(e)
+        }
+        (result, None) => result,
     }
 }
 
@@ -60,7 +100,9 @@ fn carry_addcont(
                 &settings.with_file_name("launcher.log"),
                 &format!("-- the add-on folder chosen could not be kept after the move: {e}"),
             );
-            let lost = format!("The add-on folder you chose could not be kept ({e}): choose it again with Add-ons.");
+            let lost = format!(
+                "The DLC folder you chose could not be kept ({e}): choose it again with DLC."
+            );
             Some(note.map_or(lost.clone(), |note| format!("{note} {lost}")))
         }
     }
@@ -130,10 +172,10 @@ mod tests {
         )
         .unwrap();
         assert!(
-            told.starts_with("The original stays. The add-on folder"),
+            told.starts_with("The original stays. The DLC folder"),
             "{told}"
         );
-        assert!(told.contains("choose it again with Add-ons"), "{told}");
+        assert!(told.contains("choose it again with DLC"), "{told}");
         // Where the settings can be written but the choice cannot be kept, the log says so too.
         let data = scratch("dlc-log");
         std::fs::create_dir_all(data.join("addcont.txt")).unwrap();

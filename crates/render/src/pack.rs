@@ -24,7 +24,13 @@ static PACK: OnceLock<Pack> = OnceLock::new();
 /// Textures decoded from here on are taken from `dir` when it holds a replacement for them. Call it before any texture
 /// is decoded; the first call wins. A folder that is not there replaces nothing.
 pub fn replace_textures_from(dir: &Path) {
-    let _ = PACK.set(Pack::read(dir));
+    replace_textures_from_all(&[dir.to_path_buf()]);
+}
+
+/// Like [`replace_textures_from`] for several folders: where two hold a replacement for the same texture, the one
+/// listed first is used.
+pub fn replace_textures_from_all(dirs: &[PathBuf]) {
+    let _ = PACK.set(Pack::read_all(dirs));
 }
 
 /// The installed replacement for the texture of `w` x `h` decoded from bytes with `hash`: its pixels and size.
@@ -33,17 +39,24 @@ pub(crate) fn replacement(hash: u64, w: usize, h: usize) -> Option<(Vec<u8>, usi
 }
 
 impl Pack {
+    #[cfg(test)]
     pub(crate) fn read(dir: &Path) -> Pack {
-        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-        Pack(
-            entries
-                .filter_map(|e| {
-                    let path = e.path();
-                    let (key, w, h) = parse(path.file_name()?.to_str()?)?;
-                    Some((key, (path, w, h)))
-                })
-                .collect(),
-        )
+        Pack::read_all(&[dir.to_path_buf()])
+    }
+
+    pub(crate) fn read_all(dirs: &[PathBuf]) -> Pack {
+        let mut found = HashMap::new();
+        for dir in dirs {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = e.path();
+                let Some((key, w, h)) = path.file_name().and_then(|n| n.to_str()).and_then(parse)
+                else {
+                    continue;
+                };
+                found.entry(key).or_insert((path, w, h));
+            }
+        }
+        Pack(found)
     }
 
     /// The pixels are read when asked for. A replacement nothing can draw (an empty side, one longer than
@@ -132,5 +145,22 @@ mod tests {
         assert_eq!(Pack::read(&dir).get(0xab, 1, 1), None);
         assert_eq!(Pack::read(&dir.join("missing")).get(0xab, 1, 1), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn where_two_folders_replace_the_same_texture_the_first_one_wins() {
+        let (first, second) = (scratch("first"), scratch("second"));
+        std::fs::write(first.join("00000000000000ab_1x1_2x1.rgba"), [1u8; 8]).unwrap();
+        std::fs::write(second.join("00000000000000ab_1x1_2x1.rgba"), [2u8; 8]).unwrap();
+        std::fs::write(second.join("00000000000000cd_1x1_2x1.rgba"), [3u8; 8]).unwrap();
+        let pack = Pack::read_all(&[first.clone(), second.clone()]);
+        assert_eq!(pack.get(0xab, 1, 1), Some((vec![1; 8], 2, 1)));
+        assert_eq!(
+            pack.get(0xcd, 1, 1),
+            Some((vec![3; 8], 2, 1)),
+            "only the second has it"
+        );
+        let _ = std::fs::remove_dir_all(&first);
+        let _ = std::fs::remove_dir_all(&second);
     }
 }

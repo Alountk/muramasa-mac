@@ -3,4 +3,5 @@
 //! the application, and installing the Spanish translation.
 pub mod decrypt;
 pub mod moving;
+pub mod texpack;
 pub mod translation;

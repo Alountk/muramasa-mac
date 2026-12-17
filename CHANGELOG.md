@@ -5,6 +5,11 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-17
 
+- Launcher and player: texture packs (`docs/texture-packs.md`). A pack is one compressed file, `packs/<name>.muratex`
+  (about nine times smaller than the loose pictures); a new Graphics page chooses it, unpacks it in the background into
+  `plugins/<name>/textures/` and the player reads it after the `textures/` folder. `texture_pack` is a new setting.
+  `provision` gets `texpack` and two examples to make and unpack a pack. Nothing of the game is in the repository or the
+  app: each player makes their own pack.
 - Fix: the brush font of the menus is no longer redrawn with Times New Roman; it is drawn with Yuji Boku, a brush
   font that ships with the player (SIL Open Font License) (postmortem 040).
 

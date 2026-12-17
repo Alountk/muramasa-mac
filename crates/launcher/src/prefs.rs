@@ -15,6 +15,8 @@ pub enum Setting {
     Monitor,
     /// The sound output the game plays through.
     AudioDevice,
+    /// The texture pack the game is drawn with.
+    TexturePack,
 }
 
 /// What a setting's choices are, where they depend on the machine.
@@ -26,6 +28,8 @@ pub struct Env<'a> {
     pub monitors: &'a [String],
     /// The names of the sound outputs there are.
     pub outputs: &'a [String],
+    /// The names of the texture packs there are.
+    pub packs: &'a [String],
 }
 
 pub struct Prefs {
@@ -67,6 +71,10 @@ impl Prefs {
                 let next = settings::step_choice(&s.audio_device, env.outputs, up);
                 std::mem::replace(&mut s.audio_device, next.clone()) != next
             }
+            Setting::TexturePack => {
+                let next = settings::step_choice(&s.texture_pack, env.packs, up);
+                std::mem::replace(&mut s.texture_pack, next.clone()) != next
+            }
             Setting::Fullscreen => {
                 s.fullscreen = !s.fullscreen;
                 true
@@ -99,6 +107,14 @@ impl Prefs {
             self.save();
         }
         bound
+    }
+
+    /// Chooses the texture pack by name (none: the game's own pictures) and saves.
+    pub fn set_texture_pack(&mut self, name: Option<String>) {
+        if self.settings.texture_pack != name {
+            self.settings.texture_pack = name;
+            self.save();
+        }
     }
 
     /// Puts the keys and buttons back to what they were at the start, and saves.
@@ -318,6 +334,7 @@ mod tests {
             spanish: false,
             monitors: &monitors,
             outputs: &outputs,
+            ..Env::default()
         };
         assert!(prefs.adjust(Setting::Monitor, true, &env));
         assert_eq!(saved(&file).monitor.as_deref(), Some("Built-in"));
@@ -335,5 +352,29 @@ mod tests {
         assert!(!dir.join("other.txt").exists());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_texture_pack_steps_through_the_packs_and_back_to_the_original() {
+        let dir = scratch("pack-step");
+        let mut prefs = Prefs::load(dir.join("settings.txt"));
+        let packs = ["a".to_string(), "b".to_string()];
+        let env = Env {
+            packs: &packs,
+            ..Env::default()
+        };
+        assert!(prefs.adjust(Setting::TexturePack, true, &env));
+        assert_eq!(prefs.settings.texture_pack.as_deref(), Some("a"));
+        assert!(prefs.adjust(Setting::TexturePack, true, &env));
+        assert!(prefs.adjust(Setting::TexturePack, true, &env));
+        assert_eq!(prefs.settings.texture_pack, None, "round to the original");
+        assert!(
+            !prefs.adjust(Setting::TexturePack, true, &Env::default()),
+            "no packs: nothing to choose"
+        );
+        prefs.set_texture_pack(Some("b".to_string()));
+        assert!(std::fs::read_to_string(dir.join("settings.txt"))
+            .unwrap()
+            .contains("texture_pack=b"));
     }
 }
