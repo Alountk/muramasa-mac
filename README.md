@@ -115,7 +115,7 @@ The result is checked against the patch's own checksum and written beside the se
 
 ## Controls
 
-Keyboard, or a PlayStation or Xbox controller. The launcher's **Controls** page draws the controller you have connected (a PlayStation's when none) and lights the buttons of the action under the pointer; click a box, then press the key or the button it should have. In the game, F1 (or the controller's Start and Select together) opens the settings menu, where the controls can also be changed. The first lines of `crates/player/src/main.rs` list every option and `MURAMASA_*` variable.
+Keyboard, or a PlayStation or Xbox controller. The launcher's **Controls** page draws the controller you have connected (a PlayStation's when none) and lights the buttons of the action under the pointer; click a box, then press the key or the button it should have. In the game, F1 (or the controller's Start and Select together) opens the settings menu, where the controls can also be changed. The first lines of `crates/player/src/main.rs` list every option and `MURAMASA_*` variable. **F12** saves a screenshot of the game window in `~/.muramasa-mac/screenshots/`, with no need for the system's own capture.
 
 ## Made with AI assistance
 

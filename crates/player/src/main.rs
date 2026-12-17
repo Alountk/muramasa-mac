@@ -36,7 +36,7 @@
 //! port's rate).
 //!
 //! Keys: Enter = Start, Right Shift = Select, arrows = D-pad, X = Cross, Z = Circle, A = Square, S = Triangle,
-//! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, Escape = quit.
+//! Q = L1, W = R1, I/J/K/L = left stick, F11 = full screen, F12 = screenshot (a PNG in `screenshots/` beside the settings file), Escape = quit.
 //!
 //! A game controller (PlayStation, Xbox) works as it is plugged in, with its sticks analogue; both buttons of a
 //! shoulder act as the console's one. Its PlayStation or Xbox button, or Start and Select together, opens the menu,

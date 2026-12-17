@@ -313,6 +313,33 @@ impl Graphics {
     }
 }
 
+impl Graphics {
+    /// Asks for a picture of the window to be written to `file` with the next one drawn.
+    fn request_shot(&mut self, file: std::path::PathBuf) {
+        self.shot = Some((
+            Shot {
+                file,
+                after: Duration::ZERO,
+            },
+            Instant::now(),
+        ));
+        self.window.request_redraw();
+    }
+}
+
+/// The file for a screenshot taken `secs` seconds after the epoch in `folder`: `screenshot-<secs>.png`, and with a
+/// number after it when that name is taken, so that no picture ever replaces another.
+fn screenshot_file(folder: &std::path::Path, secs: u64) -> std::path::PathBuf {
+    let first = folder.join(format!("screenshot-{secs}.png"));
+    if !first.exists() {
+        return first;
+    }
+    (2u32..)
+        .map(|n| folder.join(format!("screenshot-{secs}-{n}.png")))
+        .find(|file| !file.exists())
+        .unwrap_or(first)
+}
+
 /// The gap between each new picture and the previous one when it is handed to the surface, in 60 Hz refreshes
 /// (`MURAMASA_PLAYER_CADENCE=1` prints the counts every ten seconds): a game at 30 pictures a second should give two.
 /// This is the submission cadence, not a display timestamp: with a vertical-sync surface the call waits for the
@@ -850,6 +877,30 @@ impl App {
     }
 
     /// Puts the settings into effect and saves them.
+    /// F12: writes what the window draws to `screenshots/` beside the settings file, and says where.
+    fn take_screenshot(&mut self) {
+        let Some(folder) = self
+            .config
+            .settings_file
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join("screenshots"))
+        else {
+            eprintln!("-- no screenshot: there is no folder to keep it in");
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            eprintln!("-- cannot make {}: {e}", folder.display());
+            return;
+        }
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if let Some(graphics) = &mut self.graphics {
+            graphics.request_shot(screenshot_file(&folder, secs));
+        }
+    }
+
     fn apply_settings(&mut self) {
         let settings = self.config.settings.clone();
         self.config.saved.take_changes(&self.applied, &settings);
@@ -999,6 +1050,10 @@ impl ApplicationHandler for App {
                     return;
                 };
                 let pressed = event.state == ElementState::Pressed;
+                if code == KeyCode::F12 && pressed && !event.repeat {
+                    self.take_screenshot();
+                    return;
+                }
                 if code == KeyCode::F11 && pressed && !event.repeat {
                     self.config.settings.fullscreen = !self.config.settings.fullscreen;
                     self.apply_settings();
@@ -1664,5 +1719,21 @@ mod tests {
         assert_eq!(window_origin((2880, 100), 2.0), (1520.0, 130.0));
         assert_eq!(window_origin((0, 0), 2.0), (80.0, 80.0));
         assert_eq!(window_origin((-1920, 0), 1.0), (-1840.0, 80.0));
+    }
+
+    #[test]
+    fn a_screenshot_never_takes_the_name_of_another() {
+        let dir = std::env::temp_dir().join(format!("muramasa-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = screenshot_file(&dir, 100);
+        assert_eq!(first, dir.join("screenshot-100.png"));
+        std::fs::write(&first, b"x").unwrap();
+        let second = screenshot_file(&dir, 100);
+        assert_eq!(second, dir.join("screenshot-100-2.png"));
+        std::fs::write(&second, b"x").unwrap();
+        assert_eq!(screenshot_file(&dir, 100), dir.join("screenshot-100-3.png"));
+        assert_eq!(screenshot_file(&dir, 101), dir.join("screenshot-101.png"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
