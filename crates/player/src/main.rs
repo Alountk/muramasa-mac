@@ -84,6 +84,18 @@ fn game_argument(arg: &str) -> Option<PathBuf> {
     arg.strip_prefix("--game=").map(PathBuf::from)
 }
 
+/// The game in the folder `--game=` named, or what is wrong with it. An empty path would be looked at as the current
+/// folder, so it names no game at all.
+fn game_in(folder: &std::path::Path) -> Result<install::Game, String> {
+    if folder.as_os_str().is_empty() {
+        return Err("--game= names no folder".to_string());
+    }
+    match install::inspect(folder) {
+        install::Found::Ready(game) => Ok(game),
+        _ => Err(install::report(folder).1),
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     // `player --check <folder>` says whether the folder holds a game the player can run, and runs nothing.
@@ -101,7 +113,8 @@ fn main() {
         // `--game=<folder>`: the game folder to play, for a launcher or a shortcut. It is not kept for later runs.
         Some(arg) if game_argument(&arg).is_some() => {
             let folder = game_argument(&arg).unwrap_or_default();
-            if let install::Found::Ready(game) = install::inspect(&folder) {
+            let found = game_in(&folder);
+            if let Ok(game) = found {
                 let kept = settings_file
                     .as_deref()
                     .and_then(install::remembered_addcont);
@@ -115,7 +128,7 @@ fn main() {
                     false,
                 )
             } else {
-                eprintln!("-- {}", install::report(&folder).1);
+                eprintln!("-- {}", found.err().unwrap_or_default());
                 std::process::exit(NOT_A_GAME);
             }
         }
@@ -1718,5 +1731,14 @@ mod tests {
             settings_file(Some("/x/s.txt".into()), root),
             Some(PathBuf::from("/x/s.txt"))
         );
+    }
+
+    #[test]
+    fn an_empty_game_folder_is_no_game_whatever_the_current_folder_holds() {
+        assert_eq!(
+            game_in(std::path::Path::new("")).err(),
+            Some("--game= names no folder".to_string())
+        );
+        assert!(game_in(std::path::Path::new("/nonexistent/game")).is_err());
     }
 }
