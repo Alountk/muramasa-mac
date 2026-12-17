@@ -183,6 +183,9 @@ pub struct Launcher {
     app: Option<PathBuf>,
     /// Set when an update was installed: the application to open again before this one ends.
     pub relaunch: Option<PathBuf>,
+    /// Whether RecompLauncher started the program: it installs and updates the application, so this one never looks
+    /// for a newer version and never replaces itself.
+    pub managed: bool,
 }
 
 impl Launcher {
@@ -222,6 +225,7 @@ impl Launcher {
                 .ok()
                 .and_then(|exe| provision::update::bundle_of(&exe)),
             relaunch: None,
+            managed: false,
             settings_file,
         };
         if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
@@ -351,12 +355,12 @@ impl Launcher {
 
     /// Whether the launcher looks for a newer version when it opens.
     pub fn check_at_start(&self) -> bool {
-        self.prefs.settings.check_updates
+        !self.managed && self.prefs.settings.check_updates
     }
 
     /// Starts a look for a newer version; false when one is already under way.
     pub fn begin_check(&mut self) -> bool {
-        if self.news == News::Checking {
+        if self.managed || self.news == News::Checking {
             return false;
         }
         self.news = News::Checking;
@@ -394,7 +398,11 @@ impl Launcher {
 
     /// Whether the newer release can be installed here: the program runs from a `.app` and nothing else is going on.
     pub fn can_install(&self) -> bool {
-        self.newer().is_some() && self.app.is_some() && self.working.is_none() && !self.playing
+        !self.managed
+            && self.newer().is_some()
+            && self.app.is_some()
+            && self.working.is_none()
+            && !self.playing
     }
 
     /// The work of installing the newer release: it replaces the application, the game inside it goes along.
@@ -814,14 +822,11 @@ impl Launcher {
     }
 }
 
-/// The settings file: the one named, or `settings.txt` in the data folder of `home`.
-pub fn settings_file(
-    named: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-) -> Option<PathBuf> {
+/// The settings file: the one named, or `settings.txt` in the data folder `root` (see `gamedir::data_root`).
+pub fn settings_file(named: Option<std::ffi::OsString>, root: Option<PathBuf>) -> Option<PathBuf> {
     named
         .map(PathBuf::from)
-        .or_else(|| home.map(|h| gamedir::data_dir(Path::new(&h)).join("settings.txt")))
+        .or_else(|| root.map(|r| r.join("settings.txt")))
 }
 
 #[cfg(test)]
@@ -893,12 +898,22 @@ mod tests {
     #[test]
     fn the_settings_file_is_the_one_named_or_the_one_in_the_data_folder() {
         assert_eq!(
-            settings_file(Some("/x/s.txt".into()), Some("/Users/me".into())),
+            settings_file(
+                Some("/x/s.txt".into()),
+                gamedir::data_root(None, Some("/Users/me".into()))
+            ),
             Some(PathBuf::from("/x/s.txt"))
         );
         assert_eq!(
-            settings_file(None, Some("/Users/me".into())),
-            Some(PathBuf::from("/Users/me/.muramasa-rust/settings.txt"))
+            settings_file(None, gamedir::data_root(None, Some("/Users/me".into()))),
+            Some(PathBuf::from("/Users/me/.muramasa-mac/settings.txt"))
+        );
+        assert_eq!(
+            settings_file(
+                None,
+                gamedir::data_root(Some("/g/recompdata".into()), Some("/Users/me".into()))
+            ),
+            Some(PathBuf::from("/g/recompdata/settings.txt"))
         );
         assert_eq!(settings_file(None, None), None);
     }
@@ -1947,6 +1962,34 @@ mod tests {
         assert!(
             !Launcher::open(settings, None).check_at_start(),
             "and it is kept"
+        );
+    }
+
+    #[test]
+    fn under_recomplauncher_the_application_never_updates_itself() {
+        let data = scratch("managed");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.managed = true;
+        assert!(
+            launcher.check_at_start() == false,
+            "no look at start, whatever the setting says"
+        );
+        assert!(!launcher.begin_check(), "nor a look by hand");
+        assert_eq!(launcher.news, News::Unknown);
+        launcher.news = News::Newer(provision::update::Release {
+            version: "9.9.9".to_string(),
+            url: "https://github.com/x/y".to_string(),
+            size: 1,
+            sha256: "0".repeat(64),
+            page: "https://github.com/x/y".to_string(),
+        });
+        launcher.set_app_for_test(Some(PathBuf::from("/Applications/Muramasa Mac.app")));
+        assert!(!launcher.can_install());
+        assert!(launcher.install_job().is_none());
+        launcher.managed = false;
+        assert!(
+            launcher.can_install(),
+            "and it can again when it runs alone"
         );
     }
 }

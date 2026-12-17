@@ -2,7 +2,7 @@
 
 The launcher's **Update** page keeps the application (`Muramasa Mac.app`: the launcher and the player) up to date from
 this repository's GitHub releases. Only the application changes. The game moved inside it goes along; the saves, the
-settings, the logs and the texture packs live in `~/.muramasa-rust/` and are never touched.
+settings, the logs and the texture packs live in `~/.muramasa-mac/` and are never touched.
 
 ## What it does
 

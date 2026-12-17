@@ -510,10 +510,12 @@ fn choose_file(prompt: &str) -> Option<PathBuf> {
 }
 
 fn main() {
-    let Some(settings) = state::settings_file(
-        std::env::var_os("MURAMASA_SETTINGS"),
+    let data = gamedir::data_root(
+        std::env::var_os("RECOMPLAUNCHER_DATA"),
         std::env::var_os("HOME"),
-    ) else {
+    );
+    let Some(settings) = state::settings_file(std::env::var_os("MURAMASA_SETTINGS"), data.clone())
+    else {
         eprintln!(
             "-- the launcher needs HOME or MURAMASA_SETTINGS to know where to keep what you choose"
         );
@@ -542,8 +544,9 @@ fn main() {
     launcher.name_decrypt(std::env::var("MURAMASA_DECRYPT").ok());
     launcher.use_savedata(gamedir::savedata_dir(
         std::env::var_os("MURAMASA_SAVEDATA"),
-        std::env::var_os("HOME"),
+        data,
     ));
+    launcher.managed = gamedir::managed(std::env::var_os("RECOMPLAUNCHER"));
     launcher.use_bundle_folder(
         std::env::current_exe()
             .ok()

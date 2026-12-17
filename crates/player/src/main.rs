@@ -2,7 +2,7 @@
 //! scene (`render::prepare_scene`) and leaves it in a mailbox; the window (`window.rs`) draws the newest one on the
 //! GPU at its own size, so drawing never waits for the emulator nor the emulator for drawing. Usage:
 //! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content and
-//! `MURAMASA_SAVEDATA` the directory where the game's save data is kept (default `~/.muramasa-rust/savedata`),
+//! `MURAMASA_SAVEDATA` the directory where the game's save data is kept (default `~/.muramasa-mac/savedata`),
 //! `MURAMASA_ADDCONT` the decrypted add-on content the game opens as `addcont0:` (a directory holding
 //! `OBOROMURAMASAPK1` to `OBOROMURAMASAPK4`): with it the game offers its add-on selector after the logos, as the
 //! reference runtime does; without it the game goes straight to the story. `MURAMASA_TRACE_IO=1` prints every
@@ -50,7 +50,7 @@
 //! they are, and the menu's own keys too, so no mapping locks anybody out of it).
 //!
 //! F1, or Start and Select together, opens the settings menu (pre-beta) and pauses the game: volume, full screen,
-//! resolution, enhanced text, language and controls, remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
+//! resolution, enhanced text, language and controls, remembered in `~/.muramasa-mac/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
 //! choose and change, X confirms, and Z, Escape or F1 go back to the game. Spanish can be chosen once the translation
 //! is installed with `scripts/install-spanish.sh` (into `lang/es/` beside the settings file); it applies at the next
 //! start.
@@ -76,6 +76,26 @@ use window::Mailbox;
 
 /// The modules the executable's own loader brings in, in the order we start them.
 const MODULES: [&str; 5] = ["libc", "libfios2", "libult", "libface", "libsmart"];
+/// The exit code when the folder given with `--game=` does not hold a game the player can run.
+const NOT_A_GAME: i32 = 3;
+
+/// The folder an argument of the form `--game=<folder>` names; an empty one names no folder, which is no game.
+fn game_argument(arg: &str) -> Option<PathBuf> {
+    arg.strip_prefix("--game=").map(PathBuf::from)
+}
+
+/// The game in the folder `--game=` named, or what is wrong with it. An empty path would be looked at as the current
+/// folder, so it names no game at all.
+fn game_in(folder: &std::path::Path) -> Result<install::Game, String> {
+    if folder.as_os_str().is_empty() {
+        return Err("--game= names no folder".to_string());
+    }
+    match install::inspect(folder) {
+        install::Found::Ready(game) => Ok(game),
+        _ => Err(install::report(folder).1),
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     // `player --check <folder>` says whether the folder holds a game the player can run, and runs nothing.
@@ -86,13 +106,32 @@ fn main() {
         std::process::exit(if ready { 0 } else { 1 });
     }
     let mut args = std::env::args().skip(1);
-    let settings_file = settings_file(
-        std::env::var_os("MURAMASA_SETTINGS"),
-        std::env::var_os("HOME"),
-    );
+    let settings_file = settings_file(std::env::var_os("MURAMASA_SETTINGS"), data_root());
     // With no arguments the game is the one inside the application or the folder the launcher kept; without one the
     // window says where the game is chosen.
     let (launch, no_game) = match args.next() {
+        // `--game=<folder>`: the game folder to play, for a launcher or a shortcut. It is not kept for later runs.
+        Some(arg) if game_argument(&arg).is_some() => {
+            let folder = game_argument(&arg).unwrap_or_default();
+            let found = game_in(&folder);
+            if let Ok(game) = found {
+                let kept = settings_file
+                    .as_deref()
+                    .and_then(install::remembered_addcont);
+                (
+                    Some(Launch::of(
+                        game.eboot.clone(),
+                        game.modules.clone(),
+                        Some(&game),
+                        kept,
+                    )),
+                    false,
+                )
+            } else {
+                eprintln!("-- {}", found.err().unwrap_or_default());
+                std::process::exit(NOT_A_GAME);
+            }
+        }
         Some(eboot) => {
             let eboot = PathBuf::from(eboot);
             let modules_dir = args
@@ -365,13 +404,18 @@ pub struct Controls {
 }
 
 /// Where the settings are kept.
-fn settings_file(
-    named: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-) -> Option<PathBuf> {
+fn settings_file(named: Option<std::ffi::OsString>, root: Option<PathBuf>) -> Option<PathBuf> {
     named
         .map(PathBuf::from)
-        .or_else(|| home.map(|h| install::data_dir(std::path::Path::new(&h)).join("settings.txt")))
+        .or_else(|| root.map(|r| r.join("settings.txt")))
+}
+
+/// The data folder: the one RecompLauncher gives, else the one in the home folder.
+fn data_root() -> Option<PathBuf> {
+    install::data_root(
+        std::env::var_os("RECOMPLAUNCHER_DATA"),
+        std::env::var_os("HOME"),
+    )
 }
 
 /// The line that opens a run in the log: which player, and how it runs the game. A problem report starts from it.
@@ -1040,11 +1084,8 @@ fn emulate(
         system.kernel.mount("addcont0", vec![dir]);
     }
     // The game's save data (`savedata0:`) lives on the host: `MURAMASA_SAVEDATA` names the directory, else
-    // `~/.muramasa-rust/savedata`. Without a usable one the game's saves fail with "not mounted".
-    let save_dir = install::savedata_dir(
-        std::env::var_os("MURAMASA_SAVEDATA"),
-        std::env::var_os("HOME"),
-    );
+    // `~/.muramasa-mac/savedata`. Without a usable one the game's saves fail with "not mounted".
+    let save_dir = install::savedata_dir(std::env::var_os("MURAMASA_SAVEDATA"), data_root());
     if let Some(dir) = save_dir {
         match system.kernel.set_save_root(dir.clone()) {
             Ok(()) => eprintln!("-- save data in {}", dir.display()),
@@ -1665,5 +1706,39 @@ mod tests {
     fn one_sleep_is_never_longer_than_a_tenth_of_a_second() {
         let mut p = Pacer::new();
         assert_eq!(p.delay(5_000_000, 0), 100_000);
+    }
+
+    #[test]
+    fn the_game_argument_names_a_folder_and_nothing_else_does() {
+        assert_eq!(
+            game_argument("--game=/Games/Muramasa Rebirth"),
+            Some(PathBuf::from("/Games/Muramasa Rebirth"))
+        );
+        assert_eq!(game_argument("--game="), Some(PathBuf::new()));
+        assert_eq!(game_argument("--game"), None);
+        assert_eq!(game_argument("/path/to/eboot.elf"), None);
+        assert_eq!(game_argument("--check"), None);
+    }
+
+    #[test]
+    fn the_settings_are_kept_in_the_data_folder_recomplauncher_gives() {
+        let root = install::data_root(Some("/g/recompdata".into()), Some("/Users/me".into()));
+        assert_eq!(
+            settings_file(None, root.clone()),
+            Some(PathBuf::from("/g/recompdata/settings.txt"))
+        );
+        assert_eq!(
+            settings_file(Some("/x/s.txt".into()), root),
+            Some(PathBuf::from("/x/s.txt"))
+        );
+    }
+
+    #[test]
+    fn an_empty_game_folder_is_no_game_whatever_the_current_folder_holds() {
+        assert_eq!(
+            game_in(std::path::Path::new("")).err(),
+            Some("--game= names no folder".to_string())
+        );
+        assert!(game_in(std::path::Path::new("/nonexistent/game")).is_err());
     }
 }

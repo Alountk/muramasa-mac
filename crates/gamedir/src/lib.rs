@@ -4,7 +4,7 @@
 //! The game folder is the console's own layout, decrypted: `app0/` is the game (`NinPri.cpk`, and the modules in
 //! `sce_module/`), `patch0/` is the update (the executable that is run, and `NinPriPatch.cpk`), and `addcont0/`, when
 //! there, is the add-on content. Saves and trophies are never inside an installation: they stay in
-//! `~/.muramasa-rust/`, so that deleting an installation deletes the program and the game and nothing the player made.
+//! `~/.muramasa-mac/`, so that deleting an installation deletes the program and the game and nothing the player made.
 
 use std::path::{Path, PathBuf};
 
@@ -220,18 +220,33 @@ pub fn report(folder: &Path) -> (bool, String) {
 
 /// Where saves, trophies and settings stay: outside every installation.
 pub fn data_dir(home: &Path) -> PathBuf {
-    home.join(".muramasa-rust")
+    home.join(".muramasa-mac")
 }
 
-/// Where the game's save data is kept: the folder `named` (`MURAMASA_SAVEDATA`), else `savedata` in the data folder
-/// of `home`. Shared by the player, which saves there, and the launcher, which shows it.
-pub fn savedata_dir(
-    named: Option<std::ffi::OsString>,
+/// The folder everything the player makes is kept in: the one RecompLauncher gives (`RECOMPLAUNCHER_DATA`, passed as
+/// `managed`; an empty value is none), else the data folder of `home`.
+pub fn data_root(
+    managed: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
 ) -> Option<PathBuf> {
+    managed
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| data_dir(Path::new(&h))))
+}
+
+/// Whether RecompLauncher started this program (`RECOMPLAUNCHER` is `1`). It installs and updates the program itself,
+/// so the program never updates itself then.
+pub fn managed(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
+
+/// Where the game's save data is kept: the folder `named` (`MURAMASA_SAVEDATA`), else `savedata` in `root`, the data
+/// folder (see `data_root`). Shared by the player, which saves there, and the launcher, which shows it.
+pub fn savedata_dir(named: Option<std::ffi::OsString>, root: Option<PathBuf>) -> Option<PathBuf> {
     named
         .map(PathBuf::from)
-        .or_else(|| home.map(|h| data_dir(Path::new(&h)).join("savedata")))
+        .or_else(|| root.map(|r| r.join("savedata")))
 }
 
 /// The file that keeps the game folder chosen, beside the settings.
@@ -522,7 +537,7 @@ mod tests {
     fn saves_stay_in_the_home_folder_not_in_an_installation() {
         assert_eq!(
             data_dir(Path::new("/Users/me")),
-            PathBuf::from("/Users/me/.muramasa-rust")
+            PathBuf::from("/Users/me/.muramasa-mac")
         );
     }
 
@@ -646,18 +661,53 @@ mod tests {
         use std::ffi::OsString;
         let named = Some(OsString::from("/elsewhere/saves"));
         let home = Some(OsString::from("/Users/someone"));
+        let root = data_root(None, home);
         assert_eq!(
-            savedata_dir(named.clone(), home.clone()),
+            savedata_dir(named.clone(), root.clone()),
             Some(PathBuf::from("/elsewhere/saves"))
         );
         assert_eq!(
-            savedata_dir(None, home),
-            Some(PathBuf::from("/Users/someone/.muramasa-rust/savedata"))
+            savedata_dir(None, root),
+            Some(PathBuf::from("/Users/someone/.muramasa-mac/savedata"))
         );
         assert_eq!(
             savedata_dir(named, None),
             Some(PathBuf::from("/elsewhere/saves"))
         );
         assert_eq!(savedata_dir(None, None), None);
+    }
+
+    #[test]
+    fn recomplauncher_gives_the_data_folder_and_nothing_goes_to_the_home_folder() {
+        use std::ffi::OsString;
+        let home = Some(OsString::from("/Users/someone"));
+        let given = Some(OsString::from("/games/muramasa/recompdata"));
+        let root = data_root(given.clone(), home.clone());
+        assert_eq!(root, Some(PathBuf::from("/games/muramasa/recompdata")));
+        assert_eq!(
+            savedata_dir(None, root),
+            Some(PathBuf::from("/games/muramasa/recompdata/savedata"))
+        );
+        // Without it, or with an empty value, the home folder's data folder is the one.
+        for none in [None, Some(OsString::new())] {
+            assert_eq!(
+                data_root(none, home.clone()),
+                Some(PathBuf::from("/Users/someone/.muramasa-mac"))
+            );
+        }
+        assert_eq!(
+            data_root(given, None),
+            Some(PathBuf::from("/games/muramasa/recompdata"))
+        );
+        assert_eq!(data_root(None, None), None);
+    }
+
+    #[test]
+    fn only_a_one_means_that_recomplauncher_started_the_program() {
+        use std::ffi::OsString;
+        assert!(managed(Some(OsString::from("1"))));
+        assert!(!managed(None));
+        assert!(!managed(Some(OsString::from("0"))));
+        assert!(!managed(Some(OsString::new())));
     }
 }

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Muramasa Mac",
+  "repo": "Alountk/muramasa-mac",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your decrypted game folder of Muramasa Rebirth (PS Vita, PCSE00240).",
+      "help": "The folder that holds app0 and patch0. It must be decrypted: the game as the console keeps it is not read.",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "app0/NinPri.cpk" }
+    }
+  ],
+  "start": {
+    "program": ["Muramasa Mac.app/Contents/MacOS/player"],
+    "args": ["--game={input:game}"]
+  },
+  "saves": ["{data}/savedata", "{data}/settings.txt"],
+  "folders": {
+    "saves": [{ "path": "{data}/savedata" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Open Saves Folder", "help": "Your saves and trophies.", "open": "saves" }
+  ],
+  "exit_codes": {
+    "3": "The folder you picked does not hold a game this program can run. Pick the decrypted game folder again on the game's page."
+  }
+}

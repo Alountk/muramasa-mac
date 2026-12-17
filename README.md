@@ -7,6 +7,10 @@
 </p>
 
 <p align="center">
+  <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+</p>
+
+<p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Apple%20Silicon-3a5a8a">
   <img alt="Requires your own copy" src="https://img.shields.io/badge/requires-your%20own%20game%20copy-8a3a4a">
   <img alt="Status" src="https://img.shields.io/badge/status-pre--beta-c08a2a">
@@ -44,8 +48,9 @@
 - **Keyboard and PlayStation / Xbox controllers**, all rebindable, with the controller drawn as the game's menu draws it.
 - **Display choices:** full screen, the screen the game opens on, window size (any whole multiple of 960 x 544), sharp text, language.
 - **Audio choices:** volume and the sound output.
-- **Saves, trophies and settings** kept in `~/.muramasa-rust/`, outside any game folder.
-- **As a Mac application:** `Muramasa Mac.app`, with the game movable inside it so that deleting the app deletes the program and the game (saves, trophies and settings stay in `~/.muramasa-rust/`).
+- **Saves, trophies and settings** kept in `~/.muramasa-mac/`, outside any game folder.
+- **As a Mac application:** `Muramasa Mac.app`, with the game movable inside it so that deleting the app deletes the program and the game (saves, trophies and settings stay in `~/.muramasa-mac/`).
+- **RecompLauncher:** every release carries `recomplauncher.json`, so [RecompLauncher](https://recomplauncher.com) can install it and start the game from your decrypted game folder (`docs/recomplauncher.md`).
 - **Spanish translation** from the Muramasa Team's patch, which you download yourself (see [Spanish](#spanish)).
 
 ## Screenshots
@@ -81,7 +86,7 @@
 2. On the **Game** page, **browse to your game folder**. The launcher checks it and tells you if anything is missing.
 3. Press **Play**. The launcher hides while the game runs and comes back when it ends.
 
-Play keeps the choice (`~/.muramasa-rust/game.txt`, choosing alone does not) and starts the player, which later runs by itself with `cargo run --release -p player`. With no game kept, the player's window says so and asks to open the launcher.
+Play keeps the choice (`~/.muramasa-mac/game.txt`, choosing alone does not) and starts the player, which later runs by itself with `cargo run --release -p player`. With no game kept, the player's window says so and asks to open the launcher.
 
 ## The launcher
 
@@ -97,7 +102,7 @@ executables that start with the ELF signature, without opening a window (it does
   The app opens the launcher, which starts the player (both are in `Contents/MacOS`). On its Game page, "Move into the app" moves the game into the app (`Contents/Resources/game`; the original
   folder is deleted once the copy is checked), so that deleting the app deletes the program and the game. The app is
   not notarised: the first launch asks for confirmation.
-- **Saves, trophies and settings** live in `~/.muramasa-rust/`, outside any game folder.
+- **Saves, trophies and settings** live in `~/.muramasa-mac/`, outside any game folder.
 
 Development can name the files explicitly: `player <patch0/eboot.bin.elf> <app0/sce_module>`, with `MURAMASA_APP0`
 naming the content folders (and `MURAMASA_ADDCONT` the add-ons). Omitting the second argument looks for `modules`

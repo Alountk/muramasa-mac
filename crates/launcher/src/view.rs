@@ -664,6 +664,17 @@ fn update_page(pen: &mut Pen, launcher: &Launcher) {
         IVORY,
         &format!("Installed: {}", launcher.version),
     );
+    if launcher.managed {
+        pen.line(
+            68.0,
+            428.0,
+            19.0,
+            692.0,
+            GREY,
+            "RecompLauncher keeps this up to date.",
+        );
+        return;
+    }
     let (colour, says) = match &launcher.news {
         News::Unknown => (GREY, "Not checked yet.".to_string()),
         News::Checking => (GREY, "Looking for a newer version…".to_string()),

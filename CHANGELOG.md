@@ -5,6 +5,15 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-17
 
+- RecompLauncher support (`docs/recomplauncher.md`). `recomplauncher.json` is at the top of every release zip: the
+  player picks their decrypted game folder and Play starts the player with `--game=<folder>`. When RecompLauncher starts
+  the program (`RECOMPLAUNCHER=1`) everything it writes (settings, saves, trophies, texture packs) goes to
+  `RECOMPLAUNCHER_DATA` instead of `~/.muramasa-mac/`, and the launcher never looks for or installs an update. Without
+  RecompLauncher nothing changes.
+- The folder for saves, trophies, settings and texture packs is now `~/.muramasa-mac/` (it was `~/.muramasa-rust/`).
+  Nothing is moved for you. To keep what you have, quit the program and, if `~/.muramasa-mac` does not exist yet, run
+  `mv ~/.muramasa-rust ~/.muramasa-mac`. If it exists (the new version already ran), `mv` would put the old folder
+  inside it: back up both folders and copy the old contents over with `cp -R ~/.muramasa-rust/. ~/.muramasa-mac/`.
 - Launcher: an Update page (`docs/updates.md`). It looks for the newest release of this repository when it opens
   (`check_updates`, on by default) or on **Check now**; **Download and install** fetches
   `Muramasa-Mac-<version>-macos-arm64.zip`, checks its size and SHA-256 against the release, verifies the signatures of

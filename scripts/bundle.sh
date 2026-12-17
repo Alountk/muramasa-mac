@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds "Muramasa Mac.app": the launcher (what opens) and the player (what it starts) as a Mac application, so that the program (and the game, once it is moved
-# inside) is one folder: deleting it deletes both. Saves, trophies and settings stay in ~/.muramasa-rust.
+# inside) is one folder: deleting it deletes both. Saves, trophies and settings stay in ~/.muramasa-mac.
 #
 #   scripts/bundle.sh [destination folder]          (default: dist/)
 #
