@@ -187,6 +187,43 @@ pub fn install(app: &Path, release: &Release) -> Result<(), String> {
     install_with(app, |zip| download(release, zip), signed)
 }
 
+/// Whether something is at `path`, a link included: a link to the game is the game, and it is not followed (it may
+/// point somewhere that only resolves from where the application is).
+fn is_there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Moves the game of `from` into `to`, creating the folders it goes in.
+fn bring_game(from: &Path, to: &Path) -> std::io::Result<()> {
+    let into = to.join(GAME);
+    into.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    std::fs::rename(from.join(GAME), into)
+}
+
+/// What an update interrupted before it ended left in `stage`: the application that was set aside. It is put back where
+/// it was when nothing is there, and its game goes into the application that is there when that has none. What cannot
+/// be saved stays where it is, and this says so. Only the folder that holds nothing of the player's is cleared.
+fn recover(app: &Path, stage: &Path) -> Result<(), String> {
+    let old = stage.join("old.app");
+    if is_there(&old) {
+        if !is_there(app) {
+            std::fs::rename(&old, app)
+                .map_err(|e| format!("An earlier update was interrupted and the application could not be put back from {}: {e}", old.display()))?;
+        } else if is_there(&old.join(GAME)) && !is_there(&app.join(GAME)) {
+            bring_game(&old, app)
+                .map_err(|e| format!("An earlier update was interrupted and your game could not be brought back from {}: {e}", old.display()))?;
+        }
+        if is_there(&old.join(GAME)) {
+            return Err(format!(
+                "An earlier update left your game in {}: move it back into the application before updating",
+                old.display()
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(stage);
+    Ok(())
+}
+
 /// `install`, taking how the zip is got and how a program is verified.
 fn install_with(
     app: &Path,
@@ -196,22 +233,58 @@ fn install_with(
     let parent = app
         .parent()
         .ok_or_else(|| "The application has no folder to update in".to_string())?;
-    // Beside the application, so that what is moved is moved on the same volume, in one step.
-    let stage = parent.join(".Muramasa Mac.update");
-    let _ = std::fs::remove_dir_all(&stage);
-    std::fs::create_dir(&stage).map_err(|e| {
+    let cannot = |e: std::io::Error| {
         format!(
             "The application cannot be updated where it is ({}): {e}",
             parent.display()
         )
-    })?;
+    };
+    // One update at a time, whichever launcher it is: the lock goes with the process if it dies.
+    let lock = std::fs::File::create(parent.join(".Muramasa Mac.update.lock")).map_err(cannot)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err("Another update is running".to_string());
+        }
+        Err(std::fs::TryLockError::Error(e)) => return Err(cannot(e)),
+    }
+    // Beside the application, so that what is moved is moved on the same volume, in one step.
+    let stage = parent.join(".Muramasa Mac.update");
+    recover(app, &stage)?;
+    std::fs::create_dir(&stage).map_err(cannot)?;
     let done = (|| {
         let zip = stage.join("release.zip");
         fetch(&zip)?;
         swap(app, &zip, &stage, &verify)
     })();
-    let _ = std::fs::remove_dir_all(&stage);
+    let old = stage.join("old.app");
+    // The application set aside goes only with a finished update; one that could not be put back is kept, and told.
+    let done = match done {
+        Err(why) if is_there(&old) => Err(format!(
+            "{why}. The application you had is kept in {}",
+            old.display()
+        )),
+        done => {
+            let _ = std::fs::remove_dir_all(&stage);
+            done
+        }
+    };
+    let _ = lock.unlock();
     done
+}
+
+/// The one application the zip holds, whatever it is called: that is the name the release was made with, and the
+/// application it replaces keeps the name it has.
+fn published_in(unpacked: &Path) -> Result<PathBuf, String> {
+    let mut found = std::fs::read_dir(unpacked)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "app") && p.is_dir());
+    match (found.next(), found.next()) {
+        (Some(app), None) => Ok(app),
+        _ => Err("The download does not hold exactly one application".to_string()),
+    }
 }
 
 /// Unpacks `zip` in `stage`, verifies the programs in it and swaps it for `app`, bringing the game along.
@@ -235,10 +308,7 @@ fn swap(
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    let new = unpacked.join(
-        app.file_name()
-            .ok_or_else(|| "The application has no name".to_string())?,
-    );
+    let new = published_in(&unpacked)?;
     for program in ["launcher", "player"] {
         let path = new.join("Contents/MacOS").join(program);
         if !path.is_file() {
@@ -257,13 +327,8 @@ fn swap(
     if let Err(e) = std::fs::rename(&new, app) {
         return put_back(format!("Could not put the new application in place: {e}"));
     }
-    if old.join(GAME).is_dir() {
-        let into = app.join(GAME);
-        let moved = into
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::rename(old.join(GAME), &into));
-        if let Err(e) = moved {
+    if is_there(&old.join(GAME)) {
+        if let Err(e) = bring_game(&old, app) {
             return put_back(format!(
                 "Could not bring the game into the new application: {e}"
             ));
@@ -528,5 +593,120 @@ mod tests {
         let told = install_with(&app, |_| Ok(()), |_| Ok(()));
         assert!(told.unwrap_err().contains("cannot be updated where it is"));
         assert_eq!(tag_of(&app), "old");
+    }
+
+    /// The zip of a fresh application called `name`, in a folder of its own.
+    fn release_zip(name: &str, tag: &str) -> PathBuf {
+        let from = scratch(&format!("zip-{name}-{tag}")).join(name);
+        bundle(&from, tag, false);
+        let zip = from.parent().unwrap().join("release.zip.src");
+        zip_of(&from, &zip);
+        zip
+    }
+
+    fn copy_of(zip: &Path) -> impl FnOnce(&Path) -> Result<(), String> + '_ {
+        move |to| {
+            std::fs::copy(zip, to)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn an_update_interrupted_after_the_old_application_was_set_aside_loses_neither_it_nor_its_game()
+    {
+        let dir = scratch("interrupted");
+        let stage = dir.join(".Muramasa Mac.update");
+        let app = dir.join("Muramasa Mac.app");
+        // The new application was put in place but the game was not brought: it is only in the old one.
+        bundle(&app, "new", false);
+        bundle(&stage.join("old.app"), "old", true);
+        let zip = release_zip("Muramasa Mac.app", "newer");
+        assert_eq!(install_with(&app, copy_of(&zip), |_| Ok(())), Ok(()));
+        assert_eq!(tag_of(&app), "newer");
+        // The earlier game came into the application that was there, and from it into this update's.
+        assert_eq!(
+            std::fs::read_to_string(app.join(GAME).join("eboot.bin")).unwrap(),
+            "the game"
+        );
+        assert!(!stage.exists());
+        // Nothing is where the application was: the one set aside is put back.
+        let lost = scratch("interrupted-lost");
+        let stage = lost.join(".Muramasa Mac.update");
+        bundle(&stage.join("old.app"), "old", true);
+        let app = lost.join("Muramasa Mac.app");
+        assert_eq!(
+            install_with(&app, |_| Err("offline".to_string()), |_| Ok(())),
+            Err("offline".to_string())
+        );
+        assert_eq!(tag_of(&app), "old");
+        assert!(app.join(GAME).join("eboot.bin").is_file());
+    }
+
+    #[test]
+    fn a_game_that_cannot_be_recovered_is_kept_and_the_update_does_not_start() {
+        let dir = scratch("unrecoverable");
+        let stage = dir.join(".Muramasa Mac.update");
+        let app = dir.join("Muramasa Mac.app");
+        // Both have a game: which is the player's is not for the updater to say.
+        bundle(&app, "now", true);
+        bundle(&stage.join("old.app"), "old", true);
+        let zip = release_zip("Muramasa Mac.app", "newer");
+        let told = install_with(&app, copy_of(&zip), |_| Ok(())).unwrap_err();
+        assert!(told.contains("left your game"), "{told}");
+        assert!(stage.join("old.app").join(GAME).join("eboot.bin").is_file());
+        assert_eq!(tag_of(&app), "now");
+    }
+
+    #[test]
+    fn two_updates_at_once_are_not_allowed_whichever_launcher_runs_them() {
+        let dir = scratch("lock");
+        let app = dir.join("Muramasa Mac.app");
+        bundle(&app, "old", true);
+        let other = std::fs::File::create(dir.join(".Muramasa Mac.update.lock")).unwrap();
+        other.lock().unwrap();
+        let zip = release_zip("Muramasa Mac.app", "newer");
+        let told = install_with(&app, copy_of(&zip), |_| Ok(()));
+        assert_eq!(told, Err("Another update is running".to_string()));
+        assert_eq!(tag_of(&app), "old");
+        other.unlock().unwrap();
+        assert_eq!(install_with(&app, copy_of(&zip), |_| Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn an_application_the_player_renamed_still_updates_and_keeps_its_name() {
+        let dir = scratch("renamed");
+        let app = dir.join("Muramasa.app");
+        bundle(&app, "old", true);
+        let zip = release_zip("Muramasa Mac.app", "newer");
+        assert_eq!(install_with(&app, copy_of(&zip), |_| Ok(())), Ok(()));
+        assert_eq!(tag_of(&app), "newer");
+        assert!(!dir.join("Muramasa Mac.app").exists());
+        assert!(app.join(GAME).join("eboot.bin").is_file());
+    }
+
+    #[test]
+    fn a_game_that_is_a_link_with_a_relative_target_is_moved_as_a_link() {
+        let dir = scratch("link");
+        let app = dir.join("Muramasa Mac.app");
+        bundle(&app, "old", false);
+        // The game lives beside the application and is reached by a link that only resolves from where it is.
+        std::fs::create_dir_all(dir.join("externalgame")).unwrap();
+        std::fs::write(dir.join("externalgame/eboot.bin"), "outside").unwrap();
+        std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+        std::os::unix::fs::symlink("../../../externalgame", app.join(GAME)).unwrap();
+        let zip = release_zip("Muramasa Mac.app", "newer");
+        assert_eq!(install_with(&app, copy_of(&zip), |_| Ok(())), Ok(()));
+        assert!(std::fs::symlink_metadata(app.join(GAME))
+            .unwrap()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(app.join(GAME).join("eboot.bin")).unwrap(),
+            "outside"
+        );
+        assert!(
+            dir.join("externalgame/eboot.bin").is_file(),
+            "the game itself is untouched"
+        );
     }
 }

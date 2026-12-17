@@ -17,6 +17,12 @@ settings, the logs and the texture packs live in `~/.muramasa-rust/` and are nev
 - Then the new application opens and the old one ends. The first launch of an application that is not notarised may ask
   for confirmation, as the first one did.
 
+- One update runs at a time (a lock file beside the application, released if the launcher dies). The application keeps
+  the name it has, whatever the zip's application is called. A game that is a link is moved as a link.
+- An update interrupted halfway leaves the old application in `.Muramasa Mac.update/old.app`. The next update puts it
+  back, or brings its game into the application that is there; if that cannot be done it stops and says where the game
+  is. Nothing in that folder is deleted while it holds a game.
+
 It needs the launcher to run from a `.app` in a folder you can write to. Run from the source tree (`cargo run`) the page
 only says what is new and offers the release page.
 
