@@ -2,7 +2,7 @@
 //! scene (`render::prepare_scene`) and leaves it in a mailbox; the window (`window.rs`) draws the newest one on the
 //! GPU at its own size, so drawing never waits for the emulator nor the emulator for drawing. Usage:
 //! `player <eboot.bin.elf> [modules-dir]`, with `MURAMASA_APP0` naming the game's decrypted content and
-//! `MURAMASA_SAVEDATA` the directory where the game's save data is kept (default `~/.muramasa-rust/savedata`),
+//! `MURAMASA_SAVEDATA` the directory where the game's save data is kept (default `~/.muramasa-mac/savedata`),
 //! `MURAMASA_ADDCONT` the decrypted add-on content the game opens as `addcont0:` (a directory holding
 //! `OBOROMURAMASAPK1` to `OBOROMURAMASAPK4`): with it the game offers its add-on selector after the logos, as the
 //! reference runtime does; without it the game goes straight to the story. `MURAMASA_TRACE_IO=1` prints every
@@ -50,7 +50,7 @@
 //! they are, and the menu's own keys too, so no mapping locks anybody out of it).
 //!
 //! F1, or Start and Select together, opens the settings menu (pre-beta) and pauses the game: volume, full screen,
-//! resolution, enhanced text, language and controls, remembered in `~/.muramasa-rust/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
+//! resolution, enhanced text, language and controls, remembered in `~/.muramasa-mac/settings.txt` (`MURAMASA_SETTINGS` names another file). In the menu the arrows
 //! choose and change, X confirms, and Z, Escape or F1 go back to the game. Spanish can be chosen once the translation
 //! is installed with `scripts/install-spanish.sh` (into `lang/es/` beside the settings file); it applies at the next
 //! start.
@@ -1071,7 +1071,7 @@ fn emulate(
         system.kernel.mount("addcont0", vec![dir]);
     }
     // The game's save data (`savedata0:`) lives on the host: `MURAMASA_SAVEDATA` names the directory, else
-    // `~/.muramasa-rust/savedata`. Without a usable one the game's saves fail with "not mounted".
+    // `~/.muramasa-mac/savedata`. Without a usable one the game's saves fail with "not mounted".
     let save_dir = install::savedata_dir(std::env::var_os("MURAMASA_SAVEDATA"), data_root());
     if let Some(dir) = save_dir {
         match system.kernel.set_save_root(dir.clone()) {

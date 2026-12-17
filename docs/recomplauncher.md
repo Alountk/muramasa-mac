@@ -21,7 +21,7 @@ It sets `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA`. Then:
 
 - **Everything the program writes goes to `RECOMPLAUNCHER_DATA`** (`recompdata` in the game's folder): `settings.txt`,
   `savedata/` (saves and trophies), `packs/` and `plugins/` (texture packs). Without the variable the place is
-  `~/.muramasa-rust/`, as before. `MURAMASA_SETTINGS` and `MURAMASA_SAVEDATA` still win over both.
+  `~/.muramasa-mac/`, as before. `MURAMASA_SETTINGS` and `MURAMASA_SAVEDATA` still win over both.
 - **The program never updates itself**: the launcher does not look for a newer version and its Update page says
   "RecompLauncher keeps this up to date." (`docs/updates.md` is for a copy that runs on its own.)
 - **`--game=<folder>`** is also an option of the player for anything else that starts it: the folder is played and not

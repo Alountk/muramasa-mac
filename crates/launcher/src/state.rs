@@ -906,7 +906,7 @@ mod tests {
         );
         assert_eq!(
             settings_file(None, gamedir::data_root(None, Some("/Users/me".into()))),
-            Some(PathBuf::from("/Users/me/.muramasa-rust/settings.txt"))
+            Some(PathBuf::from("/Users/me/.muramasa-mac/settings.txt"))
         );
         assert_eq!(
             settings_file(

@@ -10,7 +10,7 @@
 #   scripts/install-spanish.sh <patch folder> <NinPriPatch.cpk of the update> [destination]
 #
 # The destination is the `lang/es` folder beside the player's settings file: that of MURAMASA_SETTINGS when it is
-# set, else ~/.muramasa-rust/lang/es.
+# set, else ~/.muramasa-mac/lang/es.
 set -eu
 
 if [ $# -lt 2 ]; then
@@ -24,7 +24,7 @@ if [ -n "${3:-}" ]; then
 elif [ -n "${MURAMASA_SETTINGS:-}" ]; then
     destination=$(dirname "$MURAMASA_SETTINGS")/lang/es
 else
-    destination=${HOME:?name a destination, or set HOME}/.muramasa-rust/lang/es
+    destination=${HOME:?name a destination, or set HOME}/.muramasa-mac/lang/es
 fi
 archive="$patch/parcheador/Mara.Patcher_Data/StreamingAssets/update-vita.zip"
 

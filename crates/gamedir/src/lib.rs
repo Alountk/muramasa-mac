@@ -4,7 +4,7 @@
 //! The game folder is the console's own layout, decrypted: `app0/` is the game (`NinPri.cpk`, and the modules in
 //! `sce_module/`), `patch0/` is the update (the executable that is run, and `NinPriPatch.cpk`), and `addcont0/`, when
 //! there, is the add-on content. Saves and trophies are never inside an installation: they stay in
-//! `~/.muramasa-rust/`, so that deleting an installation deletes the program and the game and nothing the player made.
+//! `~/.muramasa-mac/`, so that deleting an installation deletes the program and the game and nothing the player made.
 
 use std::path::{Path, PathBuf};
 
@@ -220,7 +220,7 @@ pub fn report(folder: &Path) -> (bool, String) {
 
 /// Where saves, trophies and settings stay: outside every installation.
 pub fn data_dir(home: &Path) -> PathBuf {
-    home.join(".muramasa-rust")
+    home.join(".muramasa-mac")
 }
 
 /// The folder everything the player makes is kept in: the one RecompLauncher gives (`RECOMPLAUNCHER_DATA`, passed as
@@ -537,7 +537,7 @@ mod tests {
     fn saves_stay_in_the_home_folder_not_in_an_installation() {
         assert_eq!(
             data_dir(Path::new("/Users/me")),
-            PathBuf::from("/Users/me/.muramasa-rust")
+            PathBuf::from("/Users/me/.muramasa-mac")
         );
     }
 
@@ -668,7 +668,7 @@ mod tests {
         );
         assert_eq!(
             savedata_dir(None, root),
-            Some(PathBuf::from("/Users/someone/.muramasa-rust/savedata"))
+            Some(PathBuf::from("/Users/someone/.muramasa-mac/savedata"))
         );
         assert_eq!(
             savedata_dir(named, None),
@@ -692,7 +692,7 @@ mod tests {
         for none in [None, Some(OsString::new())] {
             assert_eq!(
                 data_root(none, home.clone()),
-                Some(PathBuf::from("/Users/someone/.muramasa-rust"))
+                Some(PathBuf::from("/Users/someone/.muramasa-mac"))
             );
         }
         assert_eq!(
