@@ -596,8 +596,8 @@ mod tests {
     }
 
     /// The zip of a fresh application called `name`, in a folder of its own.
-    fn release_zip(name: &str, tag: &str) -> PathBuf {
-        let from = scratch(&format!("zip-{name}-{tag}")).join(name);
+    fn release_zip(key: &str, name: &str, tag: &str) -> PathBuf {
+        let from = scratch(&format!("zip-{key}")).join(name);
         bundle(&from, tag, false);
         let zip = from.parent().unwrap().join("release.zip.src");
         zip_of(&from, &zip);
@@ -621,7 +621,7 @@ mod tests {
         // The new application was put in place but the game was not brought: it is only in the old one.
         bundle(&app, "new", false);
         bundle(&stage.join("old.app"), "old", true);
-        let zip = release_zip("Muramasa Mac.app", "newer");
+        let zip = release_zip("interrupted", "Muramasa Mac.app", "newer");
         assert_eq!(install_with(&app, copy_of(&zip), |_| Ok(())), Ok(()));
         assert_eq!(tag_of(&app), "newer");
         // The earlier game came into the application that was there, and from it into this update's.
@@ -651,7 +651,7 @@ mod tests {
         // Both have a game: which is the player's is not for the updater to say.
         bundle(&app, "now", true);
         bundle(&stage.join("old.app"), "old", true);
-        let zip = release_zip("Muramasa Mac.app", "newer");
+        let zip = release_zip("unrecoverable", "Muramasa Mac.app", "newer");
         let told = install_with(&app, copy_of(&zip), |_| Ok(())).unwrap_err();
         assert!(told.contains("left your game"), "{told}");
         assert!(stage.join("old.app").join(GAME).join("eboot.bin").is_file());
@@ -665,7 +665,7 @@ mod tests {
         bundle(&app, "old", true);
         let other = std::fs::File::create(dir.join(".Muramasa Mac.update.lock")).unwrap();
         other.lock().unwrap();
-        let zip = release_zip("Muramasa Mac.app", "newer");
+        let zip = release_zip("lock", "Muramasa Mac.app", "newer");
         let told = install_with(&app, copy_of(&zip), |_| Ok(()));
         assert_eq!(told, Err("Another update is running".to_string()));
         assert_eq!(tag_of(&app), "old");
@@ -678,7 +678,7 @@ mod tests {
         let dir = scratch("renamed");
         let app = dir.join("Muramasa.app");
         bundle(&app, "old", true);
-        let zip = release_zip("Muramasa Mac.app", "newer");
+        let zip = release_zip("renamed", "Muramasa Mac.app", "newer");
         assert_eq!(install_with(&app, copy_of(&zip), |_| Ok(())), Ok(()));
         assert_eq!(tag_of(&app), "newer");
         assert!(!dir.join("Muramasa Mac.app").exists());
@@ -695,7 +695,7 @@ mod tests {
         std::fs::write(dir.join("externalgame/eboot.bin"), "outside").unwrap();
         std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
         std::os::unix::fs::symlink("../../../externalgame", app.join(GAME)).unwrap();
-        let zip = release_zip("Muramasa Mac.app", "newer");
+        let zip = release_zip("link", "Muramasa Mac.app", "newer");
         assert_eq!(install_with(&app, copy_of(&zip), |_| Ok(())), Ok(()));
         assert!(std::fs::symlink_metadata(app.join(GAME))
             .unwrap()
