@@ -83,7 +83,9 @@ fn carry_addcont(
                 &settings.with_file_name("launcher.log"),
                 &format!("-- the add-on folder chosen could not be kept after the move: {e}"),
             );
-            let lost = format!("The add-on folder you chose could not be kept ({e}): choose it again with Add-ons.");
+            let lost = format!(
+                "The DLC folder you chose could not be kept ({e}): choose it again with DLC."
+            );
             Some(note.map_or(lost.clone(), |note| format!("{note} {lost}")))
         }
     }
@@ -153,10 +155,10 @@ mod tests {
         )
         .unwrap();
         assert!(
-            told.starts_with("The original stays. The add-on folder"),
+            told.starts_with("The original stays. The DLC folder"),
             "{told}"
         );
-        assert!(told.contains("choose it again with Add-ons"), "{told}");
+        assert!(told.contains("choose it again with DLC"), "{told}");
         // Where the settings can be written but the choice cannot be kept, the log says so too.
         let data = scratch("dlc-log");
         std::fs::create_dir_all(data.join("addcont.txt")).unwrap();

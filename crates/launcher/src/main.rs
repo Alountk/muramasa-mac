@@ -112,14 +112,23 @@ impl App {
                     self.launcher.choose(folder);
                 }
             }
-            Some(Hit::Addons) => {
+            Some(Hit::Dlc) => {
                 if self.launcher.working.is_some() {
                     return;
                 }
                 if let Some(folder) = choose_folder(
-                    "Choose the folder of the add-on content (the one holding OBOROMURAMASAPK1)",
+                    "Choose the folder of the DLC content (the one holding OBOROMURAMASAPK1)",
                 ) {
                     self.launcher.choose_addcont(folder);
+                }
+            }
+            Some(Hit::AddPack) => {
+                if self.launcher.working.is_some() {
+                    return;
+                }
+                if let Some(file) = choose_file("Choose the texture pack (a .muratex file)") {
+                    let job = self.launcher.add_pack(&file);
+                    self.start(job);
                 }
             }
             Some(Hit::Play) => self.play(),

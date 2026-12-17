@@ -30,3 +30,9 @@ cargo run --release -p provision --example untexpack -- <name>.muratex <folder> 
 
 Only files named as above, of exactly the size their name says, go in. Unpacking takes the same ones and nothing
 else, so a pack cannot write outside its folder or grow past what its names say.
+
+## Adding a pack from the launcher
+
+On the Graphics page, **Add texture pack** asks for a `.muratex` file, copies it into the packs folder, chooses it and
+unpacks it. Adding a pack with the name of one already there replaces it. The Game page names the optional extra
+content "DLC content".

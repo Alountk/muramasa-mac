@@ -44,6 +44,7 @@ const FIELD_AT: Rect = Rect::new(68.0, 290.0, 560.0, 52.0);
 const BROWSE_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
 const ADDONS_FIELD_AT: Rect = Rect::new(68.0, 442.0, 560.0, 52.0);
 const ADDONS_AT: Rect = Rect::new(640.0, 442.0, 120.0, 52.0);
+const ADD_PACK_AT: Rect = Rect::new(68.0, 400.0, 240.0, 44.0);
 const PLAY_AT: Rect = Rect::new(800.0, 620.0, 312.0, 70.0);
 const DO_AT: Rect = Rect::new(68.0, 510.0, 240.0, 44.0);
 const TRANSLATE_AT: Rect = Rect::new(324.0, 510.0, 240.0, 44.0);
@@ -72,7 +73,9 @@ pub fn tab_at(index: usize) -> Rect {
 pub enum Hit {
     Tab(Tab),
     Browse,
-    Addons,
+    Dlc,
+    /// The button of the Graphics page that adds a texture pack from a file.
+    AddPack,
     Play,
     Report,
     Decrypt,
@@ -214,13 +217,14 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
         Tab::SaveFolder if SAVES_OPEN_AT.holds(x, y) && launcher.savedata().is_some() => {
             Some(Hit::OpenSaves)
         }
+        Tab::Graphics if ADD_PACK_AT.holds(x, y) => Some(Hit::AddPack),
         Tab::SaveFolder | Tab::Display | Tab::Audio | Tab::Graphics => None,
         Tab::Game if DO_AT.holds(x, y) && launcher.can_decrypt() => Some(Hit::Decrypt),
         Tab::Game if DO_AT.holds(x, y) && launcher.can_move() => Some(Hit::Move),
         Tab::Game if TRANSLATE_AT.holds(x, y) && launcher.can_translate() => Some(Hit::Translate),
         Tab::Game if page_at(launcher).is_some_and(|r| r.holds(x, y)) => Some(Hit::Page),
         Tab::Game if BROWSE_AT.holds(x, y) => Some(Hit::Browse),
-        Tab::Game if ADDONS_AT.holds(x, y) => Some(Hit::Addons),
+        Tab::Game if ADDONS_AT.holds(x, y) => Some(Hit::Dlc),
         Tab::Game => None,
     }
 }
@@ -350,7 +354,10 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
         Tab::SaveFolder => saves_page(&mut pen, launcher),
         Tab::Display => rows_page(&mut pen, launcher, "Display"),
         Tab::Audio => rows_page(&mut pen, launcher, "Audio"),
-        Tab::Graphics => rows_page(&mut pen, launcher, "Graphics"),
+        Tab::Graphics => {
+            rows_page(&mut pen, launcher, "Graphics");
+            button(&mut pen, ADD_PACK_AT, "Add texture pack");
+        }
     }
     messages(&mut pen, launcher);
     play_button(&mut pen, launcher);
@@ -392,7 +399,7 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
         ),
     }
 
-    pen.text(68.0, 430.0, 16.0, GREY, "Add-on content (optional)");
+    pen.text(68.0, 430.0, 16.0, GREY, "DLC content (optional)");
     pen.fill(ADDONS_FIELD_AT, FIELD);
     pen.frame(ADDONS_FIELD_AT, 1.0, [0x3A, 0x3A, 0x3A, 255]);
     let (path, colour) = match &launcher.addcont {
@@ -408,7 +415,7 @@ fn game_page(pen: &mut Pen, launcher: &Launcher) {
         &path,
     );
     pen.frame(ADDONS_AT, 1.0, EDGE);
-    pen.centred(ADDONS_AT, 18.0, IVORY, "Add-ons");
+    pen.centred(ADDONS_AT, 18.0, IVORY, "DLC");
 
     // What can be done to this game, one button each; the hints say what they do.
     let mut hints = Vec::new();
@@ -708,7 +715,7 @@ fn hint(setting: Setting, launcher: &Launcher) -> Option<String> {
             Some("Where the game's sound plays; it takes effect when the game starts.".to_string())
         }
         Setting::TexturePack if launcher.packs.is_empty() => Some(
-            "No texture packs yet: put a .muratex file in the packs folder beside the settings.".to_string(),
+            "No texture packs yet: add one with the button below.".to_string(),
         ),
         Setting::TexturePack => Some(
             "Your own larger pictures of the game; the one chosen is unpacked now and applies when the game starts."
@@ -829,7 +836,7 @@ mod tests {
         let (x, y) = at(BROWSE_AT);
         assert_eq!(hit(&launcher, x, y), Some(Hit::Browse));
         let (x, y) = at(ADDONS_AT);
-        assert_eq!(hit(&launcher, x, y), Some(Hit::Addons));
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Dlc));
         let (x, y) = at(PLAY_AT);
         assert_eq!(hit(&launcher, x, y), Some(Hit::Play));
         let (x, y) = at(REPORT_AT);
@@ -1163,6 +1170,17 @@ mod tests {
         launcher.packs.clear();
         assert!(hint(Setting::TexturePack, &launcher)
             .unwrap()
-            .contains(".muratex"));
+            .contains("No texture packs yet"));
+    }
+
+    #[test]
+    fn the_graphics_page_has_a_button_to_add_a_texture_pack() {
+        let mut launcher =
+            Launcher::open(std::env::temp_dir().join("muramasa-addpack/s.txt"), None);
+        launcher.tab = Tab::Graphics;
+        let (x, y) = (ADD_PACK_AT.x + 10.0, ADD_PACK_AT.y + 10.0);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::AddPack));
+        launcher.tab = Tab::Game;
+        assert_ne!(hit(&launcher, x, y), Some(Hit::AddPack));
     }
 }

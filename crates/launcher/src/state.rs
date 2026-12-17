@@ -244,7 +244,7 @@ impl Launcher {
     pub fn choose_addcont(&mut self, folder: PathBuf) {
         if !folder.join("OBOROMURAMASAPK1").is_dir() {
             self.notice =
-                Some("That is not the add-on folder: OBOROMURAMASAPK1 is not in it".to_string());
+                Some("That is not the DLC folder: OBOROMURAMASAPK1 is not in it".to_string());
             return;
         }
         match remember_addcont(&self.settings_file, &folder) {
@@ -254,7 +254,7 @@ impl Launcher {
                 );
             }
             Ok(()) => self.notice = None,
-            Err(e) => self.notice = Some(format!("Could not keep the add-on folder: {e}")),
+            Err(e) => self.notice = Some(format!("Could not keep the DLC folder: {e}")),
         }
         self.refresh_addcont();
     }
@@ -314,6 +314,47 @@ impl Launcher {
     /// Lists the texture packs there are now.
     pub fn refresh_packs(&mut self) {
         self.packs = provision::texpack::list(&provision::texpack::folder(&self.settings_file));
+    }
+
+    /// Adds the texture pack `file` (a `.muratex`) to the packs folder, chooses it and starts unpacking it. A pack of
+    /// the same name is replaced, and its old unpacked folder goes with it. Nothing changes when `file` is not a pack.
+    pub fn add_pack(&mut self, file: &Path) -> Option<Job> {
+        if self.working.is_some() {
+            return None;
+        }
+        let ext = provision::texpack::EXTENSION;
+        let name = file
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .filter(|n| settings::is_pack_name(n) && file.extension().is_some_and(|e| e == ext));
+        let Some(name) = name else {
+            self.notice = Some(format!(
+                "That is not a texture pack: it needs a .{ext} file."
+            ));
+            return None;
+        };
+        let packs = provision::texpack::folder(&self.settings_file);
+        let target = packs.join(format!("{name}.{ext}"));
+        let copied = std::fs::create_dir_all(&packs).and_then(|()| {
+            if file == target {
+                return Ok(());
+            }
+            let part = packs.join(format!("{name}.{ext}.part"));
+            std::fs::copy(file, &part)?;
+            std::fs::rename(&part, &target)
+        });
+        if let Err(e) = copied {
+            self.notice = Some(format!("The texture pack was not added: {e}"));
+            return None;
+        }
+        // An older copy of the same name was unpacked from the pack just replaced.
+        if let Some(old) = settings::texture_pack_dir(&self.settings_file, name).parent() {
+            let _ = std::fs::remove_dir_all(old);
+        }
+        self.notice = None;
+        self.refresh_packs();
+        self.prefs.set_texture_pack(Some(name.to_string()));
+        self.textures_job()
     }
 
     /// The work the pack now chosen needs: its folder unpacked when it is not, and the other packs' folders taken away
@@ -1502,5 +1543,70 @@ mod tests {
         launcher.working = Some(Work::Moving);
         assert!(launcher.adjust(Setting::TexturePack, true).is_none());
         assert_eq!(launcher.prefs.settings.texture_pack, None);
+    }
+    #[test]
+    fn adding_a_pack_copies_it_chooses_it_and_unpacks_it() {
+        let data = scratch("packs-add");
+        let settings = data.join("settings.txt");
+        let elsewhere = scratch("packs-add-from").join("settings.txt");
+        make_pack(&elsewhere, "my-look");
+        let file = provision::texpack::folder(&elsewhere).join("my-look.muratex");
+        let mut launcher = Launcher::open(settings.clone(), None);
+        let Some(Job::Textures { unpack, .. }) = launcher.add_pack(&file) else {
+            panic!("a job to unpack");
+        };
+        let target = provision::texpack::folder(&settings).join("my-look.muratex");
+        assert!(target.is_file(), "the pack is kept with the others");
+        assert!(file.is_file(), "the original is left where it was");
+        assert_eq!(launcher.packs, ["my-look"]);
+        assert_eq!(
+            launcher.prefs.settings.texture_pack.as_deref(),
+            Some("my-look")
+        );
+        assert_eq!(
+            unpack,
+            Some((target, settings::texture_pack_dir(&settings, "my-look")))
+        );
+        assert_eq!(launcher.working, Some(Work::Textures));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_pack_is_refused_and_nothing_changes() {
+        let data = scratch("packs-refuse");
+        let settings = data.join("settings.txt");
+        let other = data.join("notes.txt");
+        std::fs::write(&other, "x").unwrap();
+        let mut launcher = Launcher::open(settings.clone(), None);
+        assert!(launcher.add_pack(&other).is_none());
+        assert!(launcher
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("not a texture pack")));
+        assert_eq!(launcher.prefs.settings.texture_pack, None);
+        assert!(!provision::texpack::folder(&settings).exists());
+        // Nor while something else runs.
+        launcher.working = Some(Work::Moving);
+        assert!(launcher.add_pack(&other).is_none());
+    }
+
+    #[test]
+    fn adding_a_pack_again_replaces_it_and_drops_the_folder_unpacked_from_the_old_one() {
+        let data = scratch("packs-again");
+        let settings = data.join("settings.txt");
+        make_pack(&settings, "a-look");
+        let file = provision::texpack::folder(&settings).join("a-look.muratex");
+        let stale = settings::texture_pack_dir(&settings, "a-look");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("old.rgba"), "old").unwrap();
+        let mut launcher = Launcher::open(settings, None);
+        let job = launcher.add_pack(&file);
+        assert!(matches!(
+            job,
+            Some(Job::Textures {
+                unpack: Some(_),
+                ..
+            })
+        ));
+        assert!(!stale.exists(), "the old unpacked pictures are gone");
     }
 }
