@@ -5,6 +5,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-17
 
+- `scripts/make-dmg.sh` builds a disk image (the application and a link to Applications) for people who download by hand.
+  The launcher's Update page and RecompLauncher keep using the zip.
 - The launcher is `0.1.1`: the first release whose zip carries `recomplauncher.json`.
 - RecompLauncher support (`docs/recomplauncher.md`). `recomplauncher.json` is at the top of every release zip: the
   player picks their decrypted game folder and Play starts the player with `--game=<folder>`. When RecompLauncher starts
