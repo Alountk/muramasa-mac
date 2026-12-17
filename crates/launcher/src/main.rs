@@ -29,6 +29,8 @@ const SYSTEM_SERIF: &str = "/System/Library/Fonts/Supplemental/Times New Roman B
 enum Event {
     PlayerEnded(Result<std::process::ExitStatus, String>),
     Worked(state::Done),
+    /// What GitHub said of the newest release.
+    Checked(Result<provision::update::Release, String>),
 }
 
 struct App {
@@ -158,6 +160,16 @@ impl App {
                     }
                 }
             }
+            Some(Hit::CheckNow) => self.start_check(),
+            Some(Hit::Install) => {
+                let job = self.launcher.install_job();
+                self.start(job);
+            }
+            Some(Hit::ReleasePage) => {
+                if let Err(e) = report::open(provision::update::PAGE) {
+                    self.launcher.notice = Some(format!("Could not open the browser: {e}"));
+                }
+            }
             Some(Hit::Adjust(setting, up)) => {
                 let job = self.launcher.adjust(setting, up);
                 self.start(job);
@@ -191,6 +203,17 @@ impl App {
             None => {}
         }
         self.redraw();
+    }
+
+    /// Asks GitHub for the newest release on a thread of its own.
+    fn start_check(&mut self) {
+        if !self.launcher.begin_check() {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(Event::Checked(provision::update::latest()));
+        });
     }
 
     /// Runs the job on a thread of its own and hears of it when it is done.
@@ -322,6 +345,9 @@ impl ApplicationHandler<Event> for App {
         self.surface = softbuffer::Surface::new(&context, window.clone()).ok();
         self.window = Some(window);
         self.refresh_monitors();
+        if self.launcher.check_at_start() {
+            self.start_check();
+        }
         self.redraw();
     }
 
@@ -390,11 +416,33 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
         let ended = match event {
+            Event::Checked(newest) => {
+                self.launcher.checked(newest);
+                self.redraw();
+                return;
+            }
             Event::Worked(done) => {
                 self.launcher.finish(done);
                 if self.launcher.closing() {
                     event_loop.exit();
                     return;
+                }
+                // An update was installed: the new application opens and this one, the old, ends.
+                if let Some(app) = self.launcher.relaunch.take() {
+                    match std::process::Command::new("open")
+                        .arg("-n")
+                        .arg(&app)
+                        .spawn()
+                    {
+                        Ok(_) => {
+                            event_loop.exit();
+                            return;
+                        }
+                        Err(e) => {
+                            self.launcher.notice =
+                                Some(format!("Updated, but could not open it again: {e}"));
+                        }
+                    }
                 }
                 self.redraw();
                 return;

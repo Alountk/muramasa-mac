@@ -17,6 +17,8 @@ pub enum Setting {
     AudioDevice,
     /// The texture pack the game is drawn with.
     TexturePack,
+    /// Whether the launcher looks for a newer version when it opens.
+    CheckUpdates,
 }
 
 /// What a setting's choices are, where they depend on the machine.
@@ -81,6 +83,10 @@ impl Prefs {
             }
             Setting::SharpText => {
                 s.sharp_text = !s.sharp_text;
+                true
+            }
+            Setting::CheckUpdates => {
+                s.check_updates = !s.check_updates;
                 true
             }
         };

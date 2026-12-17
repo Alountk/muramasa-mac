@@ -1,7 +1,7 @@
 //! What the window shows, in the game's own menu style: the logo on white, tabs joined to a dark panel with a gold edge,
 //! and Play at the bottom right. Everything is measured in logical points; `unit` is how many pixels one of them is.
 use crate::prefs::Setting;
-use crate::state::{Launcher, Tab};
+use crate::state::{Launcher, News, Tab};
 use ab_glyph::FontVec;
 use paint::{fit, marquee_offset, width, Art, Canvas};
 
@@ -44,6 +44,9 @@ const FIELD_AT: Rect = Rect::new(68.0, 290.0, 560.0, 52.0);
 const BROWSE_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
 const ADDONS_FIELD_AT: Rect = Rect::new(68.0, 442.0, 560.0, 52.0);
 const ADDONS_AT: Rect = Rect::new(640.0, 442.0, 120.0, 52.0);
+const CHECK_AT: Rect = Rect::new(68.0, 470.0, 200.0, 44.0);
+const INSTALL_AT: Rect = Rect::new(284.0, 470.0, 260.0, 44.0);
+const RELEASE_AT: Rect = Rect::new(560.0, 470.0, 200.0, 44.0);
 const ADD_PACK_AT: Rect = Rect::new(68.0, 400.0, 240.0, 44.0);
 const PLAY_AT: Rect = Rect::new(800.0, 620.0, 312.0, 70.0);
 const DO_AT: Rect = Rect::new(68.0, 510.0, 240.0, 44.0);
@@ -58,7 +61,7 @@ const REPORT_AT: Rect = Rect::new(68.0, 690.0, 220.0, 36.0);
 
 /// Where a tab is: they end at the panel's right edge, side by side, resting on it.
 pub fn tab_at(index: usize) -> Rect {
-    let (w, h) = (140.0, 50.0);
+    let (w, h) = (124.0, 50.0);
     let from_right = (Tab::ALL.len() - index) as f32;
     Rect::new(
         PANEL_AT.x + PANEL_AT.w - w * from_right - 4.0 * (from_right - 1.0),
@@ -76,6 +79,10 @@ pub enum Hit {
     Dlc,
     /// The button of the Graphics page that adds a texture pack from a file.
     AddPack,
+    /// The Update page's buttons: look for a newer version, install it, open its page.
+    CheckNow,
+    Install,
+    ReleasePage,
     Play,
     Report,
     Decrypt,
@@ -139,6 +146,7 @@ pub fn rows(tab: Tab) -> &'static [(Setting, &'static str)] {
             (Setting::AudioDevice, "Output"),
         ],
         Tab::Graphics => &[(Setting::TexturePack, "Textures")],
+        Tab::Update => &[(Setting::CheckUpdates, "Check at start")],
         Tab::Game | Tab::Controls | Tab::SaveFolder => &[],
     }
 }
@@ -218,7 +226,12 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
             Some(Hit::OpenSaves)
         }
         Tab::Graphics if ADD_PACK_AT.holds(x, y) => Some(Hit::AddPack),
-        Tab::SaveFolder | Tab::Display | Tab::Audio | Tab::Graphics => None,
+        Tab::Update if CHECK_AT.holds(x, y) => Some(Hit::CheckNow),
+        Tab::Update if INSTALL_AT.holds(x, y) && launcher.can_install() => Some(Hit::Install),
+        Tab::Update if RELEASE_AT.holds(x, y) && launcher.newer().is_some() => {
+            Some(Hit::ReleasePage)
+        }
+        Tab::SaveFolder | Tab::Display | Tab::Audio | Tab::Graphics | Tab::Update => None,
         Tab::Game if DO_AT.holds(x, y) && launcher.can_decrypt() => Some(Hit::Decrypt),
         Tab::Game if DO_AT.holds(x, y) && launcher.can_move() => Some(Hit::Move),
         Tab::Game if TRANSLATE_AT.holds(x, y) && launcher.can_translate() => Some(Hit::Translate),
@@ -330,7 +343,12 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
         pen.fill(at, if on { EDGE } else { TAB });
         let inner = Rect::new(at.x + 3.0, at.y + 3.0, at.w - 6.0, at.h - 3.0);
         pen.fill(inner, if on { PANEL } else { TAB });
-        pen.centred(at, 21.0, if on { IVORY } else { DIM }, tab.label());
+        // A newer version is marked on its tab.
+        let label = match tab {
+            Tab::Update if launcher.newer().is_some() => "Update *",
+            _ => tab.label(),
+        };
+        pen.centred(at, 21.0, if on { IVORY } else { DIM }, label);
     }
     // The panel starts under the tabs; the selected tab is open into it.
     pen.fill(PANEL_AT, EDGE);
@@ -354,6 +372,7 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
         Tab::SaveFolder => saves_page(&mut pen, launcher),
         Tab::Display => rows_page(&mut pen, launcher, "Display"),
         Tab::Audio => rows_page(&mut pen, launcher, "Audio"),
+        Tab::Update => update_page(&mut pen, launcher),
         Tab::Graphics => {
             rows_page(&mut pen, launcher, "Graphics");
             button(&mut pen, ADD_PACK_AT, "Add texture pack");
@@ -635,6 +654,51 @@ fn saves_page(pen: &mut Pen, launcher: &Launcher) {
     );
 }
 
+/// The Update page: the version running, what is known of a newer one, and what can be done about it.
+fn update_page(pen: &mut Pen, launcher: &Launcher) {
+    rows_page(pen, launcher, "Update");
+    pen.text(
+        68.0,
+        392.0,
+        20.0,
+        IVORY,
+        &format!("Installed: {}", launcher.version),
+    );
+    let (colour, says) = match &launcher.news {
+        News::Unknown => (GREY, "Not checked yet.".to_string()),
+        News::Checking => (GREY, "Looking for a newer version…".to_string()),
+        News::Latest => (GOOD, "You have the newest version.".to_string()),
+        News::Newer(release) => (GOOD, format!("Version {} is available.", release.version)),
+        News::Failed(why) => (BAD, why.clone()),
+    };
+    pen.line(68.0, 428.0, 19.0, 692.0, colour, first_line(&says));
+    button(pen, CHECK_AT, "Check now");
+    if launcher.can_install() {
+        button(pen, INSTALL_AT, "Download and install");
+    }
+    if launcher.newer().is_some() {
+        button(pen, RELEASE_AT, "Release page");
+        if launcher.app_path().is_none() {
+            pen.line(
+                68.0,
+                550.0,
+                16.0,
+                692.0,
+                GREY,
+                "This copy does not run from a Mac application, so it cannot replace itself: use the release page.",
+            );
+        }
+    }
+    pen.line(
+        68.0,
+        690.0 - 70.0,
+        16.0,
+        692.0,
+        GREY,
+        "Only the application is updated: the game, saves, settings and texture packs are not touched.",
+    );
+}
+
 /// A page of rows: each a name, then the value between two arrows.
 fn rows_page(pen: &mut Pen, launcher: &Launcher, title: &str) {
     pen.text(68.0, 262.0, 34.0, IVORY, title);
@@ -682,6 +746,7 @@ fn value_text(
         Setting::Volume => format!("{} / {}", s.volume, settings::FULL_VOLUME),
         Setting::Fullscreen => on(s.fullscreen),
         Setting::SharpText => on(s.sharp_text),
+        Setting::CheckUpdates => on(s.check_updates),
         Setting::Resolution if s.resolution == settings::MATCH_WINDOW => {
             "Follows the window".to_string()
         }
@@ -709,6 +774,9 @@ fn hint(setting: Setting, launcher: &Launcher) -> Option<String> {
     match setting {
         Setting::Resolution => {
             Some("How many times the game's 960 x 544 the picture is drawn at.".to_string())
+        }
+        Setting::CheckUpdates => {
+            Some("Asks GitHub for the newest version when the launcher opens; nothing else is sent.".to_string())
         }
         Setting::Monitor => Some("Where the game opens, and where full screen goes.".to_string()),
         Setting::AudioDevice => {
@@ -932,6 +1000,16 @@ mod tests {
         launcher.focus = std::env::var("MURAMASA_LAUNCHER_FOCUS")
             .ok()
             .and_then(|n| n.parse().ok());
+        // `MURAMASA_LAUNCHER_NEWER` is a version: that release is shown as the newer one, for the Update page.
+        if let Ok(version) = std::env::var("MURAMASA_LAUNCHER_NEWER") {
+            launcher.news = News::Newer(provision::update::Release {
+                version,
+                url: String::new(),
+                size: 1,
+                sha256: String::new(),
+                page: provision::update::PAGE.to_string(),
+            });
+        }
         let canvas = draw(&launcher, &font, &logo(), 1.0);
         let mut out = png::Encoder::new(
             std::fs::File::create(file).unwrap(),
@@ -1182,5 +1260,61 @@ mod tests {
         assert_eq!(hit(&launcher, x, y), Some(Hit::AddPack));
         launcher.tab = Tab::Game;
         assert_ne!(hit(&launcher, x, y), Some(Hit::AddPack));
+    }
+
+    #[test]
+    fn the_update_page_has_its_buttons_only_when_they_can_be_used() {
+        let mut launcher =
+            Launcher::open(std::env::temp_dir().join("muramasa-updpage/s.txt"), None);
+        launcher.tab = Tab::Update;
+        let at = |r: Rect| (r.x + 10.0, r.y + 10.0);
+        let (x, y) = at(CHECK_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::CheckNow));
+        // Nothing newer: no install and no release page.
+        let (ix, iy) = at(INSTALL_AT);
+        let (rx, ry) = at(RELEASE_AT);
+        assert_eq!(hit(&launcher, ix, iy), None);
+        assert_eq!(hit(&launcher, rx, ry), None);
+        launcher.checked(Ok(release("9.9.9")));
+        assert_eq!(hit(&launcher, rx, ry), Some(Hit::ReleasePage));
+        // Not run from an application: it cannot replace itself, so there is no install button.
+        assert_eq!(hit(&launcher, ix, iy), None);
+        launcher.set_app_for_test(Some(std::env::temp_dir().join("X.app")));
+        assert_eq!(hit(&launcher, ix, iy), Some(Hit::Install));
+        // The row that switches the check at start is the page's own.
+        assert_eq!(
+            rows(Tab::Update),
+            [(Setting::CheckUpdates, "Check at start")]
+        );
+        let (ax, ay) = (arrow_at(0, true).x + 5.0, arrow_at(0, true).y + 5.0);
+        assert_eq!(
+            hit(&launcher, ax, ay),
+            Some(Hit::Adjust(Setting::CheckUpdates, true))
+        );
+    }
+
+    fn release(version: &str) -> provision::update::Release {
+        provision::update::Release {
+            version: version.to_string(),
+            url: "https://github.com/x".to_string(),
+            size: 1,
+            sha256: "0".repeat(64),
+            page: provision::update::PAGE.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_newer_version_is_marked_on_its_tab_and_every_tab_fits_the_window() {
+        let tabs = Tab::ALL.len();
+        let first = tab_at(0);
+        let last = tab_at(tabs - 1);
+        assert!(first.x > 150.0, "the tabs stay clear of the window's edge");
+        assert!(last.x + last.w <= PANEL_AT.x + PANEL_AT.w);
+        for i in 1..tabs {
+            assert!(
+                tab_at(i - 1).x + tab_at(i - 1).w <= tab_at(i).x,
+                "no tab covers another"
+            );
+        }
     }
 }

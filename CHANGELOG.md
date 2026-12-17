@@ -5,6 +5,12 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-17
 
+- Launcher: an Update page (`docs/updates.md`). It looks for the newest release of this repository when it opens
+  (`check_updates`, on by default) or on **Check now**; **Download and install** fetches
+  `Muramasa-Mac-<version>-macos-arm64.zip`, checks its size and SHA-256 against the release, verifies the signatures of
+  the new programs and replaces the application in one step, the game inside it going along; if anything fails the
+  application is left as it was. Only the application is updated, never the game, saves, settings or texture packs.
+  `scripts/make-zip.sh` builds the zip a release carries; the launcher is `0.1.0`.
 - Launcher and player: texture packs (`docs/texture-packs.md`). A pack is one compressed file, `packs/<name>.muratex`
   (about nine times smaller than the loose pictures); a new Graphics page chooses it, unpacks it in the background into
   `plugins/<name>/textures/` and the player reads it after the `textures/` folder. `texture_pack` is a new setting.

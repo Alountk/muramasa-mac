@@ -85,7 +85,7 @@ Play keeps the choice (`~/.muramasa-rust/game.txt`, choosing alone does not) and
 
 ## The launcher
 
-The launcher's Controls (keyboard keys and controller buttons), Display (full screen, the screen the game opens on, window size, sharp text, language), Audio (volume, the sound output) and Save Folder pages edit the same settings file as the in-game menu (F1), which stays. `cargo run --release -p player -- --check <folder>` says whether a folder has the files the player needs and
+The launcher's Controls (keyboard keys and controller buttons), Display (full screen, the screen the game opens on, window size, sharp text, language), Audio (volume, the sound output), Graphics (texture packs), Update (newer versions of the application, `docs/updates.md`) and Save Folder pages edit the same settings file as the in-game menu (F1), which stays. `cargo run --release -p player -- --check <folder>` says whether a folder has the files the player needs and
 executables that start with the ELF signature, without opening a window (it does not parse them).
 
 - **A decrypted game** (the folder with `app0/`, `patch0/` and, optionally, `addcont0/`) runs as it is.

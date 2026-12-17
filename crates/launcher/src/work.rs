@@ -38,6 +38,15 @@ pub fn run(job: Job) -> Done {
                 (game, None)
             }),
         },
+        Job::Install { app, release } => Done {
+            work: Work::Updating,
+            result: provision::update::install(&app, &release).map(|()| {
+                (
+                    std::path::PathBuf::new(),
+                    Some(format!("Updated to {}. Opening it…", release.version)),
+                )
+            }),
+        },
         Job::Textures {
             unpack,
             remove,
