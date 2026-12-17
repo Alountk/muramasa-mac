@@ -1,6 +1,6 @@
 [package]
 name = "launcher"
-version = "0.1.0"
+version = "0.1.1"
 description = "The program that opens first: it checks and installs the game, and starts the player"
 edition.workspace = true
 license.workspace = true
