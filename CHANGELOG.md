@@ -5,6 +5,9 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-17
 
+- Player: texture plugins. A folder `plugins/<name>/textures/` beside the settings holds replacements in the same
+  format; the player reads them after the `textures/` folder (which wins) in name order. A plugin is only a folder of
+  the player's own pictures: nothing of the game is in the repository or in the app.
 - Fix: the brush font of the menus is no longer redrawn with Times New Roman; it is drawn with Yuji Boku, a brush
   font that ships with the player (SIL Open Font License) (postmortem 040).
 

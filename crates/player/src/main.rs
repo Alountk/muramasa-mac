@@ -174,9 +174,12 @@ fn main() {
         sharpen_brush();
     }
 
-    // The player's own larger versions of the game's textures, when the folder beside the settings has any.
+    // The player's own larger versions of the game's textures: the folder beside the settings first, then each
+    // plugin's, so what is put in the folder by hand wins over a plugin.
     if let Some(file) = &settings_file {
-        render::replace_textures_from(&file.with_file_name("textures"));
+        let mut dirs = vec![file.with_file_name("textures")];
+        dirs.extend(render::plugin_texture_dirs(&file.with_file_name("plugins")));
+        render::replace_textures_from_all(&dirs);
     }
 
     let worker = launch.map(|launch| {
