@@ -34,5 +34,7 @@ else, so a pack cannot write outside its folder or grow past what its names say.
 ## Adding a pack from the launcher
 
 On the Graphics page, **Add texture pack** asks for a `.muratex` file, copies it into the packs folder, chooses it and
-unpacks it. Adding a pack with the name of one already there replaces it. The Game page names the optional extra
+unpacks it. The copy waits under another name until it has unpacked, so a pack that is broken changes nothing: the one there
+before, and its pictures, stay. Adding a pack with the name of one already there replaces it once the new one has
+unpacked. A pack holds at most 8 GiB of pictures, each of at most 16 million texels (4096 x 4096). The Game page names the optional extra
 content "DLC content".

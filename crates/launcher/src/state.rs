@@ -90,7 +90,10 @@ pub enum Job {
     /// chosen one, `(pack file, folder)`, when its folder is not there.
     Textures {
         unpack: Option<(PathBuf, PathBuf)>,
-        remove: Vec<PathBuf>,
+        /// Each folder with the pack file that unpacks it again.
+        remove: Vec<(PathBuf, PathBuf)>,
+        /// A pack just added, `(where it waits, where it is kept)`: it is kept once it has unpacked.
+        adopt: Option<(PathBuf, PathBuf)>,
         says: String,
     },
 }
@@ -307,7 +310,7 @@ impl Launcher {
         }
         self.notice = self.prefs.failed.clone();
         (what == Setting::TexturePack)
-            .then(|| self.textures_job())
+            .then(|| self.textures_job(None))
             .flatten()
     }
 
@@ -335,48 +338,53 @@ impl Launcher {
         };
         let packs = provision::texpack::folder(&self.settings_file);
         let target = packs.join(format!("{name}.{ext}"));
+        let staged = packs.join(format!("{name}.{ext}.new"));
+        // The copy waits under another name: a pack that does not unpack must not replace one that does.
         let copied = std::fs::create_dir_all(&packs).and_then(|()| {
-            if file == target {
-                return Ok(());
-            }
-            let part = packs.join(format!("{name}.{ext}.part"));
-            std::fs::copy(file, &part)?;
-            std::fs::rename(&part, &target)
+            std::fs::copy(file, &staged)?;
+            Ok(())
         });
         if let Err(e) = copied {
+            let _ = std::fs::remove_file(&staged);
             self.notice = Some(format!("The texture pack was not added: {e}"));
             return None;
         }
-        // An older copy of the same name was unpacked from the pack just replaced.
-        if let Some(old) = settings::texture_pack_dir(&self.settings_file, name).parent() {
-            let _ = std::fs::remove_dir_all(old);
-        }
-        self.notice = None;
-        self.refresh_packs();
-        self.prefs.set_texture_pack(Some(name.to_string()));
-        self.textures_job()
+        let name = name.to_string();
+        self.prefs.set_texture_pack(Some(name.clone()));
+        let folder = settings::texture_pack_dir(&self.settings_file, &name);
+        self.textures_job(Some((staged.clone(), folder, (staged, target))))
     }
 
     /// The work the pack now chosen needs: its folder unpacked when it is not, and the other packs' folders taken away
     /// (only those a pack file keeps, so nothing is lost that cannot be unpacked again). None when there is none.
-    fn textures_job(&mut self) -> Option<Job> {
+    fn textures_job(
+        &mut self,
+        added: Option<(PathBuf, PathBuf, (PathBuf, PathBuf))>,
+    ) -> Option<Job> {
         let chosen = self.prefs.settings.texture_pack.clone();
         let file = |name: &str| {
             provision::texpack::folder(&self.settings_file)
                 .join(format!("{name}.{}", provision::texpack::EXTENSION))
         };
         let folder = |name: &str| settings::texture_pack_dir(&self.settings_file, name);
-        let remove: Vec<PathBuf> = self
+        let remove: Vec<(PathBuf, PathBuf)> = self
             .packs
             .iter()
             .filter(|name| Some(*name) != chosen.as_ref())
-            .filter_map(|name| folder(name).parent().map(Path::to_path_buf))
-            .filter(|dir| dir.exists())
+            .filter(|name| file(name).is_file())
+            .filter_map(|name| Some((folder(name).parent()?.to_path_buf(), file(name))))
+            .filter(|(dir, _)| dir.exists())
             .collect();
-        let unpack = chosen
-            .as_ref()
-            .filter(|name| !folder(name).is_dir())
-            .map(|name| (file(name), folder(name)));
+        let (unpack, adopt) = match added {
+            Some((staged, folder, adopt)) => (Some((staged, folder)), Some(adopt)),
+            None => (
+                chosen
+                    .as_ref()
+                    .filter(|name| !folder(name).is_dir())
+                    .map(|name| (file(name), folder(name))),
+                None,
+            ),
+        };
         if unpack.is_none() && remove.is_empty() {
             return None;
         }
@@ -388,6 +396,7 @@ impl Launcher {
         Some(Job::Textures {
             unpack,
             remove,
+            adopt,
             says,
         })
     }
@@ -659,6 +668,11 @@ impl Launcher {
     pub fn finish(&mut self, done: Done) {
         self.working = None;
         self.status = None;
+        // The pack chosen is not there to draw with: the choice goes back to the game's own pictures, even when the
+        // window is closing, for what is kept would otherwise name a folder that is not there.
+        if done.work == Work::Textures && done.result.is_err() {
+            self.prefs.set_texture_pack(None);
+        }
         // The window was asked to close meanwhile: there is nothing left to tell.
         if self.closing {
             return;
@@ -671,14 +685,12 @@ impl Launcher {
                     Work::Translating => format!("The translation was not installed: {why}"),
                     Work::Textures => format!("The textures were not unpacked: {why}"),
                 });
-                // The pack chosen is not there to draw with: the choice goes back to the game's own pictures.
-                if work == Work::Textures {
-                    self.prefs.set_texture_pack(None);
-                }
             }
             (Work::Textures, Ok((_, note))) => {
-                self.notice = None;
-                self.status = note;
+                self.refresh_packs();
+                // A choice that could not be saved is not applied when the game starts: that is what to say.
+                self.notice = self.prefs.failed.clone();
+                self.status = note.filter(|_| self.notice.is_none());
             }
             (Work::Translating, Ok(_)) => {
                 self.notice = None;
@@ -1464,6 +1476,7 @@ mod tests {
         let done = crate::work::run(Job::Textures {
             unpack: Some((pack, folder.clone())),
             remove,
+            adopt: None,
             says: "ready".to_string(),
         });
         launcher.finish(done);
@@ -1475,7 +1488,13 @@ mod tests {
         else {
             panic!("a job to unpack");
         };
-        assert_eq!(remove, [folder.parent().unwrap().to_path_buf()]);
+        assert_eq!(
+            remove,
+            [(
+                folder.parent().unwrap().to_path_buf(),
+                provision::texpack::folder(&settings).join("a-look.muratex")
+            )]
+        );
         assert_eq!(
             unpack.unwrap().1,
             settings::texture_pack_dir(&settings, "b-look")
@@ -1506,7 +1525,13 @@ mod tests {
             panic!("a job to remove");
         };
         assert!(unpack.is_none());
-        assert_eq!(remove, [there.parent().unwrap().to_path_buf()]);
+        assert_eq!(
+            remove,
+            [(
+                there.parent().unwrap().to_path_buf(),
+                provision::texpack::folder(&settings).join("a-look.muratex")
+            )]
+        );
         assert!(lone.is_dir());
     }
 
@@ -1552,20 +1577,22 @@ mod tests {
         make_pack(&elsewhere, "my-look");
         let file = provision::texpack::folder(&elsewhere).join("my-look.muratex");
         let mut launcher = Launcher::open(settings.clone(), None);
-        let Some(Job::Textures { unpack, .. }) = launcher.add_pack(&file) else {
+        let Some(Job::Textures { unpack, adopt, .. }) = launcher.add_pack(&file) else {
             panic!("a job to unpack");
         };
         let target = provision::texpack::folder(&settings).join("my-look.muratex");
-        assert!(target.is_file(), "the pack is kept with the others");
+        let staged = provision::texpack::folder(&settings).join("my-look.muratex.new");
+        assert!(staged.is_file(), "the copy waits until it has unpacked");
+        assert!(!target.exists());
+        assert_eq!(adopt, Some((staged.clone(), target)));
         assert!(file.is_file(), "the original is left where it was");
-        assert_eq!(launcher.packs, ["my-look"]);
         assert_eq!(
             launcher.prefs.settings.texture_pack.as_deref(),
             Some("my-look")
         );
         assert_eq!(
             unpack,
-            Some((target, settings::texture_pack_dir(&settings, "my-look")))
+            Some((staged, settings::texture_pack_dir(&settings, "my-look")))
         );
         assert_eq!(launcher.working, Some(Work::Textures));
     }
@@ -1590,7 +1617,105 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_pack_again_replaces_it_and_drops_the_folder_unpacked_from_the_old_one() {
+    fn a_pack_added_that_does_not_unpack_leaves_the_working_one_as_it_was() {
+        let data = scratch("packs-corrupt");
+        let settings = data.join("settings.txt");
+        make_pack(&settings, "a-look");
+        let kept = provision::texpack::folder(&settings).join("a-look.muratex");
+        let before = std::fs::read(&kept).unwrap();
+        let folder = settings::texture_pack_dir(&settings, "a-look");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("old.rgba"), "old").unwrap();
+        let broken = data.join("a-look.muratex");
+        std::fs::write(&broken, "not a zip").unwrap();
+        let mut launcher = Launcher::open(settings.clone(), None);
+        launcher.refresh_packs();
+        let job = launcher.add_pack(&broken).expect("a job");
+        let done = crate::work::run(job);
+        assert!(done.result.is_err());
+        launcher.finish(done);
+        assert_eq!(
+            std::fs::read(&kept).unwrap(),
+            before,
+            "the old pack is kept"
+        );
+        assert!(folder.join("old.rgba").is_file(), "its pictures are kept");
+        assert!(
+            !kept.with_extension("muratex.new").exists(),
+            "the copy is gone"
+        );
+        assert_eq!(launcher.prefs.settings.texture_pack, None);
+    }
+
+    #[test]
+    fn a_pack_added_that_unpacks_takes_its_place_among_the_packs() {
+        let data = scratch("packs-adopt");
+        let settings = data.join("settings.txt");
+        let elsewhere = scratch("packs-adopt-from").join("settings.txt");
+        make_pack(&elsewhere, "my-look");
+        let file = provision::texpack::folder(&elsewhere).join("my-look.muratex");
+        let mut launcher = Launcher::open(settings.clone(), None);
+        let done = crate::work::run(launcher.add_pack(&file).expect("a job"));
+        launcher.finish(done);
+        let kept = provision::texpack::folder(&settings);
+        assert!(kept.join("my-look.muratex").is_file());
+        assert!(!kept.join("my-look.muratex.new").exists());
+        assert_eq!(launcher.packs, ["my-look"]);
+        assert!(settings::texture_pack_dir(&settings, "my-look")
+            .join("00000000000000ab_1x1_1x1.rgba")
+            .is_file());
+    }
+
+    #[test]
+    fn a_folder_is_not_removed_when_its_pack_file_is_gone_by_the_time_the_job_runs() {
+        let data = scratch("packs-gone");
+        let dir = data.join("plugins/a-look");
+        std::fs::create_dir_all(dir.join("textures")).unwrap();
+        let done = crate::work::run(Job::Textures {
+            unpack: None,
+            remove: vec![(dir.clone(), data.join("packs/a-look.muratex"))],
+            adopt: None,
+            says: String::new(),
+        });
+        assert!(done.result.is_ok());
+        assert!(dir.join("textures").is_dir(), "it may be the only copy");
+    }
+
+    #[test]
+    fn a_pack_that_fails_while_the_window_closes_is_still_taken_off_the_settings() {
+        let data = scratch("packs-closing");
+        let settings = data.join("settings.txt");
+        let mut launcher = Launcher::open(settings.clone(), None);
+        launcher.prefs.set_texture_pack(Some("bad".to_string()));
+        launcher.closing = true;
+        launcher.finish(Done {
+            work: Work::Textures,
+            result: Err("broken".to_string()),
+        });
+        assert_eq!(launcher.prefs.settings.texture_pack, None);
+        assert!(!std::fs::read_to_string(&settings)
+            .unwrap_or_default()
+            .contains("texture_pack"));
+    }
+
+    #[test]
+    fn a_choice_that_could_not_be_saved_is_told_instead_of_textures_ready() {
+        let data = scratch("packs-unsaved");
+        let mut launcher = Launcher::open(data.join("settings.txt"), None);
+        launcher.prefs.failed = Some("Could not save the settings: read-only".to_string());
+        launcher.finish(Done {
+            work: Work::Textures,
+            result: Ok((PathBuf::new(), Some("Textures ready: a.".to_string()))),
+        });
+        assert!(launcher
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Could not save")));
+        assert_eq!(launcher.status, None);
+    }
+
+    #[test]
+    fn adding_a_pack_again_unpacks_it_anew_and_the_old_pictures_go_only_then() {
         let data = scratch("packs-again");
         let settings = data.join("settings.txt");
         make_pack(&settings, "a-look");
@@ -1599,14 +1724,16 @@ mod tests {
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("old.rgba"), "old").unwrap();
         let mut launcher = Launcher::open(settings, None);
-        let job = launcher.add_pack(&file);
-        assert!(matches!(
-            job,
-            Some(Job::Textures {
-                unpack: Some(_),
-                ..
-            })
-        ));
-        assert!(!stale.exists(), "the old unpacked pictures are gone");
+        let job = launcher
+            .add_pack(&file)
+            .expect("a job even with the folder there");
+        assert!(
+            stale.join("old.rgba").is_file(),
+            "nothing is removed before the job"
+        );
+        let done = crate::work::run(job);
+        assert!(done.result.is_ok());
+        assert!(!stale.join("old.rgba").exists());
+        assert!(stale.join("00000000000000ab_1x1_1x1.rgba").is_file());
     }
 }

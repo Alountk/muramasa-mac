@@ -189,7 +189,10 @@ mod tests {
         let archive = seven_zipped(&dir, &folder, "Muramasa-Patch.7z");
         let out = dir.join("settings/lang/es");
         install(&archive, &source, &out).unwrap();
-        assert_eq!(std::fs::read(out.join("NinPriPatch.cpk")).unwrap(), b"traducido");
+        assert_eq!(
+            std::fs::read(out.join("NinPriPatch.cpk")).unwrap(),
+            b"traducido"
+        );
         assert!(archive.is_file(), "the download is left where it was");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -206,7 +209,10 @@ mod tests {
         let archive = seven_zipped(&dir, &dir.join("wrapped"), "wrapped.7z");
         let out = dir.join("settings/lang/es");
         install(&archive, &source, &out).unwrap();
-        assert_eq!(std::fs::read(out.join("NinPriPatch.cpk")).unwrap(), b"traducido");
+        assert_eq!(
+            std::fs::read(out.join("NinPriPatch.cpk")).unwrap(),
+            b"traducido"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

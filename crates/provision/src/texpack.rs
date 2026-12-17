@@ -11,6 +11,16 @@ pub const EXTENSION: &str = "muratex";
 
 /// The longest side of a picture the player draws; a pack never asks for more.
 const MAX_SIDE: usize = 8192;
+/// The most texels one picture can have (what the player's renderer takes) and the most bytes a whole pack can hold.
+const MAX_TEXELS: usize = 1 << 24;
+const MAX_TOTAL: u64 = 8 << 30;
+
+/// The file a write goes to before it replaces `path`: beside it, and never `path` itself whatever its name ends with.
+fn staging(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".part");
+    PathBuf::from(name)
+}
 
 /// Where the pack files are kept: beside the settings.
 pub fn folder(settings_file: &Path) -> PathBuf {
@@ -26,7 +36,9 @@ pub fn list(dir: &Path) -> Vec<String> {
         .filter_map(|e| {
             let path = e.path();
             let name = path.file_stem()?.to_str()?.to_string();
-            (path.extension()? == EXTENSION && settings::is_pack_name(&name)).then_some(name)
+            // A folder called `x.muratex` is no pack: nothing could be unpacked from it.
+            (path.extension()? == EXTENSION && settings::is_pack_name(&name) && path.is_file())
+                .then_some(name)
         })
         .collect();
     names.sort();
@@ -48,26 +60,30 @@ fn size_of(name: &str) -> Option<usize> {
         && hash.len() <= 16
         && hash.chars().all(|c| c.is_ascii_hexdigit())
         && parts.next().is_none()
-        && [w, h].iter().all(|n| (1..=MAX_SIDE).contains(n));
-    ok.then_some(w * h * 4)
+        && [w, h].iter().all(|n| (1..=MAX_SIDE).contains(n))
+        && w * h <= MAX_TEXELS;
+    // The sides are checked before they are multiplied, so nothing overflows.
+    ok.then(|| w * h * 4)
 }
 
 /// Writes the replacements in `from` (the files named as the player reads them; anything else is left out) into the
 /// pack `out`, through a file beside it that replaces it whole. How many it holds.
 pub fn pack(from: &Path, out: &Path) -> Result<usize, String> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(from)
-        .map_err(|e| format!("Could not read {}: {e}", from.display()))?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let named = p.file_name().and_then(|n| n.to_str()).and_then(size_of);
-            named.is_some()
-                && std::fs::metadata(p)
-                    .is_ok_and(|m| m.is_file() && Some(m.len() as usize) == named)
-        })
-        .collect();
+    let unreadable = |e: std::io::Error| format!("Could not read {}: {e}", from.display());
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(from).map_err(unreadable)? {
+        let path = entry.map_err(unreadable)?.path();
+        // Names that are no replacement are skipped; a replacement that cannot be looked at is an error, not a gap.
+        let Some(named) = path.file_name().and_then(|n| n.to_str()).and_then(size_of) else {
+            continue;
+        };
+        let meta = std::fs::metadata(&path).map_err(unreadable)?;
+        if meta.is_file() && meta.len() == named as u64 {
+            files.push(path);
+        }
+    }
     files.sort();
-    let part = out.with_extension("part");
+    let part = staging(out);
     let written = (|| -> Result<(), String> {
         if let Some(dir) = out.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -102,15 +118,21 @@ pub fn pack(from: &Path, out: &Path) -> Result<usize, String> {
 /// a replacement are taken, each of the size its name says, so nothing lands outside `dest` and a pack cannot fill
 /// the disk. How many pictures there are.
 pub fn unpack(pack: &Path, dest: &Path) -> Result<usize, String> {
+    unpack_within(pack, dest, MAX_TOTAL)
+}
+
+/// `unpack`, taking no more than `max_total` bytes of pictures in all.
+fn unpack_within(pack: &Path, dest: &Path, max_total: u64) -> Result<usize, String> {
     let file =
         std::fs::File::open(pack).map_err(|e| format!("Could not open {}: {e}", pack.display()))?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
         .map_err(|e| format!("{} is not a texture pack: {e}", pack.display()))?;
-    let part = dest.with_extension("part");
+    let part = staging(dest);
     let _ = std::fs::remove_dir_all(&part);
     let done = (|| -> Result<usize, String> {
         std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
         let mut count = 0;
+        let mut total = 0u64;
         for i in 0..zip.len() {
             let entry = zip.by_index(i).map_err(|e| e.to_string())?;
             let Some((name, len)) = entry
@@ -122,6 +144,10 @@ pub fn unpack(pack: &Path, dest: &Path) -> Result<usize, String> {
             };
             if entry.size() != len as u64 {
                 return Err(format!("{name} is not the size its name says"));
+            }
+            total += len as u64;
+            if total > max_total {
+                return Err("the pack holds more pictures than fit".to_string());
             }
             let mut out = std::fs::File::create(part.join(&name)).map_err(|e| e.to_string())?;
             let copied = std::io::copy(&mut entry.take(len as u64 + 1), &mut out)
@@ -271,5 +297,67 @@ mod tests {
         assert!(list(&dir.join("missing")).is_empty());
         let settings = Path::new("/data/settings.txt");
         assert_eq!(folder(settings), Path::new("/data/packs"));
+    }
+
+    #[test]
+    fn a_folder_named_like_a_pack_is_not_listed() {
+        let dir = scratch("list-dir");
+        std::fs::write(dir.join("real.muratex"), b"x").unwrap();
+        std::fs::create_dir_all(dir.join("folder.muratex")).unwrap();
+        assert_eq!(list(&dir), ["real"]);
+    }
+
+    #[test]
+    fn a_picture_beyond_the_texels_the_renderer_takes_is_not_one_and_huge_sides_do_not_overflow() {
+        assert_eq!(size_of("ab_1x1_4096x4096.rgba"), Some(4096 * 4096 * 4));
+        assert_eq!(size_of("ab_1x1_8192x4096.rgba"), None);
+        assert_eq!(size_of("ab_1x1_18446744073709551615x2.rgba"), None);
+        assert_eq!(size_of("ab_1x1_2x18446744073709551615.rgba"), None);
+    }
+
+    #[test]
+    fn a_replacement_that_cannot_be_looked_at_stops_the_pack_instead_of_being_left_out() {
+        let (from, to) = (scratch("dangling-from"), scratch("dangling-to"));
+        let out = to.join("look.muratex");
+        std::fs::write(&out, b"the pack there was").unwrap();
+        std::os::unix::fs::symlink(
+            to.join("nowhere"),
+            from.join("00000000000000ab_1x1_1x1.rgba"),
+        )
+        .unwrap();
+        assert!(pack(&from, &out).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"the pack there was");
+    }
+
+    #[test]
+    fn a_destination_ending_in_part_is_not_its_own_staging_file() {
+        let (from, to) = (scratch("part-from"), scratch("part-to"));
+        std::fs::write(from.join("00000000000000ab_1x1_1x1.rgba"), [5u8; 4]).unwrap();
+        let out = to.join("look.part");
+        assert_eq!(pack(&from, &out), Ok(1));
+        let dest = to.join("textures.part");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("keep.rgba"), "old").unwrap();
+        assert_eq!(unpack(&out, &dest), Ok(1));
+        assert!(dest.join("00000000000000ab_1x1_1x1.rgba").is_file());
+        // A pack that fails leaves the destination as it was.
+        let bad = to.join("bad.muratex");
+        std::fs::write(&bad, b"nope").unwrap();
+        assert!(unpack(&bad, &dest).is_err());
+        assert!(dest.join("00000000000000ab_1x1_1x1.rgba").is_file());
+    }
+
+    #[test]
+    fn a_pack_that_holds_more_than_the_limit_is_refused_before_it_fills_the_disk() {
+        let (from, to) = (scratch("total-from"), scratch("total-to"));
+        for n in 1..=3 {
+            std::fs::write(from.join(format!("{n:016x}_1x1_2x2.rgba")), [1u8; 16]).unwrap();
+        }
+        let file = to.join("look.muratex");
+        assert_eq!(pack(&from, &file), Ok(3));
+        let dest = to.join("textures");
+        assert!(unpack_within(&file, &dest, 40).is_err());
+        assert!(!dest.exists(), "nothing replaces the destination");
+        assert_eq!(unpack_within(&file, &dest, 48), Ok(3));
     }
 }

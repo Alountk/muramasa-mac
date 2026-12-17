@@ -41,27 +41,44 @@ pub fn run(job: Job) -> Done {
         Job::Textures {
             unpack,
             remove,
+            adopt,
             says,
         } => Done {
             work: Work::Textures,
-            result: textures(unpack, &remove).map(|()| (std::path::PathBuf::new(), Some(says))),
+            result: textures(unpack, &remove, adopt)
+                .map(|()| (std::path::PathBuf::new(), Some(says))),
         },
     }
 }
 
-/// Takes the folders away, then unpacks the pack into its folder.
+/// Takes the folders away (each only while its pack file is there to unpack it again), then unpacks the pack into its
+/// folder. A pack just added waits under another name until it has unpacked: then it takes its place among the packs,
+/// and if it did not unpack, what was there before is untouched.
 fn textures(
     unpack: Option<(std::path::PathBuf, std::path::PathBuf)>,
-    remove: &[std::path::PathBuf],
+    remove: &[(std::path::PathBuf, std::path::PathBuf)],
+    adopt: Option<(std::path::PathBuf, std::path::PathBuf)>,
 ) -> Result<(), String> {
-    for dir in remove {
+    for (dir, pack) in remove {
+        if !pack.is_file() {
+            continue;
+        }
         std::fs::remove_dir_all(dir)
             .map_err(|e| format!("Could not remove {}: {e}", dir.display()))?;
     }
-    if let Some((pack, folder)) = unpack {
-        provision::texpack::unpack(&pack, &folder)?;
+    let unpacked = match unpack {
+        Some((pack, folder)) => provision::texpack::unpack(&pack, &folder).map(|_| ()),
+        None => Ok(()),
+    };
+    match (unpacked, adopt) {
+        (Ok(()), Some((staged, pack))) => std::fs::rename(&staged, &pack)
+            .map_err(|e| format!("Could not keep the pack {}: {e}", pack.display())),
+        (Err(e), Some((staged, _))) => {
+            let _ = std::fs::remove_file(&staged);
+            Err(e)
+        }
+        (result, None) => result,
     }
-    Ok(())
 }
 
 /// Keeps the add-on folder chosen by hand pointing at its files after the game moved to `inside`. The move is done
