@@ -2057,6 +2057,7 @@ version = "0.0.1"
 dependencies = [
  "gamedir",
  "oxidelta",
+ "settings",
  "sevenz-rust2",
  "zip",
 ]

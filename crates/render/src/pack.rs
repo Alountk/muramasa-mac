@@ -33,26 +33,13 @@ pub fn replace_textures_from_all(dirs: &[PathBuf]) {
     let _ = PACK.set(Pack::read_all(dirs));
 }
 
-/// The texture folders of the plugins under `root`: `root/<name>/textures` for each `<name>` that has one, in name
-/// order. A plugin is only a folder of replacements, so it carries none of the game's own data.
-pub fn plugin_texture_dirs(root: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path().join("textures"))
-        .filter(|dir| dir.is_dir())
-        .collect();
-    dirs.sort();
-    dirs
-}
-
 /// The installed replacement for the texture of `w` x `h` decoded from bytes with `hash`: its pixels and size.
 pub(crate) fn replacement(hash: u64, w: usize, h: usize) -> Option<(Vec<u8>, usize, usize)> {
     PACK.get()?.get(hash, w, h)
 }
 
 impl Pack {
+    #[cfg(test)]
     pub(crate) fn read(dir: &Path) -> Pack {
         Pack::read_all(&[dir.to_path_buf()])
     }
@@ -175,22 +162,5 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&first);
         let _ = std::fs::remove_dir_all(&second);
-    }
-
-    #[test]
-    fn a_plugin_is_a_folder_with_textures_and_they_are_listed_in_name_order() {
-        let root = scratch("plugins");
-        for name in ["b-look", "a-look"] {
-            std::fs::create_dir_all(root.join(name).join("textures")).unwrap();
-        }
-        std::fs::create_dir_all(root.join("empty")).unwrap();
-        std::fs::write(root.join("notes.txt"), b"x").unwrap();
-        let listed = plugin_texture_dirs(&root);
-        assert_eq!(
-            listed,
-            [root.join("a-look/textures"), root.join("b-look/textures")]
-        );
-        assert!(plugin_texture_dirs(&root.join("missing")).is_empty());
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

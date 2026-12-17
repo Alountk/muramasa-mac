@@ -174,11 +174,16 @@ fn main() {
         sharpen_brush();
     }
 
-    // The player's own larger versions of the game's textures: the folder beside the settings first, then each
-    // plugin's, so what is put in the folder by hand wins over a plugin.
+    // The player's own larger versions of the game's textures: the folder beside the settings first, so what is put
+    // there by hand wins, then the unpacked texture pack the settings choose.
     if let Some(file) = &settings_file {
         let mut dirs = vec![file.with_file_name("textures")];
-        dirs.extend(render::plugin_texture_dirs(&file.with_file_name("plugins")));
+        dirs.extend(
+            settings
+                .texture_pack
+                .iter()
+                .map(|name| settings::texture_pack_dir(file, name)),
+        );
         render::replace_textures_from_all(&dirs);
     }
 

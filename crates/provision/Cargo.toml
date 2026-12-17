@@ -8,8 +8,10 @@ authors.workspace = true
 
 [dependencies]
 gamedir = { path = "../gamedir" }
+settings = { path = "../settings" }
 # The translators' patch: a zip (LZMA) holding an xdelta, applied to the user's own file. Pure Rust, nothing to install.
-zip = { version = "9", default-features = false, features = ["lzma"] }
+# `xz` also writes: a texture pack is a zip of the player's own pictures, made here and read back here.
+zip = { version = "9", default-features = false, features = ["lzma", "xz"] }
 oxidelta = { version = "0.1.4", default-features = false, features = ["adler32", "lzma-secondary", "zlib-secondary"] }
 # The patch comes in a 7z: read in place, in memory, with the methods 7-Zip itself offers.
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["ppmd", "bzip2"] }

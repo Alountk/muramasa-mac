@@ -13,15 +13,17 @@ pub enum Tab {
     Controls,
     Display,
     Audio,
+    Graphics,
     SaveFolder,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 6] = [
         Tab::Game,
         Tab::Controls,
         Tab::Display,
         Tab::Audio,
+        Tab::Graphics,
         Tab::SaveFolder,
     ];
 
@@ -31,6 +33,7 @@ impl Tab {
             Tab::Controls => "Controls",
             Tab::Display => "Display",
             Tab::Audio => "Audio",
+            Tab::Graphics => "Graphics",
             Tab::SaveFolder => "Save Folder",
         }
     }
@@ -58,6 +61,7 @@ pub enum Work {
     Decrypting,
     Moving,
     Translating,
+    Textures,
 }
 
 /// A piece of work for a thread: everything it needs, so that it touches no state of the launcher.
@@ -81,6 +85,13 @@ pub enum Job {
         source: PathBuf,
         destination: PathBuf,
         game: PathBuf,
+    },
+    /// Takes the unpacked textures of the packs that are not chosen away (a pack's file keeps them) and unpacks the
+    /// chosen one, `(pack file, folder)`, when its folder is not there.
+    Textures {
+        unpack: Option<(PathBuf, PathBuf)>,
+        remove: Vec<PathBuf>,
+        says: String,
     },
 }
 
@@ -138,6 +149,8 @@ pub struct Launcher {
     pub monitors: Vec<String>,
     /// The names of the sound outputs, as the Audio page last listed them.
     pub outputs: Vec<String>,
+    /// The names of the texture packs, as the Graphics page last listed them.
+    pub packs: Vec<String>,
 }
 
 impl Launcher {
@@ -170,6 +183,7 @@ impl Launcher {
             savedata: None,
             monitors: Vec::new(),
             outputs: Vec::new(),
+            packs: Vec::new(),
             settings_file,
         };
         if let Some(folder) = bundled.or_else(|| remembered_folder(&launcher.settings_file)) {
@@ -275,16 +289,66 @@ impl Launcher {
         Ok(folder)
     }
 
-    /// Changes one setting of the Display or Audio page a step and saves it; a failure to save is the notice.
-    pub fn adjust(&mut self, what: Setting, up: bool) {
+    /// Changes one setting of the Display, Audio or Graphics page a step and saves it; a failure to save is the notice.
+    /// A texture pack chosen has to be unpacked: that is the job to start.
+    pub fn adjust(&mut self, what: Setting, up: bool) -> Option<Job> {
+        // A pack is being unpacked: the choice waits until it is done.
+        if what == Setting::TexturePack && self.working.is_some() {
+            return None;
+        }
         let env = Env {
             spanish: self.spanish(),
             monitors: &self.monitors,
             outputs: &self.outputs,
+            packs: &self.packs,
         };
-        if self.prefs.adjust(what, up, &env) {
-            self.notice = self.prefs.failed.clone();
+        if !self.prefs.adjust(what, up, &env) {
+            return None;
         }
+        self.notice = self.prefs.failed.clone();
+        (what == Setting::TexturePack)
+            .then(|| self.textures_job())
+            .flatten()
+    }
+
+    /// Lists the texture packs there are now.
+    pub fn refresh_packs(&mut self) {
+        self.packs = provision::texpack::list(&provision::texpack::folder(&self.settings_file));
+    }
+
+    /// The work the pack now chosen needs: its folder unpacked when it is not, and the other packs' folders taken away
+    /// (only those a pack file keeps, so nothing is lost that cannot be unpacked again). None when there is none.
+    fn textures_job(&mut self) -> Option<Job> {
+        let chosen = self.prefs.settings.texture_pack.clone();
+        let file = |name: &str| {
+            provision::texpack::folder(&self.settings_file)
+                .join(format!("{name}.{}", provision::texpack::EXTENSION))
+        };
+        let folder = |name: &str| settings::texture_pack_dir(&self.settings_file, name);
+        let remove: Vec<PathBuf> = self
+            .packs
+            .iter()
+            .filter(|name| Some(*name) != chosen.as_ref())
+            .filter_map(|name| folder(name).parent().map(Path::to_path_buf))
+            .filter(|dir| dir.exists())
+            .collect();
+        let unpack = chosen
+            .as_ref()
+            .filter(|name| !folder(name).is_dir())
+            .map(|name| (file(name), folder(name)));
+        if unpack.is_none() && remove.is_empty() {
+            return None;
+        }
+        let says = match &chosen {
+            Some(name) => format!("Textures ready: {name}. They apply when the game starts."),
+            None => "Textures off: the game uses its own pictures.".to_string(),
+        };
+        self.begin(Work::Textures, "Unpacking the textures…");
+        Some(Job::Textures {
+            unpack,
+            remove,
+            says,
+        })
     }
 
     /// The action `action` of the Controls page waits for the next key (`pad` false) or controller button; choosing the
@@ -564,7 +628,16 @@ impl Launcher {
                     Work::Decrypting => format!("Decrypting failed: {why}"),
                     Work::Moving => format!("Moving failed: {why}"),
                     Work::Translating => format!("The translation was not installed: {why}"),
+                    Work::Textures => format!("The textures were not unpacked: {why}"),
                 });
+                // The pack chosen is not there to draw with: the choice goes back to the game's own pictures.
+                if work == Work::Textures {
+                    self.prefs.set_texture_pack(None);
+                }
+            }
+            (Work::Textures, Ok((_, note))) => {
+                self.notice = None;
+                self.status = note;
             }
             (Work::Translating, Ok(_)) => {
                 self.notice = None;
@@ -1312,5 +1385,122 @@ mod tests {
         launcher.rebinding = None;
         assert_eq!(launcher.in_view(), Some(4));
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A pack `name` of one picture in the packs folder beside `settings`.
+    fn make_pack(settings: &Path, name: &str) {
+        let from = scratch(&format!("pack-src-{name}"));
+        std::fs::write(from.join("00000000000000ab_1x1_1x1.rgba"), [3u8; 4]).unwrap();
+        let out = provision::texpack::folder(settings)
+            .join(format!("{name}.{}", provision::texpack::EXTENSION));
+        provision::texpack::pack(&from, &out).unwrap();
+    }
+
+    #[test]
+    fn choosing_a_pack_unpacks_it_and_choosing_another_takes_the_first_one_away() {
+        let data = scratch("packs");
+        let settings = data.join("settings.txt");
+        make_pack(&settings, "a-look");
+        make_pack(&settings, "b-look");
+        let mut launcher = Launcher::open(settings.clone(), None);
+        launcher.refresh_packs();
+        assert_eq!(launcher.packs, ["a-look", "b-look"]);
+        // Original -> a-look.
+        let Some(Job::Textures { unpack, remove, .. }) =
+            launcher.adjust(Setting::TexturePack, true)
+        else {
+            panic!("a job to unpack");
+        };
+        assert_eq!(launcher.working, Some(Work::Textures));
+        assert!(remove.is_empty());
+        let (pack, folder) = unpack.unwrap();
+        assert_eq!(folder, settings::texture_pack_dir(&settings, "a-look"));
+        assert!(pack.ends_with("packs/a-look.muratex"));
+        assert_eq!(
+            launcher.prefs.settings.texture_pack.as_deref(),
+            Some("a-look")
+        );
+        let done = crate::work::run(Job::Textures {
+            unpack: Some((pack, folder.clone())),
+            remove,
+            says: "ready".to_string(),
+        });
+        launcher.finish(done);
+        assert_eq!(launcher.status.as_deref(), Some("ready"));
+        assert!(folder.join("00000000000000ab_1x1_1x1.rgba").is_file());
+        // a-look -> b-look: b-look is unpacked and a-look's folder goes, since its file keeps it.
+        let Some(Job::Textures { unpack, remove, .. }) =
+            launcher.adjust(Setting::TexturePack, true)
+        else {
+            panic!("a job to unpack");
+        };
+        assert_eq!(remove, [folder.parent().unwrap().to_path_buf()]);
+        assert_eq!(
+            unpack.unwrap().1,
+            settings::texture_pack_dir(&settings, "b-look")
+        );
+    }
+
+    #[test]
+    fn a_pack_already_unpacked_needs_no_job_and_what_no_pack_file_keeps_is_not_removed() {
+        let data = scratch("packs-kept");
+        let settings = data.join("settings.txt");
+        make_pack(&settings, "a-look");
+        // A folder of pictures with no pack file behind it: it is the only copy.
+        let lone = settings::texture_pack_dir(&settings, "only-copy");
+        std::fs::create_dir_all(&lone).unwrap();
+        let there = settings::texture_pack_dir(&settings, "a-look");
+        std::fs::create_dir_all(&there).unwrap();
+        let mut launcher = Launcher::open(settings.clone(), None);
+        launcher.refresh_packs();
+        assert!(
+            launcher.adjust(Setting::TexturePack, true).is_none(),
+            "already unpacked"
+        );
+        assert_eq!(launcher.working, None);
+        // Back to the original: a-look's folder goes (its file keeps it); the lone copy stays.
+        let Some(Job::Textures { unpack, remove, .. }) =
+            launcher.adjust(Setting::TexturePack, false)
+        else {
+            panic!("a job to remove");
+        };
+        assert!(unpack.is_none());
+        assert_eq!(remove, [there.parent().unwrap().to_path_buf()]);
+        assert!(lone.is_dir());
+    }
+
+    #[test]
+    fn a_pack_that_cannot_be_unpacked_is_told_and_the_choice_goes_back_to_the_original() {
+        let data = scratch("packs-bad");
+        let settings = data.join("settings.txt");
+        let packs = provision::texpack::folder(&settings);
+        std::fs::create_dir_all(&packs).unwrap();
+        std::fs::write(packs.join("broken.muratex"), b"not a zip").unwrap();
+        let mut launcher = Launcher::open(settings.clone(), None);
+        launcher.refresh_packs();
+        let Some(job) = launcher.adjust(Setting::TexturePack, true) else {
+            panic!("a job to unpack");
+        };
+        launcher.finish(crate::work::run(job));
+        assert!(launcher
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("The textures were not unpacked:")));
+        assert_eq!(launcher.prefs.settings.texture_pack, None);
+        assert!(!std::fs::read_to_string(&settings)
+            .unwrap()
+            .contains("texture_pack"));
+    }
+
+    #[test]
+    fn a_pack_is_not_chosen_while_something_else_runs() {
+        let data = scratch("packs-busy");
+        let settings = data.join("settings.txt");
+        make_pack(&settings, "a-look");
+        let mut launcher = Launcher::open(settings, None);
+        launcher.refresh_packs();
+        launcher.working = Some(Work::Moving);
+        assert!(launcher.adjust(Setting::TexturePack, true).is_none());
+        assert_eq!(launcher.prefs.settings.texture_pack, None);
     }
 }

@@ -212,6 +212,23 @@ pub struct Settings {
     pub monitor: Option<String>,
     /// The sound output the game plays through, by its name; none is the system's default.
     pub audio_device: Option<String>,
+    /// The texture pack the game is drawn with, by its name; none draws the game's own pictures.
+    pub texture_pack: Option<String>,
+}
+
+/// Whether `name` can be a texture pack's name: it becomes the name of a folder, so it is one plain name.
+pub fn is_pack_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name.chars().all(|c| !c.is_control() && !"/\\:".contains(c))
+}
+
+/// Where the unpacked texture pack `name` is, beside the settings file: the folder the player reads its pictures from.
+pub fn texture_pack_dir(settings_file: &std::path::Path, name: &str) -> std::path::PathBuf {
+    settings_file
+        .with_file_name("plugins")
+        .join(name)
+        .join("textures")
 }
 
 impl Default for Settings {
@@ -225,6 +242,7 @@ impl Default for Settings {
             bindings: Bindings::default(),
             monitor: None,
             audio_device: None,
+            texture_pack: None,
         }
     }
 }
@@ -273,6 +291,9 @@ impl Settings {
                 ("audio_device", _) => {
                     settings.audio_device = Some(raw(value)).filter(|v| !v.is_empty());
                 }
+                ("texture_pack", _) => {
+                    settings.texture_pack = Some(raw(value)).filter(|v| is_pack_name(v));
+                }
                 // The mapping's own lines, and nothing else it knows.
                 (name, value) => settings.bindings.read(name, value),
             }
@@ -294,6 +315,7 @@ impl Settings {
             bindings,
             monitor,
             audio_device,
+            texture_pack,
         } = after.clone();
         if volume != before.volume {
             self.volume = volume;
@@ -318,6 +340,9 @@ impl Settings {
         }
         if audio_device != before.audio_device {
             self.audio_device = audio_device;
+        }
+        if texture_pack != before.texture_pack {
+            self.texture_pack = texture_pack;
         }
     }
 
@@ -362,13 +387,14 @@ impl Settings {
                 .map_or(String::new(), |v| format!("{name}={v}\n"))
         };
         format!(
-            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\n{}{}{}",
+            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\n{}{}{}{}",
             self.volume,
             self.fullscreen,
             self.resolution,
             self.sharp_text,
             named("monitor", &self.monitor),
             named("audio_device", &self.audio_device),
+            named("texture_pack", &self.texture_pack),
             self.bindings.to_text()
         )
     }
@@ -697,5 +723,30 @@ mod tests {
             (Some("Mac".to_string()), (1, 0)),
         ];
         assert_eq!(label_screens(one), ["Monitor (HDR)", "Mac"]);
+    }
+
+    #[test]
+    fn a_texture_pack_is_kept_by_name_and_only_a_plain_name_is_taken() {
+        let chosen = Settings {
+            texture_pack: Some("ia-anime".to_string()),
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&chosen.to_text()), chosen);
+        assert!(!Settings::default().to_text().contains("texture_pack"));
+        for bad in ["", ".hidden", "../up", "a/b", "a\\b", "c:d"] {
+            let read = Settings::parse(&format!("texture_pack={bad}\n"));
+            assert_eq!(read.texture_pack, None, "{bad:?}");
+        }
+        let file = std::path::Path::new("/data/settings.txt");
+        assert_eq!(
+            texture_pack_dir(file, "ia-anime"),
+            std::path::Path::new("/data/plugins/ia-anime/textures")
+        );
+        // Like the other choices, one made in a session is saved, and one left alone is not.
+        let mut saved = Settings::default();
+        saved.take_changes(&Settings::default(), &chosen);
+        assert_eq!(saved.texture_pack.as_deref(), Some("ia-anime"));
+        saved.take_changes(&chosen, &chosen);
+        assert_eq!(saved.texture_pack.as_deref(), Some("ia-anime"));
     }
 }

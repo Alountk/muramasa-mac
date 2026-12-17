@@ -135,6 +135,7 @@ pub fn rows(tab: Tab) -> &'static [(Setting, &'static str)] {
             (Setting::Volume, "Volume"),
             (Setting::AudioDevice, "Output"),
         ],
+        Tab::Graphics => &[(Setting::TexturePack, "Textures")],
         Tab::Game | Tab::Controls | Tab::SaveFolder => &[],
     }
 }
@@ -213,7 +214,7 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
         Tab::SaveFolder if SAVES_OPEN_AT.holds(x, y) && launcher.savedata().is_some() => {
             Some(Hit::OpenSaves)
         }
-        Tab::SaveFolder | Tab::Display | Tab::Audio => None,
+        Tab::SaveFolder | Tab::Display | Tab::Audio | Tab::Graphics => None,
         Tab::Game if DO_AT.holds(x, y) && launcher.can_decrypt() => Some(Hit::Decrypt),
         Tab::Game if DO_AT.holds(x, y) && launcher.can_move() => Some(Hit::Move),
         Tab::Game if TRANSLATE_AT.holds(x, y) && launcher.can_translate() => Some(Hit::Translate),
@@ -349,6 +350,7 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
         Tab::SaveFolder => saves_page(&mut pen, launcher),
         Tab::Display => rows_page(&mut pen, launcher, "Display"),
         Tab::Audio => rows_page(&mut pen, launcher, "Audio"),
+        Tab::Graphics => rows_page(&mut pen, launcher, "Graphics"),
     }
     messages(&mut pen, launcher);
     play_button(&mut pen, launcher);
@@ -640,7 +642,13 @@ fn rows_page(pen: &mut Pen, launcher: &Launcher, title: &str) {
         }
         pen.fill(value_at(i), FIELD);
         pen.frame(value_at(i), 1.0, [0x3A, 0x3A, 0x3A, 255]);
-        let text = value_text(*setting, settings, &launcher.monitors, &launcher.outputs);
+        let text = value_text(
+            *setting,
+            settings,
+            &launcher.monitors,
+            &launcher.outputs,
+            &launcher.packs,
+        );
         pen.marquee(value_at(i), 8.0, 20.0, IVORY, &text);
         if let Some(hint) = hint(*setting, launcher) {
             pen.line(420.0, top + 62.0, 15.0, 700.0, GREY, &hint);
@@ -654,6 +662,7 @@ fn value_text(
     s: &settings::Settings,
     monitors: &[String],
     outputs: &[String],
+    packs: &[String],
 ) -> String {
     // A name chosen once that is not there now (an unplugged screen) is still said.
     let named = |chosen: &Option<String>, there: &[String], none: &str| match chosen {
@@ -677,6 +686,10 @@ fn value_text(
         ),
         Setting::Monitor => named(&s.monitor, monitors, "Automatic"),
         Setting::AudioDevice => named(&s.audio_device, outputs, "System default"),
+        Setting::TexturePack => match &s.texture_pack {
+            Some(name) if !packs.contains(name) => format!("{name} (missing)"),
+            chosen => named(chosen, packs, "Original"),
+        },
         Setting::Language => match s.language {
             settings::Language::English => "English".to_string(),
             settings::Language::Spanish => "Spanish".to_string(),
@@ -694,6 +707,13 @@ fn hint(setting: Setting, launcher: &Launcher) -> Option<String> {
         Setting::AudioDevice => {
             Some("Where the game's sound plays; it takes effect when the game starts.".to_string())
         }
+        Setting::TexturePack if launcher.packs.is_empty() => Some(
+            "No texture packs yet: put a .muratex file in the packs folder beside the settings.".to_string(),
+        ),
+        Setting::TexturePack => Some(
+            "Your own larger pictures of the game; the one chosen is unpacked now and applies when the game starts."
+                .to_string(),
+        ),
         Setting::Language if !launcher.spanish() => {
             Some("Spanish needs the translation: add it on the Game page.".to_string())
         }
@@ -988,22 +1008,22 @@ mod tests {
             );
         }
         assert_eq!(
-            value_text(Setting::Volume, &launcher.prefs.settings, &[], &[]),
+            value_text(Setting::Volume, &launcher.prefs.settings, &[], &[], &[]),
             format!("{} / {}", settings::FULL_VOLUME, settings::FULL_VOLUME)
         );
         launcher.adjust(Setting::Resolution, true);
         launcher.adjust(Setting::Resolution, true);
         assert_eq!(
-            value_text(Setting::Resolution, &launcher.prefs.settings, &[], &[]),
+            value_text(Setting::Resolution, &launcher.prefs.settings, &[], &[], &[]),
             "2x  (1920 x 1088)"
         );
         assert_eq!(
-            value_text(Setting::Fullscreen, &launcher.prefs.settings, &[], &[]),
+            value_text(Setting::Fullscreen, &launcher.prefs.settings, &[], &[], &[]),
             "Off"
         );
         launcher.adjust(Setting::Fullscreen, true);
         assert_eq!(
-            value_text(Setting::Fullscreen, &launcher.prefs.settings, &[], &[]),
+            value_text(Setting::Fullscreen, &launcher.prefs.settings, &[], &[], &[]),
             "On"
         );
         let _ = std::fs::remove_dir_all(&data);
@@ -1056,16 +1076,22 @@ mod tests {
     fn the_screen_and_the_output_are_named_and_a_missing_one_says_so() {
         let mut s = settings::Settings::default();
         let there = vec!["Built-in".to_string()];
-        assert_eq!(value_text(Setting::Monitor, &s, &there, &[]), "Automatic");
         assert_eq!(
-            value_text(Setting::AudioDevice, &s, &[], &there),
+            value_text(Setting::Monitor, &s, &there, &[], &[]),
+            "Automatic"
+        );
+        assert_eq!(
+            value_text(Setting::AudioDevice, &s, &[], &there, &[]),
             "System default"
         );
         s.monitor = Some("Built-in".to_string());
         s.audio_device = Some("USB DAC".to_string());
-        assert_eq!(value_text(Setting::Monitor, &s, &there, &[]), "Built-in");
         assert_eq!(
-            value_text(Setting::AudioDevice, &s, &[], &there),
+            value_text(Setting::Monitor, &s, &there, &[], &[]),
+            "Built-in"
+        );
+        assert_eq!(
+            value_text(Setting::AudioDevice, &s, &[], &there, &[]),
             "USB DAC (not connected)"
         );
     }
@@ -1094,5 +1120,49 @@ mod tests {
         assert_ne!(at_start, later, "the name has moved");
         assert_ne!(still, at_start);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_graphics_page_has_a_row_for_the_pack_that_says_what_is_chosen() {
+        let mut launcher = Launcher::open(
+            std::env::temp_dir().join("muramasa-view-graphics.txt"),
+            None,
+        );
+        launcher.tab = Tab::Graphics;
+        let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let (x, y) = centre(arrow_at(0, true));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::TexturePack, true))
+        );
+        let (x, y) = centre(value_at(0));
+        assert_eq!(
+            hit(&launcher, x, y),
+            Some(Hit::Adjust(Setting::TexturePack, true)),
+            "a list steps from its value"
+        );
+        let mut s = launcher.prefs.settings.clone();
+        assert_eq!(
+            value_text(Setting::TexturePack, &s, &[], &[], &launcher.packs),
+            "Original"
+        );
+        launcher.packs = vec!["ia-anime".to_string()];
+        s.texture_pack = Some("ia-anime".to_string());
+        assert_eq!(
+            value_text(Setting::TexturePack, &s, &[], &[], &launcher.packs),
+            "ia-anime"
+        );
+        s.texture_pack = Some("gone".to_string());
+        assert_eq!(
+            value_text(Setting::TexturePack, &s, &[], &[], &launcher.packs),
+            "gone (missing)"
+        );
+        assert!(hint(Setting::TexturePack, &launcher)
+            .unwrap()
+            .contains("unpacked"));
+        launcher.packs.clear();
+        assert!(hint(Setting::TexturePack, &launcher)
+            .unwrap()
+            .contains(".muratex"));
     }
 }

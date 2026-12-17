@@ -149,7 +149,10 @@ impl App {
                     }
                 }
             }
-            Some(Hit::Adjust(setting, up)) => self.launcher.adjust(setting, up),
+            Some(Hit::Adjust(setting, up)) => {
+                let job = self.launcher.adjust(setting, up);
+                self.start(job);
+            }
             Some(Hit::Bind(action)) => self.launcher.rebind(action, false),
             Some(Hit::BindPad(action)) => {
                 // What was pressed before the click is not the answer: only a press after it is.
@@ -172,6 +175,7 @@ impl App {
                 match tab {
                     state::Tab::Display => self.refresh_monitors(),
                     state::Tab::Audio => self.launcher.outputs = audiodev::names(),
+                    state::Tab::Graphics => self.launcher.refresh_packs(),
                     _ => {}
                 }
             }

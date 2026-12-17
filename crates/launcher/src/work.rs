@@ -38,7 +38,30 @@ pub fn run(job: Job) -> Done {
                 (game, None)
             }),
         },
+        Job::Textures {
+            unpack,
+            remove,
+            says,
+        } => Done {
+            work: Work::Textures,
+            result: textures(unpack, &remove).map(|()| (std::path::PathBuf::new(), Some(says))),
+        },
     }
+}
+
+/// Takes the folders away, then unpacks the pack into its folder.
+fn textures(
+    unpack: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    remove: &[std::path::PathBuf],
+) -> Result<(), String> {
+    for dir in remove {
+        std::fs::remove_dir_all(dir)
+            .map_err(|e| format!("Could not remove {}: {e}", dir.display()))?;
+    }
+    if let Some((pack, folder)) = unpack {
+        provision::texpack::unpack(&pack, &folder)?;
+    }
+    Ok(())
 }
 
 /// Keeps the add-on folder chosen by hand pointing at its files after the game moved to `inside`. The move is done
