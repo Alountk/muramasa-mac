@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="crates/launcher/assets/logo.png" alt="Muramasa Mac" width="380">
+</p>
+
 <h1 align="center">Muramasa Mac</h1>
 
 <p align="center"><i>Muramasa Rebirth (PS Vita) running natively on Apple Silicon, from your own copy of the game</i></p>
@@ -71,16 +75,32 @@ This is a hobby project made by one person with AI assistance ([details below](#
 
 <table>
   <tr>
+    <td width="50%"><img src="docs/img/game-save-point.jpg" alt="Momohime at a save point on the Rokkoku Kenzan Mountain Trail"></td>
+    <td width="50%"><img src="docs/img/game-fight.jpg" alt="Momohime fighting ninja in the forest"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>A save point on the mountain trail</sub></td>
+    <td align="center"><sub>Fighting ninja in the forest</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/img/game-fight-2.jpg" alt="A sword strike that splashes ink"></td>
+    <td width="50%"><img src="docs/img/game-load.jpg" alt="The Load Game menu"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>A strike, drawn in ink</sub></td>
+    <td align="center"><sub>The Load Game menu</sub></td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/img/launcher-display.png" alt="The launcher's Display page"></td>
     <td width="50%"><img src="docs/img/launcher-audio.png" alt="The launcher's Audio page"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Display: full screen, which screen, window size</sub></td>
-    <td align="center"><sub>Audio: volume and the sound output</sub></td>
+    <td align="center"><sub>Launcher, Display: full screen, which screen, window size</sub></td>
+    <td align="center"><sub>Launcher, Audio: volume and the sound output</sub></td>
   </tr>
 </table>
 
-<sub>The launcher's pages as drawn by its own picture test. The game's art belongs to Vanillaware.</sub>
+<sub>The game's screenshots are from Muramasa Mac running a personal dump, taken with F12; the launcher's pages are drawn by its own picture test. The game's art belongs to Vanillaware.</sub>
 
 ## Requirements
 
