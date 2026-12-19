@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+  <a href="https://recomplauncher.com/game/muramasa-mac"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 </p>
 
 > [!NOTE]
@@ -129,7 +129,7 @@ Muramasa Mac needs the game's files from a console you own, **already decrypted*
 
 ### With RecompLauncher
 
-Add Muramasa Mac from [RecompLauncher](https://recomplauncher.com), pick your decrypted game folder when it asks, and press Play. What changes under RecompLauncher is in `docs/recomplauncher.md`.
+Add Muramasa Mac from [RecompLauncher](https://recomplauncher.com/game/muramasa-mac), pick your decrypted game folder when it asks, and press Play. What changes under RecompLauncher is in `docs/recomplauncher.md`.
 
 ### From source
 
