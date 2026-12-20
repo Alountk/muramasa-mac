@@ -178,7 +178,7 @@ The approach is to implement, in Rust, the system API the game itself imports (2
 - **Trophies** are recorded when the game calls for them; an unlock has not been seen in real play.
 - **Apple Silicon only.** There is no Intel build.
 - **Not notarised.** The first launch of the app asks for confirmation.
-- **Not tried through RecompLauncher end to end.** Its Mac version is new; see `docs/recomplauncher.md` for what was and was not checked.
+- **RecompLauncher** was tried once, to the game's logos. Updating through it has not been tried; see `docs/recomplauncher.md`.
 
 Found something else? Open an [issue](https://github.com/Alountk/muramasa-mac/issues).
 

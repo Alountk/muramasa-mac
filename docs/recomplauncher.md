@@ -40,11 +40,24 @@ Without these, nothing changes: the player and the launcher behave as before.
 - **No `prepare` step.** Nothing is built from the player's copy.
 - **No keys, no decryption.** The player carries none.
 
-## Not tried
+## Tried, and not tried
 
-- Nothing here has been run **through RecompLauncher**: its Mac version is new, and this was written from its
-  documentation. The file passes its JSON schema, and the code paths (`--game=`, `RECOMPLAUNCHER_DATA`, no self-update)
-  are covered by tests and by running the player on its own.
-- `start.program` names the player inside the `.app`, because the launcher inside it would show its window instead of
-  starting the game. Whether RecompLauncher accepts a path inside an `.app` there is not confirmed.
+Tried (once, on macOS 27 with an Apple Silicon Mac, by the project owner):
+
+- Installing the release through RecompLauncher, choosing the decrypted game folder, and pressing Play. The player
+  started from the folder it was given and reached the game's logos. So RecompLauncher accepts `start.program` as a path
+  inside the `.app`, and `--game={input:game}` reaches the player.
+- RecompLauncher's own code was read as well: a path that is a file is taken as the program, `{input:game}` is replaced
+  by the chosen path as one argument, and files it downloads carry no quarantine mark.
+
+Not tried:
+
+- **An update through RecompLauncher** (a newer release over an installed one), its save backups, and Uninstall.
+- **Which release file it picks** when a release carries both the `.zip` and the `.dmg`. Its own rule is that a disk image is
+  used only when there is no zip of the same game, but the file it took in the one run above was not checked.
+- Playing past the logos through RecompLauncher: how far the game itself can be played is in the README's known issues.
 - Linux, Windows and Steam Deck do not apply: the program is for Apple Silicon only.
+
+One thing seen on the way, which is not this project's: on macOS 27, a RecompLauncher library kept on an external
+drive made it fail to open a `.dmg` (`hdiutil: attach failed - Permission denied`), because the drive refuses a mount point
+on it. With the library on the internal drive the same install worked.
