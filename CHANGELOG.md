@@ -8,7 +8,9 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 - `pngpack` example: makes a texture pack from a folder of enlarged `<hash>_<w>x<h>.png` pictures, the way back from
   `--dump-textures` (`docs/texture-packs.md`).
 - Player: `--dump-textures=<folder>` writes each texture the game draws, once, as `<hash>_<w>x<h>.png`, as the game has it
-  (the first step of making a texture pack of your own; `docs/texture-packs.md`). Off unless named.
+  (the first step of making a texture pack of your own; `docs/texture-packs.md`). Off unless named. Beside each
+  picture, `<hash>_<w>x<h>.regions` lists the zones of it the game drew (a rectangle a line: left top right bottom, in
+  texels), for the texture studio that is planned.
 - The launcher is `0.1.2`: its zip carries the optional texture pack input in `recomplauncher.json`, F12 screenshots,
   the sharper outlined lettering and the new README.
 - Player: `--texture-pack=<.muratex file or folder>` plays with that texture pack. A pack file is unpacked once into

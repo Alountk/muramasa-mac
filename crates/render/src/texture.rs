@@ -321,6 +321,12 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
     })
 }
 
+/// The fingerprint of the bytes `words` were last decoded from on this thread, if they were: the identity the pack and
+/// the dumped pictures know the texture by.
+pub(crate) fn known_fingerprint(words: [u32; 4]) -> Option<u64> {
+    CACHE.with(|cache| cache.borrow().entries.get(&words).map(|e| e.fingerprint))
+}
+
 /// The player's own version of the texture, when one is installed ([`crate::pack`]).
 fn replaced(words: [u32; 4], hash: u64) -> Option<Texture> {
     let (w, h) = dimensions(words)?;

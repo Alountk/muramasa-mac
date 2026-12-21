@@ -20,7 +20,7 @@ Branch: texture-dump. Delivery: ask-on-risk. Test runner: `cargo test --workspac
 - T1 (S2-S4): `render::dump_textures_to(dir)` and the player's `--dump-textures=<dir>`. Inline. Done: RED then GREEN (`crates/render/tests/texture_dump.rs`); real run: 56 pictures in a minute, 11 match names in the author's pack. Commit: this PR.
 - T2 (S5): PNG folder back to a pack: `provision::texpack::pack_pngs` and the `pngpack` example. Inline. Done: RED then GREEN; real chain run (47 pictures dumped, doubled with `sips`, packed 16.8 MB, player unpacked all 47). Commit: this PR.
 - T3 (S6): README and prompt. Pending (after the studio exists, so it can point to it).
-- T4 (S8): the dump also records, per picture, the rectangles of it that the game draws. Pending.
+- T4 (S8): the dump also records, per picture, the rectangles of it that the game draws. Done: `dump::region` + `texture::known_fingerprint`; `uv` is normalised 0..1 (a real minute of play wrote 52 pictures and 52 `.regions`, one to eleven zones each). Sidecar format: `<hash>_<w>x<h>.regions`, a rectangle a line.
 - T5 (S9-S11): the texture studio app. Pending.
 
 ## Log
