@@ -61,7 +61,41 @@ texels), stops the pack with its name and changes nothing. What the pack holds i
 look is up to the tool you used. Put the `.muratex` in `packs/` and choose it on the Graphics page, or pass it with
 `--texture-pack=`.
 
-## Making one
+## Making a pack, start to end
+
+1. **Get the pictures.** Play with `--dump-textures=<folder>`. Only what you reach is written, so play the parts you want
+   sharper (menus, a fight, the title).
+2. **Enlarge them.** Any tool: an upscaler, an image editor, or an AI agent (the prompt below). Keep each file's name.
+3. **Put them in use.** `texture-studio <folder>` shows each picture with the zones the game draws beside yours, and lets
+   you try one at a time, switch it off or undo it. Or skip the window and use `pngpack` (above).
+4. **Play with the pack** (`--texture-pack=`, or the Graphics page). The game's own pictures are never changed.
+
+A pack is only your pictures. Do not share one: it is made from the game.
+
+### A prompt for an AI agent (Claude Code, Codex, Antigravity)
+
+Open the agent in an empty folder, copy the dumped pictures into `pictures/`, and give it this:
+
+```text
+The folder pictures/ holds PNG files named <hash>_<w>x<h>.png (the hash is 16 hex digits). They are pictures from a
+video game I own, dumped on my own machine for my personal use.
+
+Make an enlarged version of each one into enlarged/, with these rules:
+- Keep each file name exactly as it is. The pack lookup depends on it.
+- Enlarge by a whole factor (2 or 4), never past 8192 pixels on a side or 16 million pixels in all.
+- Keep the alpha channel as it is: transparent stays transparent. Save 8-bit RGBA PNG.
+- Use an upscaler you can run locally (for example Real-ESRGAN with an anime model for drawn art). Say which one you
+  chose and why before you start.
+- Pictures that are mostly small pixel icons may look worse enlarged: put those in a list at the end instead of
+  enlarging them, and wait for my decision.
+- Do not upload the pictures anywhere. Everything runs on this machine.
+When done, say how many files went in, how many came out, and which ones you skipped.
+```
+
+Then run `pngpack` or open `texture-studio` on the folder, as above. The agent decides the look; check it in the studio
+before you play, and switch off what you do not like.
+
+## Making one from raw files
 
 ```sh
 cargo run --release -p provision --example texpack -- <folder of .rgba files> <name>.muratex
