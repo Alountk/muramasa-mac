@@ -5,6 +5,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-21
 
+- The launcher is `0.1.2`: its zip carries the optional texture pack input in `recomplauncher.json`, F12 screenshots,
+  the sharper outlined lettering and the new README.
 - Player: `--texture-pack=<.muratex file or folder>` plays with that texture pack. A pack file is unpacked once into
   `cache/texture-packs/` beside the settings; a folder is read where it is. `recomplauncher.json` asks for it as an
   optional input, so under RecompLauncher the player picks the pack once and it stays where they keep it. Without the
