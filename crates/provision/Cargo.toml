@@ -20,5 +20,8 @@ sevenz-rust2 = { version = "0.28", default-features = false, features = ["ppmd",
 serde_json = "1"
 sha2 = "0.11"
 
+# The enlarged pictures a player makes are PNGs; a pack holds them as raw RGBA8.
+png = "0.18"
+
 [dev-dependencies]
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["ppmd", "bzip2", "compress", "util"] }

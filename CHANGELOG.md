@@ -5,6 +5,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-21
 
+- `pngpack` example: makes a texture pack from a folder of enlarged `<hash>_<w>x<h>.png` pictures, the way back from
+  `--dump-textures` (`docs/texture-packs.md`).
 - Player: `--dump-textures=<folder>` writes each texture the game draws, once, as `<hash>_<w>x<h>.png`, as the game has it
   (the first step of making a texture pack of your own; `docs/texture-packs.md`). Off unless named.
 - The launcher is `0.1.2`: its zip carries the optional texture pack input in `recomplauncher.json`, F12 screenshots,

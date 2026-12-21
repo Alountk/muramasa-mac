@@ -13,7 +13,7 @@ Branch: texture-dump. Delivery: ask-on-risk. Test runner: `cargo test --workspac
 
 ## Tasks
 - T1 (S2-S4): `render::dump_textures_to(dir)` and the player's `--dump-textures=<dir>`. Inline. Done: RED then GREEN (`crates/render/tests/texture_dump.rs`); real run: 56 pictures in a minute, 11 match names in the author's pack. Commit: this PR.
-- T2 (S5): PNG folder back to a pack. Pending.
+- T2 (S5): PNG folder back to a pack: `provision::texpack::pack_pngs` and the `pngpack` example. Inline. Done: RED then GREEN; real chain run (47 pictures dumped, doubled with `sips`, packed 16.8 MB, player unpacked all 47). Commit: this PR.
 - T3 (S6): README and prompt. Pending.
 
 ## Log
