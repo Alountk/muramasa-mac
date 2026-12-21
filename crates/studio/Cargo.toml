@@ -1,0 +1,11 @@
+[package]
+name = "studio"
+version = "0.1.2"
+description = "The texture studio: the player's own pictures of the game, one substitution at a time"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+provision = { path = "../provision" }
+png = "0.18"
