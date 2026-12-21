@@ -231,6 +231,9 @@ Press **F12** in the game. The PNG goes to `~/.muramasa-mac/screenshots/`.
 Yes, on the launcher's Graphics page, or, with RecompLauncher, by picking the `.muratex` file next to your game folder.
 Packs are made from your own game on your machine and are never distributed.
 
+**How do I make a texture pack?**
+From your own game, on your machine: play with `--dump-textures=<folder>`, enlarge the pictures with any tool you like (an AI agent can do it, see the prompt in `docs/texture-packs.md`), and make the pack with `texture-studio` or `pngpack`. Nothing of the game is shared at any step. The steps are in `docs/texture-packs.md`.
+
 **It used to keep its files in `~/.muramasa-rust`.**
 The folder is now `~/.muramasa-mac`. `CHANGELOG.md` has the one-line move.
 
