@@ -29,6 +29,24 @@ folder (Add-ons) and passed as `--texture-pack=<file or folder>`. A `.muratex` f
 unpacked again. A folder is read where it is. The option wins over `texture_pack=` in `settings.txt`, and what is in
 `textures/` still wins over both. The pack file stays where the player keeps it.
 
+## Getting the game's own pictures
+
+A texture is known by the fingerprint of its bytes in the game's memory when it is drawn, so the pictures can only be
+had while the game runs. Start the player with a folder to write them to and play:
+
+```sh
+"Muramasa Mac.app/Contents/MacOS/player" --game=<your decrypted game folder> --dump-textures=<folder>
+```
+
+Each picture the game draws is written once, as the game has it (before any replacement or sharpening), named
+`<hash>_<w>x<h>.png`. A file already in the folder is never rewritten, so you can play in several sessions into the same
+folder. Only what you reach is written: a minute of logos and title gave 56 pictures (46 MB); how much a whole playthrough
+gives has not been measured. The folder is yours: it is made from the game, so it is never shared and never goes into the
+program, the repository or a release. If it cannot be written, the player says so once and goes on playing.
+
+To make a pack of it, enlarge the pictures and name each result `<hash>_<w>x<h>_<W>x<H>.rgba` (the new size last); the
+step that turns the enlarged pictures into those files is not written yet.
+
 ## Making one
 
 ```sh

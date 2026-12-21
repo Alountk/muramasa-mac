@@ -292,6 +292,12 @@ pub fn decode(words: [u32; 4], memory: &Memory) -> Option<Texture> {
         }
         let mark = memory.mark();
         let fingerprint = known.unwrap_or_else(|| fingerprint(data));
+        // The player asked for the game's own pictures: written as the game has them, before any replacement.
+        if crate::dump::is_on() {
+            if let Some(original) = decode_uncached(words, memory) {
+                crate::dump::write(fingerprint, &original);
+            }
+        }
         let texture = replaced(words, fingerprint)
             .or_else(|| Some(crate::sharp::sharpened(decode_uncached(words, memory)?)))?;
         let bytes = texture.rgba.len();
