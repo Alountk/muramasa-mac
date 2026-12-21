@@ -114,6 +114,101 @@ pub fn pack(from: &Path, out: &Path) -> Result<usize, String> {
     }
 }
 
+/// The name of the replacement a PNG becomes: `<hash>_<w>x<h>.png` (the game's picture, as `--dump-textures` names it)
+/// holding a picture of `new_w` x `new_h` is `<hash>_<w>x<h>_<new_w>x<new_h>.rgba`. `None` for a name that is no dump's.
+fn replacement_name(png_name: &str, new_w: u32, new_h: u32) -> Option<String> {
+    let stem = png_name.strip_suffix(".png")?;
+    let (hash, size) = stem.split_once('_')?;
+    let (w, h) = size.split_once('x')?;
+    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    (!hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()) && plain(w) && plain(h))
+        .then(|| format!("{hash}_{w}x{h}_{new_w}x{new_h}.rgba"))
+}
+
+/// The picture in `path` as row-major RGBA8, and its size. A picture the player cannot draw (too big, too many texels)
+/// is refused from its header, before anything is allocated for it.
+fn read_png(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    // Palettes and transparency become colour with alpha, 16 bits become 8: what is left is grey or colour, with or
+    // without alpha.
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    if !(1..=MAX_SIDE as u32).contains(&w)
+        || !(1..=MAX_SIDE as u32).contains(&h)
+        || w as usize * h as usize > MAX_TEXELS
+    {
+        return Err(format!("{w} x {h} is more than the player draws"));
+    }
+    let mut buf = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or("the picture is too large")?
+    ];
+    let frame = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let data = &buf[..frame.buffer_size()];
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => data
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => data
+            .chunks_exact(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return Err("a palette picture was not expanded".to_string()),
+    };
+    Ok((rgba, w, h))
+}
+
+/// Makes the pack `out` from a folder of enlarged pictures: each `<hash>_<w>x<h>.png` (the name the player's own copy of
+/// a game picture has, see `--dump-textures`) holding that picture enlarged to any size the player can draw. Files with
+/// other names are left out; a picture with such a name that cannot be read or is too big is an error naming it, and
+/// then `out` is not touched. How many pictures the pack holds.
+pub fn pack_pngs(from: &Path, out: &Path) -> Result<usize, String> {
+    let unreadable = |e: std::io::Error| format!("Could not read {}: {e}", from.display());
+    let mut names: Vec<(PathBuf, String)> = Vec::new();
+    for entry in std::fs::read_dir(from).map_err(unreadable)? {
+        let path = entry.map_err(unreadable)?.path();
+        let Some(name) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if path.is_file() && replacement_name(&name, 1, 1).is_some() {
+            names.push((path, name));
+        }
+    }
+    names.sort();
+    // The raw files wait in a folder beside the pack, which is taken away whatever happens.
+    let mut raw = out.as_os_str().to_owned();
+    raw.push(".rgba.part");
+    let raw = PathBuf::from(raw);
+    let _ = std::fs::remove_dir_all(&raw);
+    let made = (|| -> Result<usize, String> {
+        std::fs::create_dir_all(&raw).map_err(|e| e.to_string())?;
+        for (path, name) in &names {
+            let (rgba, w, h) = read_png(path).map_err(|e| format!("{name}: {e}"))?;
+            let target = replacement_name(name, w, h).unwrap_or_default();
+            if size_of(&target) != Some(rgba.len()) {
+                return Err(format!(
+                    "{name}: a picture of {w} x {h} is not one the player can draw"
+                ));
+            }
+            std::fs::write(raw.join(target), rgba).map_err(|e| format!("{name}: {e}"))?;
+        }
+        pack(&raw, out)
+    })();
+    let _ = std::fs::remove_dir_all(&raw);
+    made
+}
+
 /// Unpacks `pack` into `dest`, which is replaced whole only when every picture came out right. Only entries named as
 /// a replacement are taken, each of the size its name says, so nothing lands outside `dest` and a pack cannot fill
 /// the disk. How many pictures there are.
@@ -370,6 +465,111 @@ mod tests {
                 .all(|c| c.is_ascii_alphanumeric() || "_-~".contains(c)),
             "{name}"
         );
+    }
+
+    /// A PNG of the colour type and bit depth given, written the way an upscaler would.
+    fn write_png(path: &Path, w: u32, h: u32, color: png::ColorType, bytes: &[u8]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(bytes)
+            .unwrap();
+    }
+
+    #[test]
+    fn enlarged_pictures_become_a_pack_named_by_their_original_and_new_size() {
+        let (from, to) = (scratch("png-from"), scratch("png-to"));
+        // 1 x 1 in the game, 2 x 1 enlarged, with alpha.
+        write_png(
+            &from.join("00000000000000ab_1x1.png"),
+            2,
+            1,
+            png::ColorType::Rgba,
+            &[1, 2, 3, 4, 5, 6, 7, 8],
+        );
+        // No alpha channel: opaque. No colour: grey in all three.
+        write_png(
+            &from.join("00000000000000cd_2x2_unused.png"),
+            1,
+            1,
+            png::ColorType::Rgb,
+            &[9, 8, 7],
+        );
+        write_png(
+            &from.join("00000000000000cd_2x2.png"),
+            1,
+            1,
+            png::ColorType::Rgb,
+            &[9, 8, 7],
+        );
+        write_png(
+            &from.join("00000000000000ef_1x1.png"),
+            1,
+            1,
+            png::ColorType::Grayscale,
+            &[50],
+        );
+        std::fs::write(from.join("notes.txt"), b"not a picture").unwrap();
+        let file = to.join("mine.muratex");
+        assert_eq!(
+            pack_pngs(&from, &file),
+            Ok(3),
+            "the note and the odd name stay out"
+        );
+        let out = to.join("out");
+        assert_eq!(unpack(&file, &out), Ok(3));
+        let read = |n: &str| std::fs::read(out.join(n)).unwrap();
+        assert_eq!(
+            read("00000000000000ab_1x1_2x1.rgba"),
+            [1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        assert_eq!(read("00000000000000cd_2x2_1x1.rgba"), [9, 8, 7, 255]);
+        assert_eq!(read("00000000000000ef_1x1_1x1.rgba"), [50, 50, 50, 255]);
+        assert_eq!(
+            std::fs::read_dir(&to).unwrap().flatten().count(),
+            2,
+            "only the pack and `out` are left"
+        );
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_read_or_drawn_stops_the_pack_and_changes_nothing() {
+        let (from, to) = (scratch("png-bad-from"), scratch("png-bad-to"));
+        let file = to.join("mine.muratex");
+        std::fs::write(&file, b"the pack that was there").unwrap();
+        write_png(
+            &from.join("00000000000000ab_1x1.png"),
+            1,
+            1,
+            png::ColorType::Rgba,
+            &[1, 2, 3, 4],
+        );
+        std::fs::write(from.join("00000000000000cd_1x1.png"), b"not a png").unwrap();
+        let said = pack_pngs(&from, &file).unwrap_err();
+        assert!(said.contains("00000000000000cd_1x1.png"), "{said}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"the pack that was there");
+        assert_eq!(
+            std::fs::read_dir(&to).unwrap().flatten().count(),
+            1,
+            "no staging left behind"
+        );
+
+        // Bigger than the player draws: refused with its name, not left out.
+        let big = scratch("png-big-from");
+        write_png(
+            &big.join("00000000000000ab_1x1.png"),
+            8193,
+            1,
+            png::ColorType::Grayscale,
+            &vec![0u8; 8193],
+        );
+        let said = pack_pngs(&big, &file).unwrap_err();
+        assert!(said.contains("00000000000000ab_1x1.png"), "{said}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"the pack that was there");
     }
 
     #[test]

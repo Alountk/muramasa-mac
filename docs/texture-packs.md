@@ -44,8 +44,18 @@ folder. Only what you reach is written: a minute of logos and title gave 56 pict
 gives has not been measured. The folder is yours: it is made from the game, so it is never shared and never goes into the
 program, the repository or a release. If it cannot be written, the player says so once and goes on playing.
 
-To make a pack of it, enlarge the pictures and name each result `<hash>_<w>x<h>_<W>x<H>.rgba` (the new size last); the
-step that turns the enlarged pictures into those files is not written yet.
+To make a pack of it, enlarge the pictures with any tool you like, keeping each file's name (`<hash>_<w>x<h>.png`) and
+putting the results in one folder, then:
+
+```sh
+cargo run --release -p provision --example pngpack -- <folder of enlarged pictures> <name>.muratex
+```
+
+Each picture becomes `<hash>_<w>x<h>_<W>x<H>.rgba` (its new size last) and the pack holds them. Files with other names are
+left out; a picture with the right name that cannot be read, or is larger than the player draws (8192 a side, 16 million
+texels), stops the pack with its name and changes nothing. What the pack holds is the pictures you made: how good they
+look is up to the tool you used. Put the `.muratex` in `packs/` and choose it on the Graphics page, or pass it with
+`--texture-pack=`.
 
 ## Making one
 
