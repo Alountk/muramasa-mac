@@ -78,3 +78,13 @@ unpacks it. The copy waits under another name until it has unpacked, so a pack t
 before, and its pictures, stay. Adding a pack with the name of one already there replaces it once the new one has
 unpacked. A pack holds at most 8 GiB of pictures, each of at most 16 million texels (4096 x 4096). The Game page names the optional extra
 content "DLC content".
+
+## Texture studio
+
+`texture-studio <folder of the dumped pictures>` (built with `cargo build --release -p studio`) lists the pictures with
+how many zones the game drew in each, shows the game's picture with those zones outlined beside your own version of it,
+and keeps your versions apart from the game's pictures, which it never writes. Your versions live in `mine/` of that
+folder; **Switch off** moves one to `mine/off/` (the game's picture is used again), **Remove mine** and replacing one put
+the old file in `mine/previous/`, and **Undo** brings it back, so every change can be taken back one picture at a time.
+**Make the pack** writes `studio-pack.muratex` in the folder from the versions in use; give it to the player with
+`--texture-pack=`. Everything stays in your folder.

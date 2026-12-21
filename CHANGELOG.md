@@ -7,6 +7,7 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 - `pngpack` example: makes a texture pack from a folder of enlarged `<hash>_<w>x<h>.png` pictures, the way back from
   `--dump-textures` (`docs/texture-packs.md`).
+- `texture-studio`: a window to see the dumped pictures with the zones the game draws, keep your own versions beside them, switch each off or undo it, and make the pack (`docs/texture-packs.md`).
 - Player: `--dump-textures=<folder>` writes each texture the game draws, once, as `<hash>_<w>x<h>.png`, as the game has it
   (the first step of making a texture pack of your own; `docs/texture-packs.md`). Off unless named. Beside each
   picture, `<hash>_<w>x<h>.regions` lists the zones of it the game drew (a rectangle a line: left top right bottom, in

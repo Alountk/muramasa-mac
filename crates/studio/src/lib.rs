@@ -6,6 +6,8 @@
 //! back by itself, and the pack is made from `mine/` alone.
 //!
 //! Everything is made from the player's game and stays in the folder the player named.
+pub mod view;
+
 use std::path::{Path, PathBuf};
 
 /// A zone of a picture, in texels: left, top, right, bottom (the last two not included).
@@ -37,6 +39,39 @@ impl Sheet {
     fn file(&self) -> String {
         format!("{:016x}_{}x{}.png", self.hash, self.width, self.height)
     }
+}
+
+/// The picture in `path` as RGBA8, whatever PNG kind it is (palette, grey, 16 bits). `None` when it cannot be read.
+pub fn load(path: &Path) -> Option<paint::Art> {
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let (width, height) = (reader.info().width as usize, reader.info().height as usize);
+    // Only what a picture of the game can be: the player's own are not to fill the memory.
+    if width == 0 || height == 0 || width * height > 1 << 26 {
+        return None;
+    }
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut buf).ok()?;
+    let data = &buf[..frame.buffer_size()];
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => data
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => data
+            .chunks_exact(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some(paint::Art {
+        width,
+        height,
+        rgba,
+    })
 }
 
 /// The folder of the game's pictures and the player's own beside them.
@@ -142,13 +177,53 @@ impl Studio {
         let target = self.mine().join(sheet.file());
         let part = target.with_extension("png.part");
         std::fs::create_dir_all(self.mine()).map_err(|e| e.to_string())?;
-        std::fs::copy(from, &part)
-            .and_then(|_| std::fs::rename(&part, &target))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&part);
-                format!("Could not keep the picture: {e}")
-            })?;
-        let _ = std::fs::remove_file(self.off().join(sheet.file()));
+        std::fs::copy(from, &part).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            format!("Could not keep the picture: {e}")
+        })?;
+        // What was in use or switched off is kept, so that adopting another picture can be undone.
+        if let Some(old) = self.version(sheet) {
+            self.keep_previous(sheet, &old)?;
+        }
+        std::fs::rename(&part, &target).map_err(|e| format!("Could not keep the picture: {e}"))
+    }
+
+    fn previous_dir(&self) -> PathBuf {
+        self.mine().join("previous")
+    }
+
+    /// Moves `old`, a version that is being replaced or removed, to `mine/previous/`, over an older one kept there.
+    fn keep_previous(&self, sheet: &Sheet, old: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(self.previous_dir()).map_err(|e| e.to_string())?;
+        std::fs::rename(old, self.previous_dir().join(sheet.file())).map_err(|e| e.to_string())
+    }
+
+    /// The version `adopt` or `remove` put aside last, when there is one.
+    pub fn previous(&self, sheet: &Sheet) -> Option<PathBuf> {
+        Some(self.previous_dir().join(sheet.file())).filter(|p| p.is_file())
+    }
+
+    /// Brings the version put aside back in use. What was in use goes aside in its place, so that undoing twice is
+    /// doing again.
+    pub fn undo(&self, sheet: &Sheet) -> Result<(), String> {
+        let Some(previous) = self.previous(sheet) else {
+            return Err(format!("There is nothing to undo for {}", sheet.file()));
+        };
+        let current = self.version(sheet);
+        let place = current
+            .as_ref()
+            .and_then(|c| c.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| self.mine());
+        let swap = self.previous_dir().join(format!("{}.swap", sheet.file()));
+        if let Some(current) = &current {
+            std::fs::rename(current, &swap).map_err(|e| e.to_string())?;
+        }
+        std::fs::create_dir_all(&place).map_err(|e| e.to_string())?;
+        std::fs::rename(&previous, place.join(sheet.file())).map_err(|e| e.to_string())?;
+        if current.is_some() {
+            std::fs::rename(&swap, self.previous_dir().join(sheet.file()))
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -171,16 +246,12 @@ impl Studio {
         std::fs::rename(&source, to.join(sheet.file())).map_err(|e| e.to_string())
     }
 
-    /// Deletes the player's version, in use or not. The game's own picture is not touched.
+    /// Takes the player's version out, in use or not, and puts it aside (`undo` brings it back). The game's own
+    /// picture is not touched.
     pub fn remove(&self, sheet: &Sheet) -> Result<(), String> {
-        let mut removed = false;
-        for dir in [self.mine(), self.off()] {
-            removed |= std::fs::remove_file(dir.join(sheet.file())).is_ok();
-        }
-        if removed {
-            Ok(())
-        } else {
-            Err(format!("There is no version of {} to remove", sheet.file()))
+        match self.version(sheet) {
+            Some(old) => self.keep_previous(sheet, &old),
+            None => Err(format!("There is no version of {} to remove", sheet.file())),
         }
     }
 
@@ -269,10 +340,58 @@ mod tests {
         studio.remove(&sheet).unwrap();
         assert_eq!(studio.sheets().unwrap()[0].state, State::Original);
         assert!(studio.version(&sheet).is_none());
+        // Removed is put aside, not lost.
+        studio.undo(&sheet).unwrap();
+        assert_eq!(studio.sheets().unwrap()[0].state, State::Mine);
+        studio.remove(&sheet).unwrap();
 
         assert_eq!(std::fs::read(studio.original(&sheet)).unwrap(), original);
         assert!(studio.switch_off(&sheet).is_err(), "nothing to switch off");
         assert!(studio.remove(&sheet).is_err(), "nothing to remove");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopting_another_picture_keeps_the_last_one_and_undo_swaps_them() {
+        let (dir, studio) = dump("undo");
+        let (a, b) = (dir.join("a.png"), dir.join("b.png"));
+        png(&a, 8, 8);
+        png(&b, 12, 12);
+        let sheet = studio.sheets().unwrap().remove(0);
+        assert!(studio.undo(&sheet).is_err(), "nothing yet to undo");
+        studio.adopt(&sheet, &a).unwrap();
+        studio.adopt(&sheet, &b).unwrap();
+        let size = |p: PathBuf| {
+            let d = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(p).unwrap()));
+            let info = d.read_info().unwrap().info().clone();
+            (info.width, info.height)
+        };
+        assert_eq!(size(studio.version(&sheet).unwrap()), (12, 12));
+        assert_eq!(size(studio.previous(&sheet).unwrap()), (8, 8));
+        studio.undo(&sheet).unwrap();
+        assert_eq!(size(studio.version(&sheet).unwrap()), (8, 8));
+        assert_eq!(size(studio.previous(&sheet).unwrap()), (12, 12));
+        // The pack takes only what is in use, not what was put aside.
+        assert_eq!(studio.build(&dir.join("p.muratex")).unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn any_kind_of_png_loads_as_rgba() {
+        let dir = scratch("load");
+        let grey = dir.join("grey.png");
+        let mut enc = png::Encoder::new(std::fs::File::create(&grey).unwrap(), 2, 1);
+        enc.set_color(png::ColorType::Grayscale);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&[10, 200])
+            .unwrap();
+        let art = load(&grey).unwrap();
+        assert_eq!((art.width, art.height), (2, 1));
+        assert_eq!(art.rgba, vec![10, 10, 10, 255, 200, 200, 200, 255]);
+        std::fs::write(dir.join("junk.png"), b"nope").unwrap();
+        assert!(load(&dir.join("junk.png")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
