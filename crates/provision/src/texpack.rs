@@ -171,6 +171,52 @@ fn unpack_within(pack: &Path, dest: &Path, max_total: u64) -> Result<usize, Stri
     done.map_err(|e| format!("Could not unpack {}: {e}", pack.display()))
 }
 
+/// The folder to read the pictures of the pack named by `pack` from, for a program that is handed the pack's path and
+/// keeps nothing of its own: a folder is read where it is; a pack file is unpacked once into `cache`, in a folder named
+/// for the file and its size and date, so a pack that changed is unpacked again and the copy of the old one goes. The
+/// folders of other packs are never touched. A pack that cannot be unpacked is an error and changes nothing.
+pub fn cached(pack: &Path, cache: &Path) -> Result<PathBuf, String> {
+    let meta = std::fs::metadata(pack)
+        .map_err(|e| format!("Could not open texture pack {}: {e}", pack.display()))?;
+    if meta.is_dir() {
+        return Ok(pack.to_path_buf());
+    }
+    let stem: String = pack
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("pack")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    // `~` is never in `stem`, so the folders of the pack `a` are told from those of the pack `a-b`.
+    let dest = cache.join(format!("{stem}~{}~{modified}", meta.len()));
+    if dest.is_dir() {
+        return Ok(dest);
+    }
+    // What an earlier version of this pack left (and a half-unpacked one, `.part`): it is out of date now.
+    let prefix = format!("{stem}~");
+    for e in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    std::fs::create_dir_all(cache)
+        .map_err(|e| format!("Could not make {}: {e}", cache.display()))?;
+    unpack(pack, &dest)?;
+    Ok(dest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +282,94 @@ mod tests {
         std::fs::write(out.join("old.rgba"), b"left over").unwrap();
         assert_eq!(unpack(&file, &out), Ok(1));
         assert!(!out.join("old.rgba").exists());
+    }
+
+    /// A pack of one picture made in `dir` as `<name>.muratex`, holding `fill` in its pixels.
+    fn one_picture_pack(dir: &Path, name: &str, fill: u8, wide: usize) -> PathBuf {
+        let from = dir.join(format!("src-{name}-{fill}"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(
+            from.join(format!("00000000000000ab_1x1_{wide}x1.rgba")),
+            vec![fill; wide * 4],
+        )
+        .unwrap();
+        let file = dir.join(format!("{name}.muratex"));
+        pack(&from, &file).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_pack_named_by_its_path_is_unpacked_once_into_the_cache() {
+        let dir = scratch("cached-once");
+        let cache = dir.join("cache/texture-packs");
+        let file = one_picture_pack(&dir, "look", 7, 2);
+        let out = cached(&file, &cache).unwrap();
+        assert!(out.starts_with(&cache));
+        assert_eq!(
+            std::fs::read(out.join("00000000000000ab_1x1_2x1.rgba")).unwrap(),
+            [7u8; 8]
+        );
+        // Asked again, it is not unpacked again: what the first time left there is still there.
+        std::fs::write(out.join("mark"), b"still here").unwrap();
+        assert_eq!(cached(&file, &cache), Ok(out.clone()));
+        assert!(out.join("mark").exists());
+    }
+
+    #[test]
+    fn a_pack_that_changed_replaces_its_unpacked_copy_and_leaves_other_packs_alone() {
+        let dir = scratch("cached-changed");
+        let cache = dir.join("cache/texture-packs");
+        let other = one_picture_pack(&dir, "look-two", 3, 1);
+        let kept = cached(&other, &cache).unwrap();
+        let file = one_picture_pack(&dir, "look", 7, 2);
+        let old = cached(&file, &cache).unwrap();
+        // The same name, a different pack (another size): the copy of the old one goes.
+        let file = one_picture_pack(&dir, "look", 9, 3);
+        let new = cached(&file, &cache).unwrap();
+        assert_ne!(old, new);
+        assert!(!old.exists(), "the old unpacked copy is gone");
+        assert!(new.is_dir());
+        assert!(
+            kept.is_dir(),
+            "`look-two` is not `look`: its copy is not touched"
+        );
+    }
+
+    #[test]
+    fn a_folder_of_pictures_is_used_where_it_is() {
+        let dir = scratch("cached-folder");
+        let cache = dir.join("cache/texture-packs");
+        assert_eq!(cached(&dir, &cache), Ok(dir.clone()));
+        assert!(!cache.exists(), "nothing is unpacked for a folder");
+    }
+
+    #[test]
+    fn a_pack_that_is_missing_or_broken_is_an_error_and_leaves_the_cache_as_it_was() {
+        let dir = scratch("cached-bad");
+        let cache = dir.join("cache/texture-packs");
+        let file = one_picture_pack(&dir, "look", 7, 2);
+        let good = cached(&file, &cache).unwrap();
+        std::fs::write(dir.join("junk.muratex"), b"not a zip").unwrap();
+        assert!(cached(&dir.join("junk.muratex"), &cache).is_err());
+        assert!(cached(&dir.join("missing.muratex"), &cache).is_err());
+        assert!(cached(Path::new(""), &cache).is_err());
+        assert!(good.is_dir(), "the good copy is still there");
+        let left: Vec<_> = std::fs::read_dir(&cache).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "no half-unpacked folder is left behind");
+    }
+
+    #[test]
+    fn a_pack_with_an_odd_file_name_gets_a_plain_folder_name() {
+        let dir = scratch("cached-odd");
+        let cache = dir.join("cache/texture-packs");
+        let file = one_picture_pack(&dir, "my pack (1)", 7, 2);
+        let out = cached(&file, &cache).unwrap();
+        let name = out.file_name().unwrap().to_str().unwrap();
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-~".contains(c)),
+            "{name}"
+        );
     }
 
     #[test]
