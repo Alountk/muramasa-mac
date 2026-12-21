@@ -1038,6 +1038,25 @@ pub fn prepare_scene_deferred(
                 v.colour = colour;
             }
         }
+        // The zone of the picture this draw samples, for the player who dumps the game's pictures.
+        if let (Some(w), true, true) = (words, has_texture, dump::is_on()) {
+            let offscreen = shapes(w[2] & !3).is_some_and(|shape| offscreen_viable(w, &shape));
+            if let (false, Some(hash), Some((tw, th))) = (
+                offscreen,
+                texture::known_fingerprint(w),
+                texture::dimensions(w),
+            ) {
+                let mut min = [f32::INFINITY; 2];
+                let mut max = [f32::NEG_INFINITY; 2];
+                for v in vertices.iter().flatten() {
+                    for k in 0..2 {
+                        min[k] = min[k].min(v.uv[k]);
+                        max[k] = max[k].max(v.uv[k]);
+                    }
+                }
+                dump::region(hash, tw, th, min, max);
+            }
+        }
         let blend = if fill.is_some() {
             Blend::Replace
         } else {

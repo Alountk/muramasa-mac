@@ -44,6 +44,10 @@ folder. Only what you reach is written: a minute of logos and title gave 56 pict
 gives has not been measured. The folder is yours: it is made from the game, so it is never shared and never goes into the
 program, the repository or a release. If it cannot be written, the player says so once and goes on playing.
 
+Beside each picture the player also writes `<hash>_<w>x<h>.regions`: the zones of that sheet the game drew, one
+rectangle a line (`left top right bottom`, in texels, the last two not included). Draws that overlap or touch are joined,
+and zones from earlier sessions are kept. A sheet that is never drawn in part has one zone, the whole picture.
+
 To make a pack of it, enlarge the pictures with any tool you like, keeping each file's name (`<hash>_<w>x<h>.png`) and
 putting the results in one folder, then:
 
