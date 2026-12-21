@@ -21,6 +21,9 @@
 //! The game's serif text (descriptions, statistics, dialogue) is redrawn at four times its size with the Mac's Times
 //! New Roman Bold, and the brush lettering is enlarged with a sharp outline; `MURAMASA_FONT=file.ttf` names another
 //! font and `MURAMASA_SHARP_TEXT=0` keeps the game's own text.
+//! `--texture-pack=<file.muratex or folder>` names the texture pack to play with (in place of the one the settings choose):
+//! a pack file is unpacked once into `cache/texture-packs/` beside the settings, a folder is read where it is. It is for a
+//! launcher that keeps the pack where the player keeps it, such as RecompLauncher; without it nothing changes.
 //! The CPU renderer always keeps it.
 //! `MURAMASA_PLAYER_SHOT=file.png` writes what the window draws on its surface once it has been open for
 //! `MURAMASA_PLAYER_SHOT_AFTER` seconds (default 60). `MURAMASA_PAD_RECORD=file` writes the keys you press as a
@@ -84,6 +87,13 @@ fn game_argument(arg: &str) -> Option<PathBuf> {
     arg.strip_prefix("--game=").map(PathBuf::from)
 }
 
+/// The texture pack an argument of the form `--texture-pack=<path>` names; an empty one names none.
+fn texture_pack_argument(arg: &str) -> Option<PathBuf> {
+    arg.strip_prefix("--texture-pack=")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
 /// The game in the folder `--game=` named, or what is wrong with it. An empty path would be looked at as the current
 /// folder, so it names no game at all.
 fn game_in(folder: &std::path::Path) -> Result<install::Game, String> {
@@ -105,7 +115,13 @@ fn main() {
         println!("{said}");
         std::process::exit(if ready { 0 } else { 1 });
     }
-    let mut args = std::env::args().skip(1);
+    // The texture pack option is read apart: it is neither the game nor a module folder, whatever its place.
+    let texture_pack = std::env::args()
+        .skip(1)
+        .find_map(|a| texture_pack_argument(&a));
+    let mut args = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("--texture-pack="));
     let settings_file = settings_file(std::env::var_os("MURAMASA_SETTINGS"), data_root());
     // With no arguments the game is the one inside the application or the folder the launcher kept; without one the
     // window says where the game is chosen.
@@ -217,12 +233,23 @@ fn main() {
     // there by hand wins, then the unpacked texture pack the settings choose.
     if let Some(file) = &settings_file {
         let mut dirs = vec![file.with_file_name("textures")];
-        dirs.extend(
-            settings
-                .texture_pack
-                .iter()
-                .map(|name| settings::texture_pack_dir(file, name)),
-        );
+        match &texture_pack {
+            // A pack named on the command line is the one to play with; a pack that cannot be used is said, and the
+            // game's own pictures are drawn: a pack is an extra, never a reason not to play.
+            Some(pack) => {
+                let cache = file.with_file_name("cache").join("texture-packs");
+                match provision::texpack::cached(pack, &cache) {
+                    Ok(dir) => dirs.push(dir),
+                    Err(e) => eprintln!("-- no texture pack: {e}"),
+                }
+            }
+            None => dirs.extend(
+                settings
+                    .texture_pack
+                    .iter()
+                    .map(|name| settings::texture_pack_dir(file, name)),
+            ),
+        }
         render::replace_textures_from_all(&dirs);
     }
 
@@ -1718,6 +1745,46 @@ mod tests {
         assert_eq!(game_argument("--game"), None);
         assert_eq!(game_argument("/path/to/eboot.elf"), None);
         assert_eq!(game_argument("--check"), None);
+    }
+
+    #[test]
+    fn the_texture_pack_argument_names_a_path_and_nothing_else_does() {
+        assert_eq!(
+            texture_pack_argument("--texture-pack=/Packs/ia anime.muratex"),
+            Some(PathBuf::from("/Packs/ia anime.muratex"))
+        );
+        assert_eq!(
+            texture_pack_argument("--texture-pack="),
+            None,
+            "empty: none"
+        );
+        assert_eq!(texture_pack_argument("--texture-pack"), None);
+        assert_eq!(texture_pack_argument("--game=/Games/Muramasa"), None);
+        assert_eq!(texture_pack_argument("/path/to/eboot.elf"), None);
+    }
+
+    #[test]
+    fn recomplauncher_hands_the_player_the_options_it_reads() {
+        // What RecompLauncher passes is written in `recomplauncher.json`; the player must read exactly that.
+        let json = include_str!("../../../recomplauncher.json");
+        for flag in ["--game=", "--texture-pack="] {
+            let arg = format!("\"{flag}{{input:");
+            assert!(
+                json.contains(&arg),
+                "{flag} is not passed in recomplauncher.json"
+            );
+        }
+        assert!(game_argument("--game=/g").is_some());
+        assert!(texture_pack_argument("--texture-pack=/p.muratex").is_some());
+        // The pack is asked for as an extra: nothing is held back without it.
+        let at = json
+            .find("\"id\": \"texturepack\"")
+            .expect("the texture pack input");
+        let block = &json[at..json[at..].find('}').map_or(json.len(), |n| at + n + 40)];
+        assert!(
+            block.contains("\"optional\": true"),
+            "the pack must be optional"
+        );
     }
 
     #[test]

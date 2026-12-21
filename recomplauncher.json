@@ -10,11 +10,19 @@
       "help": "The folder that holds app0 and patch0. It must be decrypted: the game as the console keeps it is not read.",
       "formats": [{ "type": "folder" }],
       "check": { "file": "app0/NinPri.cpk" }
+    },
+    {
+      "id": "texturepack",
+      "label": "Your texture pack (optional)",
+      "help": "A .muratex file you made from your own game, or a folder of its pictures. Without one the game draws its own pictures. It stays where you keep it: it is not copied into the game's folder.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["muratex"] }, { "type": "folder" }]
     }
   ],
   "start": {
     "program": ["Muramasa Mac.app/Contents/MacOS/player"],
-    "args": ["--game={input:game}"]
+    "args": ["--game={input:game}", "--texture-pack={input:texturepack}"]
   },
   "saves": ["{data}/savedata", "{data}/settings.txt"],
   "folders": {

@@ -228,7 +228,8 @@ In `~/.muramasa-mac/savedata`, or in `recompdata/savedata` under RecompLauncher.
 Press **F12** in the game. The PNG goes to `~/.muramasa-mac/screenshots/`.
 
 **Can I use a texture pack?**
-Yes, on the launcher's Graphics page. Packs are made from your own game on your machine and are never distributed.
+Yes, on the launcher's Graphics page, or, with RecompLauncher, by picking the `.muratex` file next to your game folder.
+Packs are made from your own game on your machine and are never distributed.
 
 **It used to keep its files in `~/.muramasa-rust`.**
 The folder is now `~/.muramasa-mac`. `CHANGELOG.md` has the one-line move.

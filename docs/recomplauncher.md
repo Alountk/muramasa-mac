@@ -13,6 +13,10 @@ reads is [`recomplauncher.json`](../recomplauncher.json); every release zip carr
 3. Presses Play. RecompLauncher runs `Muramasa Mac.app/Contents/MacOS/player --game=<folder>`: the game starts at once,
    without this program's own launcher window.
 
+4. Optionally, picks a **texture pack** (a `.muratex` file, or a folder of its pictures) in the same place, under
+   Add-ons. The player reads it where it is kept, so it is not lost when the game is uninstalled. See
+   `docs/texture-packs.md`.
+
 The game's files are never copied into the install. The folder is read where the player has it.
 
 ## What changes when RecompLauncher starts the program
@@ -24,6 +28,11 @@ It sets `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA`. Then:
   `~/.muramasa-mac/`, as before. `MURAMASA_SETTINGS` and `MURAMASA_SAVEDATA` still win over both.
 - **The program never updates itself**: the launcher does not look for a newer version and its Update page says
   "RecompLauncher keeps this up to date." (`docs/updates.md` is for a copy that runs on its own.)
+- **`--texture-pack=<file or folder>`**: the pack to play with, in place of the one `settings.txt` names. A `.muratex`
+  file is unpacked once into `cache/texture-packs/` in the data folder (again only when the file changes, and what it
+  left before is removed); a folder is read where it is. A pack that cannot be used is said on stderr and the game
+  draws its own pictures: a pack is never a reason not to play. RecompLauncher leaves the option out when no pack was
+  picked.
 - **`--game=<folder>`** is also an option of the player for anything else that starts it: the folder is played and not
   remembered. If it is not a game the player can run it says why on stderr and exits with code `3`, which
   `recomplauncher.json` turns into a message.

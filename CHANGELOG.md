@@ -3,6 +3,13 @@
 All notable changes, newest first, grouped by the day they were merged. The project has no versioned releases yet;
 each entry names the pull request. The commit history (`git log`) has the rest.
 
+## 2026-12-21
+
+- Player: `--texture-pack=<.muratex file or folder>` plays with that texture pack. A pack file is unpacked once into
+  `cache/texture-packs/` beside the settings; a folder is read where it is. `recomplauncher.json` asks for it as an
+  optional input, so under RecompLauncher the player picks the pack once and it stays where they keep it. Without the
+  option nothing changes.
+
 ## 2026-12-17
 
 - Player: F12 saves a screenshot of the window as a PNG in `screenshots/` beside the settings file

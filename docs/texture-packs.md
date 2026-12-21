@@ -21,6 +21,14 @@ Put `<name>.muratex` in `packs/`, open the launcher, and choose it on the Graphi
 background; it applies when the game starts. Choosing another pack, or the original, takes the unpacked folder of the
 previous one away, but only when its `.muratex` file is there to unpack again.
 
+## With RecompLauncher
+
+RecompLauncher does not open this program's launcher, so there is no Graphics page. The pack is picked beside the game
+folder (Add-ons) and passed as `--texture-pack=<file or folder>`. A `.muratex` file is unpacked once into
+`cache/texture-packs/<name>~<size>~<date>` beside the settings; if the file changes, the old copy is removed and it is
+unpacked again. A folder is read where it is. The option wins over `texture_pack=` in `settings.txt`, and what is in
+`textures/` still wins over both. The pack file stays where the player keeps it.
+
 ## Making one
 
 ```sh
