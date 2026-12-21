@@ -9,3 +9,11 @@ authors.workspace = true
 [dependencies]
 provision = { path = "../provision" }
 png = "0.18"
+paint = { path = "../paint" }
+ab_glyph = "0.2.32"
+winit = "0.30"
+softbuffer = "0.4.8"
+
+[[bin]]
+name = "texture-studio"
+path = "src/main.rs"
