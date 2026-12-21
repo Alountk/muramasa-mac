@@ -24,6 +24,8 @@
 //! `--texture-pack=<file.muratex or folder>` names the texture pack to play with (in place of the one the settings choose):
 //! a pack file is unpacked once into `cache/texture-packs/` beside the settings, a folder is read where it is. It is for a
 //! launcher that keeps the pack where the player keeps it, such as RecompLauncher; without it nothing changes.
+//! `--dump-textures=<folder>` writes each texture the game draws there, once, as `<hash>_<w>x<h>.png`: the player's
+//! own pictures, to enlarge and make a pack of their own from (`docs/texture-packs.md`).
 //! The CPU renderer always keeps it.
 //! `MURAMASA_PLAYER_SHOT=file.png` writes what the window draws on its surface once it has been open for
 //! `MURAMASA_PLAYER_SHOT_AFTER` seconds (default 60). `MURAMASA_PAD_RECORD=file` writes the keys you press as a
@@ -94,6 +96,13 @@ fn texture_pack_argument(arg: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The folder an argument of the form `--dump-textures=<folder>` names; an empty one names none.
+fn dump_textures_argument(arg: &str) -> Option<PathBuf> {
+    arg.strip_prefix("--dump-textures=")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
 /// The game in the folder `--game=` named, or what is wrong with it. An empty path would be looked at as the current
 /// folder, so it names no game at all.
 fn game_in(folder: &std::path::Path) -> Result<install::Game, String> {
@@ -119,9 +128,16 @@ fn main() {
     let texture_pack = std::env::args()
         .skip(1)
         .find_map(|a| texture_pack_argument(&a));
+    // `--dump-textures=<folder>` writes the game's own pictures there as they are drawn (see `render::dump_textures_to`).
+    if let Some(dir) = std::env::args()
+        .skip(1)
+        .find_map(|a| dump_textures_argument(&a))
+    {
+        render::dump_textures_to(&dir);
+    }
     let mut args = std::env::args()
         .skip(1)
-        .filter(|a| !a.starts_with("--texture-pack="));
+        .filter(|a| !a.starts_with("--texture-pack=") && !a.starts_with("--dump-textures="));
     let settings_file = settings_file(std::env::var_os("MURAMASA_SETTINGS"), data_root());
     // With no arguments the game is the one inside the application or the folder the launcher kept; without one the
     // window says where the game is chosen.
@@ -1761,6 +1777,18 @@ mod tests {
         assert_eq!(texture_pack_argument("--texture-pack"), None);
         assert_eq!(texture_pack_argument("--game=/Games/Muramasa"), None);
         assert_eq!(texture_pack_argument("/path/to/eboot.elf"), None);
+    }
+
+    #[test]
+    fn the_dump_textures_argument_names_a_folder_and_nothing_else_does() {
+        assert_eq!(
+            dump_textures_argument("--dump-textures=/Pictures/my game"),
+            Some(PathBuf::from("/Pictures/my game"))
+        );
+        assert_eq!(dump_textures_argument("--dump-textures="), None);
+        assert_eq!(dump_textures_argument("--dump-textures"), None);
+        assert_eq!(dump_textures_argument("--texture-pack=/p.muratex"), None);
+        assert_eq!(dump_textures_argument("--game=/g"), None);
     }
 
     #[test]
