@@ -223,6 +223,28 @@
       "defaults": {
         "language": "en"
       }
+    },
+    {
+      "id": "dump_textures",
+      "label": "Save the game's pictures",
+      "help": "While you play, writes each picture the game draws, with the places it is drawn at, to the texture-dump folder in the game's data folder. They are your copy, to make a texture pack from; they are never shared. Turn it off when you have enough.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "dump_textures": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "dump_textures": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "dump_textures": "false"
+      }
     }
   ]
 }

@@ -5,6 +5,10 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-22
 
+- A new setting, `dump_textures` (off by default), writes the game's pictures to `texture-dump` in the data folder, and
+  RecompLauncher shows it on the game's page, so a player can start a texture pack without a terminal
+  (`docs/texture-packs.md`).
+- `dist/` is no longer tracked: the 0.1.3 zip and dmg had been committed by mistake in #201 (postmortem 043).
 - The launcher is `0.1.4`: its zip carries the settings RecompLauncher shows on the game's page, the per-run log under `logs/`, and the Big Picture and pad options below.
 - RecompLauncher: `recomplauncher.json` describes the settings file (`config`) and five settings (volume, full screen,
   resolution, sharp text, language); under RecompLauncher the player keeps a log of each run in `logs/` (last 5), opens

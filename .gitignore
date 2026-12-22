@@ -15,3 +15,5 @@
 .DS_Store
 # local reference material (screenshots, footage of the game)
 /external-assets/
+# release builds (made by scripts/make-zip.sh and make-dmg.sh; published as release assets, never committed)
+/dist/
