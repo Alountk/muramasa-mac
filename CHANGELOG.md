@@ -5,6 +5,7 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-22
 
+- The launcher is `0.1.5`: its zip carries the `dump_textures` setting on RecompLauncher's page and `texture-studio` and `pngpack` inside the application.
 - The application now carries `texture-studio` and `pngpack` (`Contents/MacOS`), signed like the player; `pngpack`
   moved from a `provision` example to a binary of the `studio` crate, and the studio opens `texture-dump` by itself.
 - A new setting, `dump_textures` (off by default), writes the game's pictures to `texture-dump` in the data folder, and
