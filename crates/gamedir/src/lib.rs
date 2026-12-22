@@ -241,6 +241,37 @@ pub fn managed(value: Option<std::ffi::OsString>) -> bool {
     value.is_some_and(|v| v == "1")
 }
 
+/// Whether RecompLauncher started the game in Big Picture mode (`RECOMPLAUNCHER_MODE` is `bigpicture`), when a game is
+/// expected to open full screen. Any other value, or none, is the desktop.
+pub fn big_picture(mode: Option<std::ffi::OsString>) -> bool {
+    mode.is_some_and(|m| m == "bigpicture")
+}
+
+/// Makes the file this run's log goes to, `logs/player-<time>.log` in `data` (`now` is the time in seconds, as many
+/// digits as the names sort by), and takes the oldest logs away so that no more than `keep` stay, this one included.
+/// Only files named like the player's logs are touched.
+pub fn new_log(data: &Path, now: u64, keep: usize) -> std::io::Result<PathBuf> {
+    let dir = data.join("logs");
+    std::fs::create_dir_all(&dir)?;
+    let mut old: Vec<PathBuf> = std::fs::read_dir(&dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("player-") && n.ends_with(".log"))
+        })
+        .collect();
+    old.sort();
+    let surplus = (old.len() + 1).saturating_sub(keep.max(1));
+    for path in old.into_iter().take(surplus) {
+        let _ = std::fs::remove_file(path);
+    }
+    let file = dir.join(format!("player-{now:020}.log"));
+    std::fs::File::create(&file)?;
+    Ok(file)
+}
+
 /// Where the game's save data is kept: the folder `named` (`MURAMASA_SAVEDATA`), else `savedata` in `root`, the data
 /// folder (see `data_root`). Shared by the player, which saves there, and the launcher, which shows it.
 pub fn savedata_dir(named: Option<std::ffi::OsString>, root: Option<PathBuf>) -> Option<PathBuf> {
@@ -334,6 +365,39 @@ pub fn make_game(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_log_is_made_and_only_the_last_few_are_kept() {
+        let dir = std::env::temp_dir().join(format!("muramasa-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for t in 1..=7u64 {
+            let path = new_log(&dir, t, 5).unwrap();
+            assert_eq!(path, dir.join("logs").join(format!("player-{t:020}.log")));
+            assert!(path.is_file(), "the log of the run exists");
+        }
+        let mut names: Vec<String> = std::fs::read_dir(dir.join("logs"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        // Five runs: the newest and the four before it.
+        assert_eq!(names.len(), 5);
+        assert_eq!(names[0], format!("player-{:020}.log", 3));
+        // What is in the folder that is no log of the player's is left alone.
+        std::fs::write(dir.join("logs").join("notes.txt"), "mine").unwrap();
+        new_log(&dir, 8, 5).unwrap();
+        assert!(dir.join("logs").join("notes.txt").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn big_picture_mode_is_the_only_one_that_asks_for_full_screen() {
+        assert!(big_picture(Some(std::ffi::OsString::from("bigpicture"))));
+        assert!(!big_picture(Some(std::ffi::OsString::from("desktop"))));
+        assert!(!big_picture(Some(std::ffi::OsString::new())));
+        assert!(!big_picture(None));
+    }
+
     use super::*;
 
     fn folder(name: &str) -> PathBuf {

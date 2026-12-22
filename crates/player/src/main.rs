@@ -115,7 +115,32 @@ fn game_in(folder: &std::path::Path) -> Result<install::Game, String> {
     }
 }
 
+/// Under RecompLauncher the output of the run goes to `{data}/logs/player-<time>.log`, the last few runs kept, so a
+/// player can send it when something breaks. Anywhere else the output stays where it was.
+fn keep_log() {
+    if !install::managed(std::env::var_os("RECOMPLAUNCHER")) {
+        return;
+    }
+    let Some(data) = data_root() else { return };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let Ok(file) = install::new_log(&data, now, 5) else {
+        return;
+    };
+    let Ok(log) = std::fs::OpenOptions::new().append(true).open(&file) else {
+        return;
+    };
+    use std::os::fd::AsRawFd;
+    // SAFETY: both descriptors are open; dup2 copies the log's onto standard output and error.
+    unsafe {
+        libc::dup2(log.as_raw_fd(), 1);
+        libc::dup2(log.as_raw_fd(), 2);
+    }
+}
+
 fn main() {
+    keep_log();
     let mut args = std::env::args().skip(1);
     // `player --check <folder>` says whether the folder holds a game the player can run, and runs nothing.
     if args.next().as_deref() == Some("--check") {
@@ -211,6 +236,8 @@ fn main() {
     // The environment forces some of them for this session only.
     let mut settings = saved.clone();
     settings.fullscreen |= std::env::var_os("MURAMASA_PLAYER_FULLSCREEN").is_some();
+    // Started in Big Picture mode, a game opens full screen; for this session only, like the line above.
+    settings.fullscreen |= install::big_picture(std::env::var_os("RECOMPLAUNCHER_MODE"));
     if std::env::var("MURAMASA_SHARP_TEXT").ok().as_deref() == Some("0") {
         settings.sharp_text = false;
     }
@@ -223,7 +250,14 @@ fn main() {
     let running = menu::language_in_use(settings.language, spanish.is_some());
     // The menu shows what runs; `saved` keeps the choice, which comes back if the translation does.
     settings.language = running;
-    let menu = menu::Menu::new(spanish.is_some(), running);
+    let mut menu = menu::Menu::new(spanish.is_some(), running);
+    // The controller RecompLauncher says the player has is drawn until a pad is connected or used.
+    if let Some(pad) = std::env::var("RECOMPLAUNCHER_PAD")
+        .ok()
+        .and_then(|v| settings::Controller::from_launcher(&v))
+    {
+        menu.controller = pad;
+    }
     let controls = Controls {
         translation: spanish.filter(|_| running == menu::Language::Spanish),
         live: Arc::new(AtomicU32::new(0)),
@@ -1813,6 +1847,42 @@ mod tests {
             block.contains("\"optional\": true"),
             "the pack must be optional"
         );
+    }
+
+    #[test]
+    fn every_setting_recomplauncher_shows_is_one_the_player_reads_back_as_written() {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../../../recomplauncher.json")).unwrap();
+        // The settings file the launcher edits is the one the player keeps its settings in.
+        assert_eq!(json["config"][0]["file"][0]["path"], "{data}/settings.txt");
+        assert_eq!(json["config"][0]["format"], "ini");
+        let mut lines: Vec<(String, String)> = Vec::new();
+        for setting in json["settings"].as_array().unwrap() {
+            for choice in setting["choices"].as_array().into_iter().flatten() {
+                for (k, v) in choice["set"].as_object().unwrap() {
+                    lines.push((k.clone(), v.as_str().unwrap().to_string()));
+                }
+            }
+            if let Some(slider) = setting.get("slider") {
+                let key = slider["key"].as_str().unwrap().to_string();
+                for n in
+                    (slider["min"].as_i64().unwrap()..=slider["max"].as_i64().unwrap()).step_by(1)
+                {
+                    lines.push((key.clone(), n.to_string()));
+                }
+            }
+            for (k, v) in setting["defaults"].as_object().unwrap() {
+                lines.push((k.clone(), v.as_str().unwrap().to_string()));
+            }
+        }
+        assert!(lines.len() > 20, "the rows were read: {}", lines.len());
+        for (key, value) in lines {
+            let kept = menu::Settings::parse(&format!("{key}={value}\n")).to_text();
+            assert!(
+                kept.lines().any(|l| l == format!("{key}={value}")),
+                "{key}={value} is not read back as written:\n{kept}"
+            );
+        }
     }
 
     #[test]

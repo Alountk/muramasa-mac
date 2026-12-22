@@ -3,6 +3,13 @@
 All notable changes, newest first, grouped by the day they were merged. The project has no versioned releases yet;
 each entry names the pull request. The commit history (`git log`) has the rest.
 
+## 2026-12-22
+
+- RecompLauncher: `recomplauncher.json` describes the settings file (`config`) and five settings (volume, full screen,
+  resolution, sharp text, language); under RecompLauncher the player keeps a log of each run in `logs/` (last 5), opens
+  full screen when `RECOMPLAUNCHER_MODE` is `bigpicture`, and draws the controller `RECOMPLAUNCHER_PAD` names
+  (`docs/recomplauncher.md`).
+
 ## 2026-12-21
 
 - `pngpack` example: makes a texture pack from a folder of enlarged `<hash>_<w>x<h>.png` pictures, the way back from

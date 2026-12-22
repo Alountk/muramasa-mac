@@ -21,7 +21,7 @@ The game's files are never copied into the install. The folder is read where the
 
 ## What changes when RecompLauncher starts the program
 
-It sets `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA`. Then:
+It sets `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA` (and, when it knows them, `RECOMPLAUNCHER_MODE` and `RECOMPLAUNCHER_PAD`). Then:
 
 - **Everything the program writes goes to `RECOMPLAUNCHER_DATA`** (`recompdata` in the game's folder): `settings.txt`,
   `savedata/` (saves and trophies), `packs/` and `plugins/` (texture packs). Without the variable the place is
@@ -33,6 +33,15 @@ It sets `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA`. Then:
   left before is removed); a folder is read where it is. A pack that cannot be used is said on stderr and the game
   draws its own pictures: a pack is never a reason not to play. RecompLauncher leaves the option out when no pack was
   picked.
+- **A log of each run** goes to `logs/player-<time>.log` in the data folder, the last 5 kept, so a problem report has
+  something to send. Only under RecompLauncher: started on its own the player prints to the terminal as before.
+- **`RECOMPLAUNCHER_MODE=bigpicture`** opens the game full screen for that session (it is not saved as the player's
+  choice); `desktop`, or no value, changes nothing.
+- **`RECOMPLAUNCHER_PAD=xbox` or `playstation`** is the controller the controls screen draws until a pad is connected
+  or used.
+- **Settings on the game's page** (`config` and `settings` in `recomplauncher.json`): volume, full screen, resolution,
+  sharp text and language, written to `settings.txt` in the data folder, the file the player reads and keeps. The
+  launcher's own pages (screen, sound output, controls) are not there; the player's menu (F1) has them.
 - **`--game=<folder>`** is also an option of the player for anything else that starts it: the folder is played and not
   remembered. If it is not a game the player can run it says why on stderr and exits with code `3`, which
   `recomplauncher.json` turns into a message.
@@ -44,8 +53,10 @@ Without these, nothing changes: the player and the launcher behave as before.
 - **No `dumps` and no `ids`.** Neither can be checked here without inventing values: the sizes and checksums of the
   player's copy come from a dump nobody has published to Redump or No-Intro for the decrypted folder, and a decrypted
   folder has no `param.sfo` for the launcher to read an ID from. The copy is checked by the file it needs.
-- **No `config` or `settings`.** The program keeps its own settings in `settings.txt` and the launcher's pages
-  (display, audio, controls); they are not described to RecompLauncher yet.
+- **No settings for the screen, the sound output or the controls.** They are chosen by device name or by key, which a
+  fixed list of choices cannot say; the player's menu (F1) has them.
+- **No VPK input, and the controllers are read by `gilrs`, not SDL.** Both are standards RecompLauncher lists and are
+  not done yet.
 - **No `prepare` step.** Nothing is built from the player's copy.
 - **No keys, no decryption.** The player carries none.
 
@@ -60,6 +71,11 @@ Tried (once, on macOS 27 with an Apple Silicon Mac, by the project owner):
   by the chosen path as one argument, and files it downloads carry no quarantine mark.
 
 Not tried:
+
+- **The settings page and `RECOMPLAUNCHER_MODE` / `RECOMPLAUNCHER_PAD` inside RecompLauncher.** The keys and values are
+  checked by a test against what the player reads, the log was checked by running the player with
+  `RECOMPLAUNCHER=1` (seven runs, five logs kept), and the file passes the schema; what RecompLauncher shows was not
+  looked at, and neither was the full screen start.
 
 - **An update through RecompLauncher** (a newer release over an installed one), its save backups, and Uninstall.
 - **Which release file it picks** when a release carries both the `.zip` and the `.dmg`. Its own rule is that a disk image is
