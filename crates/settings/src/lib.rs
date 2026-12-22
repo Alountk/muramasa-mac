@@ -34,6 +34,15 @@ pub enum Controller {
 }
 
 impl Controller {
+    /// The controller RecompLauncher says the player has (`RECOMPLAUNCHER_PAD`): `xbox` or `playstation`.
+    pub fn from_launcher(value: &str) -> Option<Controller> {
+        match value {
+            "xbox" => Some(Controller::Xbox),
+            "playstation" => Some(Controller::PlayStation),
+            _ => None,
+        }
+    }
+
     /// The drawing for a controller, by its maker (some systems name a Microsoft pad just "Controller") or else
     /// by the name the system gives it.
     pub fn of(name: &str, vendor: Option<u16>) -> Controller {
@@ -415,6 +424,17 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_launchers_pad_names_are_two_and_nothing_else_is_one() {
+        assert_eq!(Controller::from_launcher("xbox"), Some(Controller::Xbox));
+        assert_eq!(
+            Controller::from_launcher("playstation"),
+            Some(Controller::PlayStation)
+        );
+        assert_eq!(Controller::from_launcher("switch"), None);
+        assert_eq!(Controller::from_launcher(""), None);
+    }
+
     use super::*;
 
     #[test]
