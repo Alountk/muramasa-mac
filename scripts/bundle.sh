@@ -16,7 +16,7 @@ dest="${1:-dist}"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/launcher/Cargo.toml | head -1)"
 app="$dest/Muramasa Mac.app"
 stage="$dest/.Muramasa Mac.app.new"
-cargo build --release -p player -p launcher
+cargo build --release -p player -p launcher -p studio
 # Built beside the old bundle and swapped in at the end, so a failure leaves the old one, game included, untouched.
 rm -rf "$stage"
 app_final="$app"
@@ -24,6 +24,9 @@ app="$stage"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/player "$app/Contents/MacOS/player"
 cp target/release/launcher "$app/Contents/MacOS/launcher"
+# The tools for making a texture pack from one's own game (docs/texture-packs.md): they hold nothing of the game.
+cp target/release/texture-studio "$app/Contents/MacOS/texture-studio"
+cp target/release/pngpack "$app/Contents/MacOS/pngpack"
 # The licence of the brush font built into the player goes with every copy of it.
 cp crates/player/assets/YujiBoku-OFL.txt "$app/Contents/Resources/"
 
@@ -66,7 +69,7 @@ fi
 # Ad-hoc signature of the programs only. Apple Silicon needs the executable signed; the bundle is deliberately not
 # sealed, because the game is put in Contents/Resources/game afterwards and a sealed bundle would then count as
 # modified. The program is not notarised, so the first launch asks for confirmation.
-for program in player launcher; do
+for program in player launcher texture-studio pngpack; do
     codesign --force --sign - "$app/Contents/MacOS/$program" >/dev/null 2>&1 || echo "note: could not sign $program" >&2
 done
 rm -rf "$app_final"

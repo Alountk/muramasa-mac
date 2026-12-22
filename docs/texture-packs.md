@@ -56,8 +56,11 @@ To make a pack of it, enlarge the pictures with any tool you like, keeping each 
 putting the results in one folder, then:
 
 ```sh
-cargo run --release -p provision --example pngpack -- <folder of enlarged pictures> <name>.muratex
+pngpack <folder of enlarged pictures> <name>.muratex
 ```
+
+`pngpack` and `texture-studio` are in the application, next to the player (`Muramasa Mac.app/Contents/MacOS/`; from
+source, `cargo run --release -p studio --bin pngpack`).
 
 Each picture becomes `<hash>_<w>x<h>_<W>x<H>.rgba` (its new size last) and the pack holds them. Files with other names are
 left out; a picture with the right name that cannot be read, or is larger than the player draws (8192 a side, 16 million
@@ -119,7 +122,10 @@ content "DLC content".
 
 ## Texture studio
 
-`texture-studio <folder of the dumped pictures>` (built with `cargo build --release -p studio`) lists the pictures with
+With no folder named it opens `texture-dump` in the data folder, the one the `dump_textures` setting fills, when it is there;
+else it asks for one.
+
+`texture-studio <folder of the dumped pictures>` (in the application, see above) lists the pictures with
 how many zones the game drew in each, shows the game's picture with those zones outlined beside your own version of it,
 and keeps your versions apart from the game's pictures, which it never writes. Your versions live in `mine/` of that
 folder; **Switch off** moves one to `mine/off/` (the game's picture is used again), **Remove mine** and replacing one put
