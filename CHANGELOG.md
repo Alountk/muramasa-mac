@@ -5,6 +5,7 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-22
 
+- The launcher is `0.1.4`: its zip carries the settings RecompLauncher shows on the game's page, the per-run log under `logs/`, and the Big Picture and pad options below.
 - RecompLauncher: `recomplauncher.json` describes the settings file (`config`) and five settings (volume, full screen,
   resolution, sharp text, language); under RecompLauncher the player keeps a log of each run in `logs/` (last 5), opens
   full screen when `RECOMPLAUNCHER_MODE` is `bigpicture`, and draws the controller `RECOMPLAUNCHER_PAD` names
