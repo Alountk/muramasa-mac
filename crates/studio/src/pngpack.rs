@@ -1,6 +1,6 @@
 //! Makes a texture pack from a folder of enlarged pictures, each named as `--dump-textures` named it
 //! (`<hash>_<w>x<h>.png`):
-//! `cargo run --release -p provision --example pngpack -- <folder> <name>.muratex`
+//! `pngpack <folder> <name>.muratex` (in the application's `Contents/MacOS`, or `cargo run --release -p studio --bin pngpack`)
 use std::path::Path;
 
 fn main() {

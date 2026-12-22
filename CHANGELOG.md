@@ -5,6 +5,8 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-22
 
+- The application now carries `texture-studio` and `pngpack` (`Contents/MacOS`), signed like the player; `pngpack`
+  moved from a `provision` example to a binary of the `studio` crate, and the studio opens `texture-dump` by itself.
 - A new setting, `dump_textures` (off by default), writes the game's pictures to `texture-dump` in the data folder, and
   RecompLauncher shows it on the game's page, so a player can start a texture pack without a terminal
   (`docs/texture-packs.md`).

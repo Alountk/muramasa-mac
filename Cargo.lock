@@ -2472,6 +2472,7 @@ name = "studio"
 version = "0.1.4"
 dependencies = [
  "ab_glyph",
+ "gamedir",
  "paint",
  "png",
  "provision",

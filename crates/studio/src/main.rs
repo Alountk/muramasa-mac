@@ -235,6 +235,12 @@ fn main() {
     let dir = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
+        .or_else(|| {
+            studio::kept_dump(
+                std::env::var_os("RECOMPLAUNCHER_DATA"),
+                std::env::var_os("HOME"),
+            )
+        })
         .or_else(|| dialog("POSIX path of (choose folder with prompt \"Choose the folder of your dumped pictures\")"));
     let Some(dir) = dir else { return };
     let Some(font) = std::fs::read(SYSTEM_SERIF)

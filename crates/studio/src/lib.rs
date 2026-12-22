@@ -261,6 +261,17 @@ impl Studio {
     }
 }
 
+/// The folder the `dump_textures` setting fills (`texture-dump` in the data folder), when it is there: where the
+/// studio opens with no folder named.
+pub fn kept_dump(
+    managed: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    gamedir::data_root(managed, home)
+        .map(|d| d.join("texture-dump"))
+        .filter(|d| d.is_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,5 +439,28 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["00000000000000aa_4x4_8x8.rgba"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_studio_opens_the_kept_dump_only_when_it_is_there() {
+        let root = std::env::temp_dir().join(format!("studio-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let managed = Some(root.clone().into_os_string());
+        assert_eq!(kept_dump(managed.clone(), None), None);
+        std::fs::create_dir_all(root.join("texture-dump")).unwrap();
+        assert_eq!(kept_dump(managed, None), Some(root.join("texture-dump")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_application_bundle_carries_both_tools_built_and_signed() {
+        let script = include_str!("../../../scripts/bundle.sh");
+        for tool in ["texture-studio", "pngpack"] {
+            assert!(script.contains(&format!("target/release/{tool}")), "{tool} not copied");
+            assert!(script.contains(tool), "{tool} not named");
+        }
+        assert!(script.contains("-p studio"));
+        assert!(script.contains("for program in player launcher texture-studio pngpack"));
     }
 }
