@@ -66,12 +66,20 @@ if [ -d "$app_final/Contents/Resources/game" ]; then
     mv "$app_final/Contents/Resources/game" "$app/Contents/Resources/game"
 fi
 
-# Ad-hoc signature of the programs only. Apple Silicon needs the executable signed; the bundle is deliberately not
-# sealed, because the game is put in Contents/Resources/game afterwards and a sealed bundle would then count as
-# modified. The program is not notarised, so the first launch asks for confirmation.
-for program in player launcher texture-studio pngpack; do
+# Ad-hoc signatures (Apple Silicon needs every executable signed). Signing the launcher, the bundle's main program,
+# seals the whole bundle, so it is signed LAST: a helper signed after it breaks the seal ("nested code is modified or
+# invalid") and the Update page refuses the download. The program is not notarised, so the first launch asks for
+# confirmation.
+for program in player texture-studio pngpack launcher; do
     codesign --force --sign - "$app/Contents/MacOS/$program" >/dev/null 2>&1 || echo "note: could not sign $program" >&2
 done
+# What the Update page of an installed copy checks. A game brought along from an earlier bundle is not part of the
+# seal, so the check is made only without one.
+if [ ! -e "$app/Contents/Resources/game" ]; then
+    for program in player texture-studio pngpack launcher; do
+        codesign --verify --strict "$app/Contents/MacOS/$program"
+    done
+fi
 rm -rf "$app_final"
 mv "$app" "$app_final"
 echo "built: $app_final"

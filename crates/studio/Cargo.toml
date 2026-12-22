@@ -1,6 +1,6 @@
 [package]
 name = "studio"
-version = "0.1.5"
+version = "0.1.6"
 description = "The texture studio: the player's own pictures of the game, one substitution at a time"
 edition.workspace = true
 license.workspace = true

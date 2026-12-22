@@ -461,6 +461,8 @@ mod tests {
             assert!(script.contains(tool), "{tool} not named");
         }
         assert!(script.contains("-p studio"));
-        assert!(script.contains("for program in player launcher texture-studio pngpack"));
+        // The launcher seals the bundle when signed, so it goes after every other program.
+        assert!(script.contains("for program in player texture-studio pngpack launcher; do"));
+        assert!(script.contains("codesign --verify --strict"));
     }
 }
