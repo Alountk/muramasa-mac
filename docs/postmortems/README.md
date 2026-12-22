@@ -48,3 +48,4 @@ Template: Symptom, Cause, Detection, Fix and test, Lesson. Observations of the r
 | [039 A replacement texture could break the scene](039-a-replacement-texture-could-break-the-scene.md) | The size in a replacement file's name was trusted: empty or huge ones broke rendering, and the read had no bound |
 | [040 The menus' brush font was redrawn in Times](040-the-menus-brush-font-was-redrawn-in-times.md) | The brush font has the serif atlas's layout, so it was taken for the serif and drawn in Times New Roman |
 | [043 The 0.1.3 zip and dmg were committed](043-release-builds-were-committed.md) | `dist/` was not ignored, so a release build entered the history |
+| [044 0.1.5 could not be installed by the Update page](044-the-tools-broke-the-seal.md) | Helpers signed after the launcher broke the bundle seal |

@@ -5,6 +5,9 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-22
 
+- The launcher is `0.1.6`: the 0.1.5 application failed its own signature check, so the Update page refused it
+  ("nested code is modified or invalid"). The launcher is now signed last and `bundle.sh` checks every program
+  (postmortem 044).
 - The launcher is `0.1.5`: its zip carries the `dump_textures` setting on RecompLauncher's page and `texture-studio` and `pngpack` inside the application.
 - The application now carries `texture-studio` and `pngpack` (`Contents/MacOS`), signed like the player; `pngpack`
   moved from a `provision` example to a binary of the `studio` crate, and the studio opens `texture-dump` by itself.
