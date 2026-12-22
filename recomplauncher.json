@@ -8,8 +8,14 @@
       "id": "game",
       "label": "Your decrypted game folder of Muramasa Rebirth (PS Vita, PCSE00240).",
       "help": "The folder that holds app0 and patch0. It must be decrypted: the game as the console keeps it is not read.",
-      "formats": [{ "type": "folder" }],
-      "check": { "file": "app0/NinPri.cpk" }
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "app0/NinPri.cpk"
+      }
     },
     {
       "id": "texturepack",
@@ -17,21 +23,206 @@
       "help": "A .muratex file you made from your own game, or a folder of its pictures. Without one the game draws its own pictures. It stays where you keep it: it is not copied into the game's folder.",
       "role": "other",
       "optional": true,
-      "formats": [{ "type": "file", "extensions": ["muratex"] }, { "type": "folder" }]
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "muratex"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ]
     }
   ],
   "start": {
-    "program": ["Muramasa Mac.app/Contents/MacOS/player"],
-    "args": ["--game={input:game}", "--texture-pack={input:texturepack}"]
+    "program": [
+      "Muramasa Mac.app/Contents/MacOS/player"
+    ],
+    "args": [
+      "--game={input:game}",
+      "--texture-pack={input:texturepack}"
+    ]
   },
-  "saves": ["{data}/savedata", "{data}/settings.txt"],
+  "saves": [
+    "{data}/savedata",
+    "{data}/settings.txt"
+  ],
   "folders": {
-    "saves": [{ "path": "{data}/savedata" }]
+    "saves": [
+      {
+        "path": "{data}/savedata"
+      }
+    ]
   },
   "actions": [
-    { "id": "saves", "label": "Open Saves Folder", "help": "Your saves and trophies.", "open": "saves" }
+    {
+      "id": "saves",
+      "label": "Open Saves Folder",
+      "help": "Your saves and trophies.",
+      "open": "saves"
+    }
   ],
   "exit_codes": {
     "3": "The folder you picked does not hold a game this program can run. Pick the decrypted game folder again on the game's page."
-  }
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/settings.txt"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "volume",
+      "label": "Volume",
+      "help": "0 is silent, 10 is the game's own sound.",
+      "slider": {
+        "key": "volume",
+        "min": 0,
+        "max": 10,
+        "step": 1,
+        "format": "%g"
+      },
+      "defaults": {
+        "volume": "10"
+      }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Full screen",
+      "help": "Whether the game opens full screen. Started from Big Picture mode it opens full screen anyway.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "fullscreen": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "fullscreen": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "false"
+      }
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "What the picture is drawn at, in times the console's 960 x 544. Window size follows the window's own pixels.",
+      "choices": [
+        {
+          "label": "Window size",
+          "set": {
+            "resolution": "0"
+          }
+        },
+        {
+          "label": "1x (960 x 544)",
+          "set": {
+            "resolution": "1"
+          }
+        },
+        {
+          "label": "2x (1920 x 1088)",
+          "set": {
+            "resolution": "2"
+          }
+        },
+        {
+          "label": "3x (2880 x 1632)",
+          "set": {
+            "resolution": "3"
+          }
+        },
+        {
+          "label": "4x (3840 x 2176)",
+          "set": {
+            "resolution": "4"
+          }
+        },
+        {
+          "label": "5x (4800 x 2720)",
+          "set": {
+            "resolution": "5"
+          }
+        },
+        {
+          "label": "6x (5760 x 3264)",
+          "set": {
+            "resolution": "6"
+          }
+        },
+        {
+          "label": "7x (6720 x 3808)",
+          "set": {
+            "resolution": "7"
+          }
+        },
+        {
+          "label": "8x (7680 x 4352)",
+          "set": {
+            "resolution": "8"
+          }
+        }
+      ],
+      "defaults": {
+        "resolution": "0"
+      }
+    },
+    {
+      "id": "sharp_text",
+      "label": "Sharp text",
+      "help": "Redraws the game's text sharper.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "sharp_text": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "sharp_text": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "sharp_text": "true"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "help": "Spanish needs a translation you installed yourself; without it the game stays in English.",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "language": "en"
+          }
+        },
+        {
+          "label": "Spanish",
+          "set": {
+            "language": "es"
+          }
+        }
+      ],
+      "defaults": {
+        "language": "en"
+      }
+    }
+  ]
 }
