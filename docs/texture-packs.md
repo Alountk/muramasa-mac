@@ -38,6 +38,10 @@ had while the game runs. Start the player with a folder to write them to and pla
 "Muramasa Mac.app/Contents/MacOS/player" --game=<your decrypted game folder> --dump-textures=<folder>
 ```
 
+Under RecompLauncher there is no terminal: turn on **Save the game's pictures** on the game's page (or put
+`dump_textures=true` in `settings.txt`) and they are written to `texture-dump` in the game's data folder. A
+`--dump-textures=` folder, when given, is used instead. Turn it off when you have enough: it costs disk and a little speed.
+
 Each picture the game draws is written once, as the game has it (before any replacement or sharpening), named
 `<hash>_<w>x<h>.png`. A file already in the folder is never rewritten, so you can play in several sessions into the same
 folder. Only what you reach is written: a minute of logos and title gave 56 pictures (46 MB); how much a whole playthrough

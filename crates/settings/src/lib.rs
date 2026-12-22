@@ -217,6 +217,8 @@ pub struct Settings {
     pub language: Language,
     /// Whether the launcher asks GitHub for a newer version when it opens.
     pub check_updates: bool,
+    /// Whether the game's own pictures are written to the data folder as they are drawn, for making a texture pack.
+    pub dump_textures: bool,
     /// The keys and controller buttons of the console's.
     pub bindings: Bindings,
     /// The screen the game opens on, by its name; none is the system's choice.
@@ -250,6 +252,7 @@ impl Default for Settings {
             resolution: MATCH_WINDOW,
             sharp_text: true,
             check_updates: true,
+            dump_textures: false,
             language: Language::English,
             bindings: Bindings::default(),
             monitor: None,
@@ -299,6 +302,11 @@ impl Settings {
                         settings.check_updates = v;
                     }
                 }
+                ("dump_textures", v) => {
+                    if let Ok(v) = v.parse() {
+                        settings.dump_textures = v;
+                    }
+                }
                 ("language", "en") => settings.language = Language::English,
                 ("language", "es") => settings.language = Language::Spanish,
                 // Names of devices are kept exactly as written (a name may begin or end with a space).
@@ -330,6 +338,7 @@ impl Settings {
             sharp_text,
             language,
             check_updates,
+            dump_textures,
             bindings,
             monitor,
             audio_device,
@@ -352,6 +361,9 @@ impl Settings {
         }
         if check_updates != before.check_updates {
             self.check_updates = check_updates;
+        }
+        if dump_textures != before.dump_textures {
+            self.dump_textures = dump_textures;
         }
         if bindings != before.bindings {
             self.bindings = bindings;
@@ -408,12 +420,13 @@ impl Settings {
                 .map_or(String::new(), |v| format!("{name}={v}\n"))
         };
         format!(
-            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\ncheck_updates={}\n{}{}{}{}",
+            "volume={}\nfullscreen={}\nresolution={}\nsharp_text={}\nlanguage={language}\ncheck_updates={}\ndump_textures={}\n{}{}{}{}",
             self.volume,
             self.fullscreen,
             self.resolution,
             self.sharp_text,
             self.check_updates,
+            self.dump_textures,
             named("monitor", &self.monitor),
             named("audio_device", &self.audio_device),
             named("texture_pack", &self.texture_pack),
@@ -803,5 +816,35 @@ mod tests {
         assert_eq!(saved.texture_pack.as_deref(), Some("ia-anime"));
         saved.take_changes(&chosen, &chosen);
         assert_eq!(saved.texture_pack.as_deref(), Some("ia-anime"));
+    }
+
+    #[test]
+    fn dump_textures_is_off_until_chosen_and_is_kept_as_written() {
+        assert!(!Settings::default().dump_textures);
+        assert!(!Settings::parse("volume=5\n").dump_textures);
+        assert!(Settings::parse("dump_textures=true\n").dump_textures);
+        assert!(!Settings::parse("dump_textures=maybe\n").dump_textures);
+        let on = Settings {
+            dump_textures: true,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&on.to_text()), on);
+        assert!(on.to_text().contains("dump_textures=true\n"));
+    }
+
+    #[test]
+    fn dump_textures_chosen_in_a_session_is_taken_and_the_rest_is_not() {
+        let before = Settings::default();
+        let after = Settings {
+            dump_textures: true,
+            ..Settings::default()
+        };
+        let mut saved = Settings {
+            volume: 3,
+            ..Settings::default()
+        };
+        saved.take_changes(&before, &after);
+        assert!(saved.dump_textures);
+        assert_eq!(saved.volume, 3);
     }
 }

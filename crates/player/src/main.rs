@@ -96,6 +96,12 @@ fn texture_pack_argument(arg: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Where the game's pictures go when the setting asks for them: `texture-dump` in the data folder, which is nowhere
+/// else the player writes. None when the setting is off or there is no data folder.
+fn dump_folder(chosen: bool, data: Option<PathBuf>) -> Option<PathBuf> {
+    data.filter(|_| chosen).map(|d| d.join("texture-dump"))
+}
+
 /// The folder an argument of the form `--dump-textures=<folder>` names; an empty one names none.
 fn dump_textures_argument(arg: &str) -> Option<PathBuf> {
     arg.strip_prefix("--dump-textures=")
@@ -242,6 +248,10 @@ fn main() {
         settings.sharp_text = false;
     }
     render::show_sharp_text(settings.sharp_text);
+    // The setting only fills in when `--dump-textures=` did not: the first folder named wins.
+    if let Some(dir) = dump_folder(settings.dump_textures, data_root()) {
+        render::dump_textures_to(&dir);
+    }
     // A translation lives beside the settings; the chosen one is read in place of the game's file.
     let spanish = settings_file
         .as_ref()
@@ -1811,6 +1821,23 @@ mod tests {
         assert_eq!(texture_pack_argument("--texture-pack"), None);
         assert_eq!(texture_pack_argument("--game=/Games/Muramasa"), None);
         assert_eq!(texture_pack_argument("/path/to/eboot.elf"), None);
+    }
+
+    #[test]
+    fn release_builds_are_never_tracked() {
+        let ignored = include_str!("../../../.gitignore");
+        assert!(ignored.lines().any(|l| l.trim() == "/dist/"));
+    }
+
+    #[test]
+    fn the_dump_setting_names_texture_dump_in_the_data_folder_only_when_on() {
+        let data = Some(PathBuf::from("/Games/Muramasa"));
+        assert_eq!(
+            dump_folder(true, data.clone()),
+            Some(PathBuf::from("/Games/Muramasa/texture-dump"))
+        );
+        assert_eq!(dump_folder(false, data), None);
+        assert_eq!(dump_folder(true, None), None);
     }
 
     #[test]

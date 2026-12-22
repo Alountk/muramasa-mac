@@ -40,7 +40,7 @@ It sets `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA` (and, when it knows them, `
 - **`RECOMPLAUNCHER_PAD=xbox` or `playstation`** is the controller the controls screen draws until a pad is connected
   or used.
 - **Settings on the game's page** (`config` and `settings` in `recomplauncher.json`): volume, full screen, resolution,
-  sharp text and language, written to `settings.txt` in the data folder, the file the player reads and keeps. The
+  sharp text, language and saving the game's pictures (`dump_textures`, off), written to `settings.txt` in the data folder, the file the player reads and keeps. The
   launcher's own pages (screen, sound output, controls) are not there; the player's menu (F1) has them.
 - **`--game=<folder>`** is also an option of the player for anything else that starts it: the folder is played and not
   remembered. If it is not a game the player can run it says why on stderr and exits with code `3`, which
