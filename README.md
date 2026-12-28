@@ -152,6 +152,33 @@ The launcher's Game, Controls (keyboard keys and controller buttons), Display (f
 
 Spanish is not shipped. On the launcher's Game page "Add Spanish" installs (and `scripts/install-spanish.sh` does the same from a terminal, with `xdelta3`, from the folder the 7z unpacks to, so unpack it first) the Muramasa Team's translation (their page: https://tradusquare.es/proyectos/muramasa-rebirth/; romhacking and graphics by Darkshadow3582 and FluffyRacoon, translation by FluffyRacoon and Darkshadow3582, proofreading by Darkshadow3582) from the 7z of the patch you download yourself: "Add Spanish" asks for that file as it is, and the page's link is on the Game page. The result is checked against the patch's own checksum and written beside the settings.
 
+## Making a texture pack
+
+A pack replaces the game's pictures with larger or redrawn ones of your own. It is made from your own game, on your Mac,
+and is never shared or distributed. The game has to be played first: a picture can only be taken while the game draws it.
+
+1. **Turn saving on.** Either:
+   - in the launcher, **Graphics → Save the game's pictures → On**; or
+   - in RecompLauncher, on the game's page, **Save the game's pictures → On**.
+2. **Play** the parts you want to improve (menus, a fight, the title), then turn saving off. The pictures are in
+   `texture-dump`:
+   - launcher: `~/.muramasa-mac/texture-dump`
+   - RecompLauncher: `~/RecompLauncher/muramasa-mac/recompdata/texture-dump` (or wherever RecompLauncher keeps the game)
+3. **Make your versions.** Enlarge or redraw the PNGs with an upscaler, an image editor or an AI agent (there is a
+   ready prompt in [`docs/texture-packs.md`](docs/texture-packs.md)). Keep each file's name.
+4. **Open the texture studio:** in the launcher, **Graphics → Texture studio**. **Open** shows the launcher's own
+   dump; **Other folder...** is for any other, such as RecompLauncher's (in the dialog, press `Cmd+Shift+G` and paste
+   the path).
+5. **Try them.** Pick a picture, **Use my picture…**, and choose your version. The red rectangles show the parts the
+   game draws. **Switch off**, **Undo** and **Remove mine** take it back.
+6. **Make the pack** with the button of that name: `studio-pack.muratex`, in the dump folder.
+7. **Play with it.**
+   - Launcher: **Graphics → Add texture pack**, choose the file, and select it under **Textures**.
+   - RecompLauncher: choose the file as the optional texture pack in the game's setup.
+
+Without the window, `pngpack <folder of your pictures> <name>.muratex` (inside the app, `Contents/MacOS`) does steps
+4 to 6. Details: [`docs/texture-packs.md`](docs/texture-packs.md).
+
 ## Controls
 
 Keyboard, or a PlayStation or Xbox controller. The launcher's **Controls** page draws the controller you have connected (a PlayStation's when none) and lights the buttons of the action under the pointer; click a box, then press the key or the button it should have.
@@ -232,7 +259,7 @@ Yes, on the launcher's Graphics page, or, with RecompLauncher, by picking the `.
 Packs are made from your own game on your machine and are never distributed.
 
 **How do I make a texture pack?**
-From your own game, on your machine: play with `--dump-textures=<folder>`, enlarge the pictures with any tool you like (an AI agent can do it, see the prompt in `docs/texture-packs.md`), and make the pack with `texture-studio` or `pngpack`, both inside the application. Nothing of the game is shared at any step. The steps are in `docs/texture-packs.md`.
+Step by step in [Making a texture pack](#making-a-texture-pack).
 
 **It used to keep its files in `~/.muramasa-rust`.**
 The folder is now `~/.muramasa-mac`. `CHANGELOG.md` has the one-line move.

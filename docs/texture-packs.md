@@ -122,6 +122,9 @@ content "DLC content".
 
 ## Texture studio
 
+From the application's launcher: **Graphics → Texture studio**. **Open** shows the kept dump (or asks for a folder when
+there is none); **Other folder...** asks first, for a dump made elsewhere, such as under RecompLauncher.
+
 With no folder named it opens `texture-dump` in the data folder, the one the `dump_textures` setting fills, when it is there;
 else it asks for one.
 
