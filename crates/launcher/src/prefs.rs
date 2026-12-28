@@ -10,6 +10,8 @@ pub enum Setting {
     Fullscreen,
     Resolution,
     SharpText,
+    /// Whether the game's own pictures are saved while it is played, to make a pack from.
+    DumpTextures,
     Language,
     /// The screen the game opens on.
     Monitor,
@@ -83,6 +85,10 @@ impl Prefs {
             }
             Setting::SharpText => {
                 s.sharp_text = !s.sharp_text;
+                true
+            }
+            Setting::DumpTextures => {
+                s.dump_textures = !s.dump_textures;
                 true
             }
             Setting::CheckUpdates => {

@@ -149,7 +149,10 @@ pub fn rows(tab: Tab) -> &'static [(Setting, &'static str)] {
             (Setting::Volume, "Volume"),
             (Setting::AudioDevice, "Output"),
         ],
-        Tab::Graphics => &[(Setting::TexturePack, "Textures")],
+        Tab::Graphics => &[
+            (Setting::TexturePack, "Textures"),
+            (Setting::DumpTextures, "Save the game's pictures"),
+        ],
         Tab::Update => &[(Setting::CheckUpdates, "Check at start")],
         Tab::Game | Tab::Controls | Tab::SaveFolder => &[],
     }
@@ -779,6 +782,7 @@ fn value_text(
         Setting::Volume => format!("{} / {}", s.volume, settings::FULL_VOLUME),
         Setting::Fullscreen => on(s.fullscreen),
         Setting::SharpText => on(s.sharp_text),
+        Setting::DumpTextures => on(s.dump_textures),
         Setting::CheckUpdates => on(s.check_updates),
         Setting::Resolution if s.resolution == settings::MATCH_WINDOW => {
             "Follows the window".to_string()
@@ -811,6 +815,9 @@ fn hint(setting: Setting, launcher: &Launcher) -> Option<String> {
         Setting::CheckUpdates => {
             Some("Asks GitHub for the newest version when the launcher opens; nothing else is sent.".to_string())
         }
+        Setting::DumpTextures => Some(
+            "While you play, to make a texture pack from; turn it off when you have enough.".to_string(),
+        ),
         Setting::Monitor => Some("Where the game opens, and where full screen goes.".to_string()),
         Setting::AudioDevice => {
             Some("Where the game's sound plays; it takes effect when the game starts.".to_string())
@@ -1362,5 +1369,20 @@ mod tests {
         assert_eq!(hit(&launcher, x, y), Some(Hit::Studio { choose: true }));
         launcher.tab = Tab::Display;
         assert_ne!(hit(&launcher, x, y), Some(Hit::Studio { choose: true }));
+    }
+
+    #[test]
+    fn the_graphics_page_turns_saving_the_pictures_on() {
+        let mut launcher = Launcher::open(std::env::temp_dir().join("no-settings.txt"), None);
+        launcher.tab = Tab::Graphics;
+        let row = rows(Tab::Graphics)
+            .iter()
+            .position(|(s, _)| *s == Setting::DumpTextures)
+            .expect("a row for it");
+        let at = arrow_at(row, true);
+        assert_eq!(
+            hit(&launcher, at.x + 1.0, at.y + 1.0),
+            Some(Hit::Adjust(Setting::DumpTextures, true))
+        );
     }
 }
