@@ -14,6 +14,11 @@ pub fn player_exe(named: Option<std::ffi::OsString>, launcher: &Path) -> Option<
         .find(|candidate| candidate.is_file())
 }
 
+/// The texture studio beside the launcher, as the application carries it.
+pub fn studio_exe(launcher: &Path) -> Option<PathBuf> {
+    Some(launcher.parent()?.join("texture-studio")).filter(|studio| studio.is_file())
+}
+
 /// Whether the player ended asking to be started again (the menu's restart).
 pub fn restart_asked(status: &std::process::ExitStatus) -> bool {
     status.code() == Some(gamedir::RESTART_STATUS)
@@ -221,5 +226,14 @@ mod tests {
             .get_envs()
             .any(|(n, v)| n == std::ffi::OsStr::new(gamedir::LAUNCHER_ENV) && v.is_some()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_studio_is_the_one_beside_the_launcher_when_it_is_there() {
+        let dir = scratch("studio");
+        let launcher = dir.join("launcher");
+        assert_eq!(studio_exe(&launcher), None);
+        std::fs::write(dir.join("texture-studio"), b"x").unwrap();
+        assert_eq!(studio_exe(&launcher), Some(dir.join("texture-studio")));
     }
 }

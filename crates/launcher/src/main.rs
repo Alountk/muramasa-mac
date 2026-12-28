@@ -190,6 +190,7 @@ impl App {
                         .map(|e| format!("Could not open the folder: {e}"));
                 }
             }
+            Some(Hit::Studio { choose }) => self.open_studio(choose),
             Some(Hit::Tab(tab)) => {
                 self.launcher.tab = tab;
                 // What can be chosen depends on what is connected now.
@@ -252,6 +253,31 @@ impl App {
 
     /// Starts the player and waits for it on a thread of its own; the window hides while it runs. A `restart` is the
     /// menu's: the new player records nothing.
+    /// Opens the texture studio on its own: on the folder asked for (`choose`), else the one it finds itself.
+    fn open_studio(&mut self, choose: bool) {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let Some(studio) = play::studio_exe(&exe) else {
+            self.launcher.notice =
+                Some("The texture studio is missing next to the launcher".to_string());
+            return;
+        };
+        let mut command = std::process::Command::new(studio);
+        if choose {
+            let Some(folder) = choose_folder("Choose the folder of your dumped pictures") else {
+                return;
+            };
+            command.arg(folder);
+        }
+        match command.spawn() {
+            // Waited for apart, so that it does not stay behind as a finished process.
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+                self.launcher.notice = None;
+            }
+            Err(e) => self.launcher.notice = Some(format!("Could not open the studio: {e}")),
+        }
+    }
+
     fn spawn_player(&mut self, restart: bool) {
         let exe = std::env::current_exe().unwrap_or_default();
         let Some(player) = play::player_exe(std::env::var_os("MURAMASA_PLAYER"), &exe) else {

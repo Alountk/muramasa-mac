@@ -100,12 +100,16 @@ pub enum Hit {
     Restore,
     /// Opens the folder of the saves in Finder.
     OpenSaves,
+    /// Opens the texture studio; `choose` asks for the folder of the pictures first.
+    Studio { choose: bool },
 }
 
 const CONTROLS_TOP: f32 = 330.0;
 const CONTROLS_STEP: f32 = 34.0;
 const CONTROLS_COLUMN: f32 = 350.0;
 const SAVES_FIELD_AT: Rect = Rect::new(68.0, 290.0, 560.0, 52.0);
+const STUDIO_AT: Rect = Rect::new(420.0, 480.0, 120.0, 44.0);
+const STUDIO_OTHER_AT: Rect = Rect::new(556.0, 480.0, 220.0, 44.0);
 const SAVES_OPEN_AT: Rect = Rect::new(640.0, 290.0, 120.0, 52.0);
 const RESTORE_AT: Rect = Rect::new(540.0, 226.0, 212.0, 38.0);
 /// The controller's drawings: where they are, and how wide, in points. The face is above, the top edge below.
@@ -222,6 +226,8 @@ pub fn hit(launcher: &Launcher, x: f32, y: f32) -> Option<Hit> {
                 None
             }
         }),
+        Tab::Graphics if STUDIO_AT.holds(x, y) => Some(Hit::Studio { choose: false }),
+        Tab::Graphics if STUDIO_OTHER_AT.holds(x, y) => Some(Hit::Studio { choose: true }),
         Tab::SaveFolder if SAVES_OPEN_AT.holds(x, y) && launcher.savedata().is_some() => {
             Some(Hit::OpenSaves)
         }
@@ -376,6 +382,7 @@ pub fn draw(launcher: &Launcher, font: &FontVec, logo: &Art, unit: f32) -> Canva
         Tab::Graphics => {
             rows_page(&mut pen, launcher, "Graphics");
             button(&mut pen, ADD_PACK_AT, "Add texture pack");
+            studio_row(&mut pen);
         }
     }
     messages(&mut pen, launcher);
@@ -736,6 +743,21 @@ fn rows_page(pen: &mut Pen, launcher: &Launcher, title: &str) {
             pen.line(420.0, top + 62.0, 15.0, 700.0, GREY, &hint);
         }
     }
+}
+
+/// The buttons of the Graphics page that open the texture studio.
+fn studio_row(pen: &mut Pen) {
+    pen.text(68.0, STUDIO_AT.y + 29.0, 22.0, IVORY, "Texture studio");
+    button(pen, STUDIO_AT, "Open");
+    button(pen, STUDIO_OTHER_AT, "Other folder...");
+    pen.line(
+        420.0,
+        STUDIO_AT.y + 66.0,
+        15.0,
+        700.0,
+        GREY,
+        "Your own pictures for the game, one at a time.",
+    );
 }
 
 /// What a setting's value says.
@@ -1327,5 +1349,18 @@ mod tests {
                 "no tab covers another"
             );
         }
+    }
+
+    #[test]
+    fn the_graphics_page_alone_has_the_studio_buttons() {
+        let mut launcher = Launcher::open(std::env::temp_dir().join("no-settings.txt"), None);
+        let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        launcher.tab = Tab::Graphics;
+        let (x, y) = centre(STUDIO_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Studio { choose: false }));
+        let (x, y) = centre(STUDIO_OTHER_AT);
+        assert_eq!(hit(&launcher, x, y), Some(Hit::Studio { choose: true }));
+        launcher.tab = Tab::Display;
+        assert_ne!(hit(&launcher, x, y), Some(Hit::Studio { choose: true }));
     }
 }

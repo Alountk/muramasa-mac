@@ -3,6 +3,10 @@
 All notable changes, newest first, grouped by the day they were merged. The project has no versioned releases yet;
 each entry names the pull request. The commit history (`git log`) has the rest.
 
+## 2026-12-28
+
+- The launcher's Graphics page opens the texture studio, on the kept dump or on a folder chosen there.
+
 ## 2026-12-22
 
 - The launcher is `0.1.6`: the 0.1.5 application failed its own signature check, so the Update page refused it
