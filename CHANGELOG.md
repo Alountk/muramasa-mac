@@ -5,6 +5,7 @@ each entry names the pull request. The commit history (`git log`) has the rest.
 
 ## 2026-12-28
 
+- The launcher is `0.1.7`: its Graphics page saves the game's pictures and opens the texture studio.
 - The Graphics page has **Save the game's pictures**, and the README explains how to make a texture pack step by step.
 - The launcher's Graphics page opens the texture studio, on the kept dump or on a folder chosen there.
 
